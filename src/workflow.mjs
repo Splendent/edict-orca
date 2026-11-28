@@ -266,19 +266,26 @@ function applyNativeReceipt(db, event) {
       (event.kind === 'start' || error.receipt.error.data.spawn?.processStarted === false);
     op.state = ownerRequired ? 'owner-required' : refused ? 'refused' : 'unknown';
     op.error = error.message; op.rawReceipt = error.receipt;
-    if (record) Object.assign(record, { state: op.state, error: error.message, rawReceipt: error.receipt });
+    // A message the root dismissed keeps that state; a late failure receipt must not put it back in the relay queue.
+    if (record && record.state !== 'dismissed') Object.assign(record, { state: op.state, error: error.message, rawReceipt: error.receipt });
     if (refused) {
       op.effectsApplied = false;
       if (record) {
         record.effectsApplied = false;
         if (op.work && event.previousResult) run.items[op.work].result = event.previousResult;
-        if (record.forwardOf) run.messages.find(x => x.id === record.forwardOf).state = 'owner-required';
+        if (record.forwardOf) reopenForward(run, record.forwardOf);
       } else run.members[op.memberId].retired = true;
     }
   }
   return true;
 }
 
+// A refused forward returns its original message to the owner-required queue only while that message is still
+// waiting on the forward; one that was dismissed or forwarded since keeps its state.
+function reopenForward(run, messageId) {
+  const original = run.messages.find(x => x.id === messageId);
+  if (original?.state === 'forwarding') original.state = 'owner-required';
+}
 function lockSnapshot(file) {
   try {
     const stat = fs.lstatSync(file);
@@ -469,7 +476,8 @@ export function capacityOperations(db, currentRunId, evidence = new Map()) {
 function claim(db, candidate, ignoreMember, evidence) {
   const active = capacityOperations(db, candidate.runId, evidence).active.filter(x => x.memberId !== ignoreMember);
   const executors = new Set(active.filter(x => x.position === 'executor').map(x => x.memberId));
-  if (candidate.position === 'executor' && executors.size >= 3 || new Set(active.map(x => x.memberId)).size >= 16) fail('目前派工資源已滿；沒有建立新代理');
+  // Only the owner's sync or relay settles this Run's natively ended operations, so name that step in the refusal.
+  if (candidate.position === 'executor' && executors.size >= 3 || new Set(active.map(x => x.memberId)).size >= 16) fail(`目前派工資源已滿；沒有建立新代理。若有成員已在 Orca 結束但仍占用名額，由原對話執行 edict sync --run ${candidate.runId}（或開啟 edict relay）結算後再試`);
   const conflicts = active.map(op => {
     // An operation revived after settlement (e.g. by an invalid late receipt) has no stored geometry; re-expand it here.
     if (!op.physicalReads || !op.physicalWrites) op = { ...op, ...operationShape(op) };
@@ -981,7 +989,12 @@ export class Workflow {
       } else fail('未知控制操作');
       run.controlRevision++; run.history.push({ action, work, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
       if (action === 'cancel') for (const op of outstanding(run, item)) if (op.position === 'executor') op.stopRequested = true;
-      return { action, work, pending: outstanding(run, item).filter(x => x.position === 'executor') };
+      // Control only closes admission: list every operation still in flight (heads included) so the caller can see
+      // what keeps running.
+      const inFlight = outstanding(run, item).map(x => ({ operationId: x.id, memberId: x.memberId, role: x.role, position: x.position, work: x.work || null, state: x.state, dispatchId: x.dispatchId || null }));
+      const note = action === 'pause' ? '已關閉新准入；inFlight 內的在途操作不會中止，會執行到該輪結束'
+        : action === 'cancel' ? '取消已受理；執行代理的停止結果見 stops，inFlight 內其餘在途操作不會被中止' : undefined;
+      return { action, work, pending: outstanding(run, item).filter(x => x.position === 'executor'), inFlight, ...(note ? { note } : {}) };
     }, { active: false });
     if (action === 'cancel') result.stops = this.drainStops(runId);
     return result;
@@ -1048,7 +1061,7 @@ export class Workflow {
         if (refused) {
           op.effectsApplied = record.effectsApplied = false;
           if (op.work && prepared.previousResult) run.items[op.work].result = prepared.previousResult;
-          if (forwardId) run.messages.find(x => x.id === forwardId).state = 'owner-required';
+          if (forwardId) reopenForward(run, forwardId);
         }
       });
       if (ownerRequired) return { messageId: prepared.record.id, state: 'owner-required', next: '由原對話 team forward 原樣轉交；不重新判斷業務決定' };
@@ -1144,8 +1157,9 @@ export class Workflow {
         if (legacyTooLong) operation.rawReceipt = { ok: false, error: { code: 'ENAMETOOLONG', data: { effectsApplied: false, proof: 'legacy-spawn-error-and-argv-over-hard-limit' } } };
         if (operation.operationKind === 'continuation') {
           if (record) {
-            record.state = 'refused'; record.effectsApplied = false; record.rawReceipt = operation.rawReceipt;
-            if (record.forwardOf) saved.messages.find(x => x.id === record.forwardOf).state = 'owner-required';
+            if (record.state !== 'dismissed') record.state = 'refused';
+            record.effectsApplied = false; record.rawReceipt = operation.rawReceipt;
+            if (record.forwardOf) reopenForward(saved, record.forwardOf);
           }
         } else saved.members[operation.memberId].retired = true;
         return { operationId, state: 'refused', effectsApplied: false, request };
@@ -1338,11 +1352,58 @@ export class Workflow {
       controlResult: item.cancelled || run.cancelled ? outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding'].includes(x.state)) ? '取消已受理，仍有在途或未確認工作' : '取消已完成' : null }));
     return { ...run, items, hierarchy: hierarchy(run) };
   }
-  show(runId) {
+  // work narrows the output to one item the caller may already see; it never widens a member's scopes.
+  show(runId, work) {
     const run = this.run(runId), actor = memberFor(run, this.runtime.identity(runId)), view = this.view(run);
-    if (actor.scopes.includes('*')) return view;
-    return { ...view, hierarchy: hierarchy(run, actor.scopes), items: view.items.filter(x => actor.scopes.includes(x.id)), operations: Object.fromEntries(Object.entries(view.operations).filter(([, x]) => actor.scopes.includes(x.work))) };
+    const all = actor.scopes.includes('*');
+    if (work !== undefined) {
+      itemFor(run, work);
+      if (!all && !actor.scopes.includes(work)) fail('此工作項目不在呼叫者的範圍內');
+    } else if (all) return view;
+    const scopes = work !== undefined ? [work] : actor.scopes;
+    const scoped = { ...view, hierarchy: hierarchy(run, scopes), items: view.items.filter(x => scopes.includes(x.id)), operations: Object.fromEntries(Object.entries(view.operations).filter(([, x]) => scopes.includes(x.work))) };
+    if (work === undefined) return scoped;
+    return { ...scoped, messages: view.messages.filter(x => x.work === work), decisions: view.decisions.filter(x => x.work === work) };
   }
+  // The root takes an owner-required message out of the relay queue when it can no longer be forwarded (for example
+  // its target was replaced). The message is kept with the reason; nothing is sent.
+  dismiss(runId, messageId, note) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以結案待轉送訊息');
+      const message = run.messages.find(x => x.id === messageId);
+      if (!message) fail('找不到交接');
+      if (message.state !== 'owner-required') fail(`此訊息狀態為 ${message.state}，不是待轉送；未變更`);
+      // Admitting a continuation for an executor cleared the item's delivered result, and only a refusal restores it.
+      if (run.members[message.to]?.position === 'executor') fail('此訊息是對執行代理的續辦，送出時已清空該工作項目的成果；結案無法還原成果。改由原對話 team forward，或由其頭領重新委派');
+      message.state = 'dismissed';
+      message.dismissed = { note: text(note, 'note'), actor: actor.id, at: new Date().toISOString() };
+      run.history.push({ action: 'message-dismiss', id: messageId, sequence: ++db.sequence, actor: actor.id, at: message.dismissed.at });
+      return { messageId, state: message.state, dismissed: message.dismissed };
+    }, { active: false });
+  }
+}
+
+// Read-only data for the text status board. Like status, it reads stored state and makes no native call.
+export function workflowBoard(session, runId) {
+  const db = readDb(), views = new Workflow(session, null);
+  const runs = Object.values(db.runs).filter(x => x.session === session && (runId ? x.id === runId : !x.archived));
+  if (runId && !runs.length) fail('Run 不屬於本對話');
+  return runs.map(run => {
+    const view = views.view(run);
+    // hierarchy reports the operation bound to a member's current Dispatch; a later continuation that is still
+    // submitted or unknown has none, so carry every outstanding state for the board to keep that member visible.
+    const open = outstanding(run);
+    const mark = node => {
+      node.outstanding = open.filter(op => op.memberId === node.memberId).map(op => op.state);
+      node.children.forEach(mark);
+    };
+    view.hierarchy.forEach(mark);
+    return { runId: run.id, objective: Object.values(db.intents || {}).find(x => x.runId === run.id)?.objective || null,
+      enabled: run.enabled, paused: run.paused, cancelled: run.cancelled, archived: run.archived || null,
+      hierarchy: view.hierarchy, items: view.items.map(x => ({ id: x.id, title: x.title, status: x.status, generation: x.generation })),
+      pending: handoffPending(run), reminders: (run.reminders || []).length, taijian: run.taijian || null,
+      lastRootAction: run.history.findLast(x => x.actor === 'root') || null };
+  });
 }
 
 export function assertWorkflowOwner(session, runtime = new NativeRuntime()) {

@@ -23,11 +23,21 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, r
   if (signal?.aborted) stop();
   let fd, manualRequired = false, roundFailed = false;
   // submittedDrafts limits --unstick to one CR per Dispatch for this relay process.
-  const reportedStallErrors = new Set(), submittedDrafts = new Set();
+  const reportedStallErrors = new Set(), submittedDrafts = new Set(), reportedForwards = new Set();
   const emit = row => {
     const entry = { at: new Date().toISOString(), runId, ...row };
     if (fd !== undefined) fs.writeSync(fd, JSON.stringify(entry) + '\n');
     output(entry);
+  };
+  // A forward left for a human is re-read every round. The attempt and its first "skipped" row are logged; later
+  // rounds with the same message, state and error are not, so new events are not buried under repeats.
+  const forwardResult = row => {
+    if (row.skipped) {
+      const key = `${row.messageId}\n${row.state}\n${row.error ?? ''}`;
+      if (reportedForwards.has(key)) return;
+      reportedForwards.add(key);
+    }
+    emit(row);
   };
   const roundError = (phase, error) => {
     if (!orcaUnavailable(error)) throw error;
@@ -47,7 +57,7 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, r
       } catch (error) { roundError('settle', error); }
       if (controller.signal.aborted) break;
       try {
-        const rows = workflow.relay(runId, { stopped: () => controller.signal.aborted, onResult: emit });
+        const rows = workflow.relay(runId, { stopped: () => controller.signal.aborted, onResult: forwardResult });
         manualRequired ||= rows.some(row => row.manualRequired);
       } catch (error) {
         if (error?.relayForwardAttempted) throw error;

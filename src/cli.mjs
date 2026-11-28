@@ -8,19 +8,23 @@ import { configure } from './configure.mjs';
 import { dispatchArgs, taskArgs, continueArgs, orcaCommand, runOrca, printResult } from './orca.mjs';
 import { ROOT, home, atomicJSON, activate, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
 import { updateInstallation } from './update.mjs';
-import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus } from './workflow.mjs';
+import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard } from './workflow.mjs';
+import { renderBoard } from './board.mjs';
 import { runRelay } from './relay.mjs';
 export { ROOT, defaults, validateConfig, dispatchArgs, orcaCommand };
 const PACKAGE = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
 const HELP = `Edict：手動啟用目前對話的三省六部團隊協作（新版 v2 資料）
 
-對話命令：init、status、config、off、update、help。Codex 使用 $edict；Claude／Cursor 使用 /edict。
+對話命令：init、status、board、config、off、update、help。Codex 使用 $edict；Claude／Cursor 使用 /edict。
 init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。安裝不啟用對話。
 
 設定與查詢：
   edict init --yes --session <ID> --agent <claude|codex|cursor> [--model <ID>]
   edict status|context|off --session <ID>
+  edict board --session <ID> [--run <RunID>] [--all]
+    （文字表格：太子目前等待或待處理的事項、各部官員的任務與狀態、工作項目狀態；只讀已保存的狀態，不呼叫 Orca。
+     官員的狀態與最後觀測取自最後一次 sync（relay 只在有成員結束時更新）；--all 連同已結束或已停用的成員一併列出）
   edict config set <角色> --position head|executor --agent <代理> [--model <ID>] --session <ID>
   edict config set <角色> --position head|executor --inherit --session <ID>
   edict doctor --session <ID>
@@ -37,13 +41,17 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
     （僅原協調者；JSON 為 {generation, resources?, reads?, extraReads?, reason}：resources 整份取代，
      reads／extraReads 只能擴大，writes 不能修訂；清除現有方案與核可）
   edict work plan --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
-  edict work show --run <RunID> --session <ID>
+  edict work show --run <RunID> [--work <W-ID>] --session <ID>
+    （--work 把 items、operations、messages、decisions 與 hierarchy 縮小到該工作項目；members、history 等其餘欄位不變）
   edict team ensure <角色> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict delegate <角色> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict work result --run <RunID> --operation <ID> --spec-file <JSON|-> --session <ID>
   edict review record --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict team send <成員ID> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict team forward <交接ID> --run <RunID> --session <ID>
+  edict team dismiss <交接ID> --run <RunID> --note <原因> --session <ID>
+    （僅太子；把無法再轉送的 owner-required 訊息結案並記錄原因，不送出任何內容；之後 relay 與太監不再列出它。
+     對執行代理的續辦訊息不能結案，因為送出時已清空該工作項目的成果）
   edict relay --run <RunID> --session <ID> [--once] [--interval <秒，預設30>] [--log <JSONL檔>] [--unstick] [--remind-interval <分鐘，預設30；0 停用>]
     （僅原對話 owner；每輪先 settle 原生已結束的操作，再原樣轉送 owner-required（每則自動嘗試一次，失敗交人工處理），
      再檢查卡住的派工，最後由太監依間隔送提醒給太子；Orca 暫時無法連線時記錄本輪錯誤並於下一輪繼續；Ctrl+C 結束）
@@ -144,7 +152,7 @@ export async function main(argv) {
     work: { type: 'string' }, operation: { type: 'string' }, position: { type: 'string' }, inherit: { type: 'boolean' }, objective: { type: 'string' },
     file: { type: 'string' }, note: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
-    'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' },
+    'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' },
   } });
   const [command, sub, role] = positionals;
   if (options.version) {
@@ -156,7 +164,7 @@ export async function main(argv) {
   const allowed = {
     init: ['yes', 'session', 'project', 'agent', 'model', 'effort', 'import-config', 'coordinator', 'mode-confirmed'],
     config: ['session', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'position', 'inherit'],
-    roles: [], status: ['session'], context: ['session'], off: ['session'], doctor: ['session'],
+    roles: [], status: ['session'], board: ['session', 'run', 'all'], context: ['session'], off: ['session'], doctor: ['session'],
     dispatch: ['session', 'spec-file', 'task', 'dry-run', 'run', 'worktree', 'repo', 'name', 'base-branch', 'title'],
     'task-create': ['session','spec-file','run','deps','parent','title','dry-run'],
     continue: ['session','spec-file','title','dry-run'],
@@ -164,7 +172,7 @@ export async function main(argv) {
     update: ['session'],
     run: ['session', 'objective'],
     work: ['session', 'run', 'work', 'spec-file', 'operation'],
-    team: ['session', 'run', 'work', 'spec-file'],
+    team: ['session', 'run', 'work', 'spec-file', 'note'],
     delegate: ['session', 'run', 'work', 'spec-file'],
     review: ['session', 'run', 'work', 'spec-file'],
     control: ['session', 'run', 'work'],
@@ -201,12 +209,14 @@ export async function main(argv) {
       next: [`此對話之後每次 CLI 都帶 --session ${target}，並沿用 EDICT_HOME=${packet.edictHome}`,
         `先讀 context 與 active.md，再 sync --run ${result.runId} 核對原生狀態`,
         `以 orca orchestration inbox --terminal run:${result.runId} --limit 50 查看交棒前已處理的郵件`,
-        '逐項處理 pending.ownerRequired（team forward）與 pending.unknown（由原發起者 recover）；不重送'] });
+        '逐項處理 pending.ownerRequired（team forward）與 pending.unknown（由原發起者 recover）；不重送',
+        `原對話的 relay 與定期檢查不隨交棒移轉；需要自動轉送與太監提醒時，在此對話重開 edict relay --run ${result.runId} --session ${target}`] });
     return 0;
   }
   const id = sessionId(options.session || (command === 'init' && !process.env.EDICT_SESSION_ID && !process.env.CODEX_THREAD_ID ? `conversation:${randomUUID()}` : undefined));
   if (command === 'context') { const text = context(id); if (text) console.log(text); return 0; }
   if (command === 'status') { const state=readSession(id); print(state ? {...state, workflows:workflowStatus(id)} : { session: id, active: false }); return 0; }
+  if (command === 'board') { console.log(renderBoard(workflowBoard(id, options.run), { all: !!options.all })); return 0; }
   if (command === 'off') {
     setWorkflowEnabled(id, false);
     const state = deactivate(id);
@@ -278,7 +288,7 @@ export async function main(argv) {
     return data;
   }
   if (command === 'work') {
-    if (sub === 'show') { print(workflow.show(options.run)); return 0; }
+    if (sub === 'show') { print(workflow.show(options.run, options.work)); return 0; }
     if (sub === 'add') { print(workflow.add(options.run, input())); return 0; }
     if (sub === 'plan') {
       if (!options.work) throw new Error('必須指定 --work');
@@ -297,6 +307,10 @@ export async function main(argv) {
   if (command === 'team') {
     if (sub === 'send') { const data=input(); print(workflow.message(options.run, role, options.work, data.body, undefined, data.generation, data.kind || 'handoff')); return 0; }
     if (sub === 'forward') { print(workflow.forward(options.run, role)); return 0; }
+    if (sub === 'dismiss') {
+      if (!role || !options.note) throw new Error('用法：team dismiss <交接ID> --run <RunID> --note <原因>');
+      print(workflow.dismiss(options.run, role, options.note)); return 0;
+    }
     if (sub === 'replace') {
       if (!role) throw new Error('用法：team replace <成員ID> --run <RunID> --spec-file <JSON>');
       const result = workflow.replace(options.run, role, input());
@@ -325,7 +339,7 @@ export async function main(argv) {
     const file = path.join(home(), 'handoffs', `${packet.id}.json`);
     atomicJSON(file, packet);
     const { token, ...summary } = packet;
-    print({ ...summary, file, next: `請使用者開啟另一個 Orca 對話（尚未協調任何 Run），在該對話執行 edict handoff accept --file ${JSON.stringify(file)}。接手後本對話對此 Run 的命令會被 Orca 拒絕；交棒前先處理完已收到的喚醒訊息。` });
+    print({ ...summary, file, next: `請使用者開啟另一個 Orca 對話（尚未協調任何 Run），在該對話執行 edict handoff accept --file ${JSON.stringify(file)}。接手後本對話對此 Run 的命令會被 Orca 拒絕；交棒前先處理完已收到的喚醒訊息。本對話的 relay 不隨交棒移轉：接手完成後停止它，由接手對話重開。` });
     return 0;
   }
   if (command === 'recover') {

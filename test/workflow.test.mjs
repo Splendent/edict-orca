@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
-import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus } from '../src/workflow.mjs';
+import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard } from '../src/workflow.mjs';
+import { renderBoard } from '../src/board.mjs';
 import { activate, deactivate } from '../src/session.mjs';
 import { defaults } from '../src/config.mjs';
 import { spawnFailure } from '../src/orca.mjs';
@@ -1834,4 +1835,123 @@ test('relay sends taijian reminders on its own cadence and records the last one 
   assert.match(forced.findings.join(String.fromCharCode(10)), /至今未處理/);
   assert.match(forced.findings.join(String.fromCharCode(10)), /沒有任何變化/);
   assert.equal(f.w.run('run-test').taijian.delivered, false);
+});
+
+test('status board renders stored state for the session without any native call', t => {
+  const f = fixture(t), started = f.launch();
+  const file = path.join(process.env.EDICT_HOME, 'workflow.json'), before = fs.readFileSync(file, 'utf8');
+  // workflowBoard builds its own Workflow without a runtime, so any native call would throw.
+  const [board] = workflowBoard('codex:workflow');
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.ok(board.hierarchy[0].children.length > 0);
+  assert.equal(board.runId, 'run-test');
+  assert.equal(board.objective, 'Test independent work');
+  const text = renderBoard([board]);
+  assert.match(text, /太子：等待下屬回報（\d+ 個在途操作）/);
+  for (const title of ['中書令', '侍中', '尚書僕射', '兵部尚書']) assert.match(text, new RegExp(title));
+  assert.match(text, new RegExp(started.member.id.slice(0, 8)));
+  assert.match(text, /\| W-001 \| W-001 \| WIP/);
+  assert.deepEqual(workflowBoard('codex:workflow', 'run-test').map(x => x.runId), ['run-test']);
+  assert.throws(() => workflowBoard('codex:workflow', 'run-other'), /Run 不屬於本對話/);
+  assert.deepEqual(workflowBoard('codex:other'), []);
+});
+
+test('work show --work narrows the view to one item and never widens a member scope', t => {
+  const f = fixture(t);
+  f.as(f.zhongshu);
+  f.w.message('run-test', f.menxia.id, 'W-001', 'about W-001', undefined, 1);
+  f.root(); f.add('W-002');
+  const one = f.w.show('run-test', 'W-001');
+  assert.deepEqual(one.messages.map(x => x.body), ['about W-001']);
+  // W-002 has no operations, messages or decisions, so everything that belongs to W-001 must be dropped.
+  const other = f.w.show('run-test', 'W-002');
+  assert.deepEqual(other.items.map(x => x.id), ['W-002']);
+  assert.deepEqual([other.messages.length, other.decisions.length, Object.keys(other.operations).length], [0, 0, 0]);
+  assert.deepEqual(one.items.map(x => x.id), ['W-001']);
+  assert.ok(Object.values(one.operations).every(x => x.work === 'W-001'));
+  assert.ok(one.decisions.length > 0 && one.decisions.every(x => x.work === 'W-001'));
+  assert.ok(one.messages.every(x => x.work === 'W-001'));
+  assert.deepEqual(f.w.show('run-test').items.map(x => x.id), ['W-001', 'W-002']);
+  assert.throws(() => f.w.show('run-test', 'W-404'), /工作項目不存在/);
+  f.as(f.bingbu);
+  assert.throws(() => f.w.show('run-test', 'W-002'), /不在呼叫者的範圍內/);
+  assert.deepEqual(f.w.show('run-test', 'W-001').items.map(x => x.id), ['W-001']);
+});
+
+test('control reports every in-flight operation and notes that pause does not stop them', t => {
+  const f = fixture(t), started = f.launch();
+  f.root();
+  const paused = f.w.control('run-test', 'pause');
+  assert.match(paused.note, /不會中止/);
+  assert.ok(paused.inFlight.some(x => x.position === 'head'));
+  assert.ok(paused.inFlight.some(x => x.operationId === started.operation.id && x.position === 'executor'));
+  assert.ok(paused.inFlight.every(x => !('spec' in x) && !('physicalReads' in x)));
+  assert.ok(paused.pending.every(x => x.position === 'executor'));
+  assert.equal(f.w.control('run-test', 'resume').note, undefined);
+});
+
+test('the root can dismiss an owner-required message so relay and taijian stop listing it', async t => {
+  const f = relayFixture(t), id = f.first.messageId;
+  f.as(f.zhongshu);
+  assert.throws(() => f.w.dismiss('run-test', id, 'not the root'), /只有目前協調此 Run 的對話/);
+  f.root();
+  assert.ok(f.w.taijian('run-test').keys.includes(`owner:${id}`));
+  assert.throws(() => f.w.dismiss('run-test', id, ' '), /缺少 note/);
+  assert.throws(() => f.w.dismiss('run-test', 'missing', 'reason'), /找不到交接/);
+  const result = f.w.dismiss('run-test', id, '目標已換手，內容已人工轉達');
+  assert.equal(result.state, 'dismissed');
+  const run = f.w.run('run-test'), saved = run.messages.find(x => x.id === id);
+  assert.equal(saved.state, 'dismissed');
+  assert.equal(saved.dismissed.note, '目標已換手，內容已人工轉達');
+  assert.equal(run.history.at(-1).action, 'message-dismiss');
+  assert.deepEqual(f.w.relay('run-test'), []);
+  assert.ok(!f.w.taijian('run-test').keys.includes(`owner:${id}`));
+  assert.throws(() => f.w.dismiss('run-test', id, 'again'), /不是待轉送/);
+  assert.equal(await runRelay(f.w, 'run-test', { once: true, remindInterval: 0, output: () => {} }), 0);
+});
+
+test('relay logs a forward left for a human once per process instead of every round', async t => {
+  const f = relayFixture(t), signal = new AbortController(), output = [];
+  let sends = 0, rounds = 0;
+  f.runtime.send = () => { sends++; throw new Error('unknown delivery'); };
+  const workers = f.runtime.workers.bind(f.runtime);
+  f.runtime.workers = () => { if (++rounds === 5) signal.abort(); return workers(); };
+  assert.equal(await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, signal: signal.signal, output: row => output.push(row) }), 1);
+  assert.equal(sends, 1);
+  assert.ok(rounds >= 5);
+  assert.deepEqual(output.map(row => !!row.skipped), [false, true]);
+});
+
+test('a full capacity refusal names the owner sync that settles ended members', t => {
+  const f = fixture(t);
+  for (const name of ['one', 'two', 'three']) f.launch('W-001', { reads: [`src/${name}`], writes: [`src/${name}`] });
+  assert.throws(() => f.launch('W-001', { reads: ['src/four'], writes: ['src/four'] }), /派工資源已滿.*edict sync --run run-test/);
+});
+
+test('a dismissed message stays dismissed when an older refused forward is recovered or reported late', t => {
+  const f = relayFixture(t), id = f.first.messageId;
+  // A manual forward that Orca refuses without effects returns the original to owner-required.
+  f.runtime.send = () => { throw Object.assign(new Error('refused'), { receipt: { ok: false, error: { data: { effectsApplied: false, spawn: { processStarted: false } } } } }); };
+  assert.throws(() => f.w.forward('run-test', id), /refused/);
+  const forwarded = f.w.run('run-test').messages.find(x => x.forwardOf === id);
+  assert.equal(forwarded.state, 'refused');
+  assert.equal(f.w.run('run-test').messages.find(x => x.id === id).state, 'owner-required');
+  f.w.dismiss('run-test', id, '內容已人工轉達');
+  f.runtime.request = () => ({ state: 'absent' });
+  assert.equal(f.w.recover('run-test', forwarded.id).state, 'refused');
+  assert.equal(f.w.run('run-test').messages.find(x => x.id === id).state, 'dismissed');
+  assert.deepEqual(f.w.relay('run-test'), []);
+});
+
+test('a continuation for an executor cannot be dismissed because its item result was cleared on send', t => {
+  const f = fixture(t), started = f.launch();
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  f.as(f.bingbu);
+  f.runtime.send = () => { throw Object.assign(new Error('owner required'), { code: 'consumer_fenced' }); };
+  const sent = f.w.message('run-test', started.member.id, 'W-001', 'Bounded correction', undefined, 1);
+  assert.equal(sent.state, 'owner-required');
+  f.root();
+  assert.throws(() => f.w.dismiss('run-test', sent.messageId, '不需要續辦'), /對執行代理的續辦/);
+  assert.equal(f.w.run('run-test').messages.find(x => x.id === sent.messageId).state, 'owner-required');
 });

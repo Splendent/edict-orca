@@ -10,7 +10,7 @@ root 先用 run open 建立 Run，再以無 work 的 team ensure 建立中書、
 
 頭領只能建立有權管理的角色。六部頭領管理本部 executor，executor 不得再派工。指定 work 的 ensure、delegate 與 team send 均在 JSON 帶目前 generation。所有實作及業務續辦需有效核可，委派 reads／writes／resources 不能超過需求及方案。方案 dependencies 是其他工作項目 ID，未 Done 前不得啟動依賴它的工作。
 
-目前共用 EDICT_HOME 的工作紀錄對在途成員計算名額，最多 3 位 executor、16 位在途成員；這不是整台主機、其他 EDICT_HOME 或繞過 Edict 的原生硬上限。准入前在 workflow.lock 外讀取快照，並只讀查詢其他 Run 的 worker-show；持鎖時只使用快照證據，不補查新出現的操作。核對 Dispatch、Run、Task 與 assignee 後，僅將原生明確確認終端不存在（本機 observation.status=missing）、執行退出、終端已釋放或執行成功／完成／停止且 settled 的操作排除於名額及範圍占用；不改寫其他 Run 紀錄，也不取得其身分。已確認結束的證據快取於 EDICT_HOME/capacity-ended，依 Run、操作、Dispatch、Task 與成員身分識別，後續命中直接採用；未知結果不快取。缺少原生身分、查詢失敗、unknown 或 unverifiable 且無上述明確證據時照舊計入。本 Run 的在途計算不變，收到事件後單次 sync 更新原生事實。沒有背景排程器會自動重跑被拒絕的派工；由頭領在相應事件到達後重新核對准入，不重送結果未知的操作。
+目前共用 EDICT_HOME 的工作紀錄對在途成員計算名額，最多 3 位 executor、16 位在途成員；這不是整台主機、其他 EDICT_HOME 或繞過 Edict 的原生硬上限。准入前在 workflow.lock 外讀取快照，並只讀查詢其他 Run 的 worker-show；持鎖時只使用快照證據，不補查新出現的操作。核對 Dispatch、Run、Task 與 assignee 後，僅將原生明確確認終端不存在（本機 observation.status=missing）、執行退出、終端已釋放或執行成功／完成／停止且 settled 的操作排除於名額及範圍占用；不改寫其他 Run 紀錄，也不取得其身分。已確認結束的證據快取於 EDICT_HOME/capacity-ended，依 Run、操作、Dispatch、Task 與成員身分識別，後續命中直接採用；未知結果不快取。缺少原生身分、查詢失敗、unknown 或 unverifiable 且無上述明確證據時照舊計入。本 Run 的在途計算不變，收到事件後單次 sync 更新原生事實；名額已滿的拒絕訊息會指出由原對話執行 `sync` 或開啟 `relay` 結算已在 Orca 結束的成員。沒有背景排程器會自動重跑被拒絕的派工；由頭領在相應事件到達後重新核對准入，不重送結果未知的操作。
 
 同工作樹互不衝突的讀寫可並行；讀與寫、寫與寫重疊或工具互斥需等待。未知範圍保守限制。範圍檢查涵蓋實體路徑、目錄與連結，不是 OS 存取沙箱；不得藉更換連結越出授權。
 
@@ -71,7 +71,15 @@ edict relay --run "$EDICT_RUN_ID" --session "$EDICT_SESSION_ID" --once --log /ab
 
 預設每 30 秒讀取 pending.ownerRequired，`--interval <秒>` 可改輪詢間隔；`--once` 只跑一輪，適合定期檢查呼叫。Ctrl+C 結束輪詢並關閉紀錄檔；已開始的原生呼叫仍完成既有收據保存。relay 逐則沿用 team forward 的原始 body、kind、世代、路由、控制與資源檢查，所有原生呼叫都在 workflow 鎖外，沒有業務判斷。
 
-每則自動嘗試最多一次，嘗試紀錄與 forward 准入在同一交易保存，因此多個 relay 或程序重啟不重複送達。stdout 與可選的 JSONL 紀錄包含 messageId（原訊息）、forwardedMessageId（Edict 新訊息）、nativeMessageId（收據若有）、state、originalState、manualRequired 與錯誤。成功記錄「已由 relay 轉送 <新 id>」，不額外通知或喚醒寄件頭領。拒絕或結果未知時保留 forward 既有狀態與證據，不自動重試；manualRequired=true 交人工核對。明確拒絕後原訊息保留 owner-required；未知結果保留 forwarding 及未知操作，先由原發起身分 recover 核對，禁止直接重送。准入檢查失敗也保存一次嘗試，原訊息狀態不變。
+每則自動嘗試最多一次，嘗試紀錄與 forward 准入在同一交易保存，因此多個 relay 或程序重啟不重複送達。stdout 與可選的 JSONL 紀錄包含 messageId（原訊息）、forwardedMessageId（Edict 新訊息）、nativeMessageId（收據若有）、state、originalState、manualRequired 與錯誤。成功記錄「已由 relay 轉送 <新 id>」，不額外通知或喚醒寄件頭領。拒絕或結果未知時保留 forward 既有狀態與證據，不自動重試；manualRequired=true 交人工核對。明確拒絕後原訊息保留 owner-required；未知結果保留 forwarding 及未知操作，先由原發起身分 recover 核對，禁止直接重送。准入檢查失敗也保存一次嘗試，原訊息狀態不變。已嘗試過的訊息在同一個 relay 程序內只記錄嘗試結果與一次 skipped 列；狀態或錯誤改變時才再記錄，manualRequired 與結束碼不受影響。
+
+無法再轉送的訊息（例如目標成員已換手、內容已由人工轉達）由原對話結案：
+
+```sh
+edict team dismiss "$EDICT_MESSAGE_ID" --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --note '目標成員已換手，內容已人工轉達'
+```
+
+只接受狀態為 owner-required 的訊息；狀態改為 dismissed 並保存原因與時間，不送出任何內容，也不改動其他操作。之後 relay、太監提醒、board 與交棒的 pending 不再列出它，較晚到達的失敗收據或對舊轉送的 recover 也不會把它改回待轉送。對執行代理的續辦訊息不能結案：送出該訊息時已清空工作項目的成果，只有原生拒絕會還原，因此仍須 `team forward` 或由其頭領重新委派。轉送結果未知（forwarding）的訊息先 recover，才能轉送或結案。
 
 relay 每輪依序執行四步：
 
@@ -97,7 +105,7 @@ edict sync --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID"
 edict recover --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --operation "$EDICT_OPERATION_ID"
 ```
 
-work show 讀協作資料；sync 查原生 worker 事實、保存已結束與停止結果並回傳工作視圖。它們都不代表方案自動通過。session status 的舊 Task／Dispatch 索引不是新工作引擎的完整操作清單，應查 workflows 及 work show。
+`work show --work <W-ID>` 把 items、operations、messages、decisions 與 hierarchy 縮小到該工作項目，members、history 等其餘欄位不變，也不擴大呼叫者的範圍。work show 讀協作資料；sync 查原生 worker 事實、保存已結束與停止結果並回傳工作視圖。它們都不代表方案自動通過。session status 的舊 Task／Dispatch 索引不是新工作引擎的完整操作清單，應查 workflows 及 work show。
 
 啟動前持久保存操作、原生 request ID、身分、設定與資源；接受後保存原生 Task／Dispatch／Run 收據。已送出後沒有回應或保存失敗時，不因看不到索引而新開 Task、Run 或重派。recover 只能由原操作發起者身分核對同一 request ID，不會自動重送。不要自行操作 --retry-request 或以新 UUID 代替未知操作。
 
@@ -115,7 +123,7 @@ edict control resume --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work 
 edict control cancel --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001
 ```
 
-pause 關閉後續准入；已持久送出的請求仍可能稍後實體啟動，列為在途，不能承諾所有程序凍結。resume 只解除指定 pause，不解除上層 Run pause、off 或取消。off 以對話為範圍關閉新派工及業務推進，不取消現有原生程序；原成果與收據仍可保存。再次 init 不解除 pause 或取消。
+pause 關閉後續准入；已持久送出的請求仍可能稍後實體啟動，列為在途，不能承諾所有程序凍結。control 的回應以 inFlight 列出控制範圍內仍在途或結果未確認的操作：不帶 `--work` 時是整個 Run（含三省頭領），帶 `--work` 時只含該工作項目目前世代的操作，不含沒有綁定工作項目的三省頭領。pause 與 cancel 另以 note 說明這些操作不會被中止；pending 維持只列執行代理。resume 只解除指定 pause，不解除上層 Run pause、off 或取消。off 以對話為範圍關閉新派工及業務推進，不取消現有原生程序；原成果與收據仍可保存。再次 init 不解除 pause 或取消。
 
 cancel 持久撤回該工作世代的業務授權，禁止新派工、業務續辦、驗收推進與 Done；保存收據與成果並處理受控停止。starting、排隊輸入、Keep open 或停止結果未知時，仍有收尾工作。取消已受理不等於取消已完成；取消不回復已修改檔案、不撤銷外部效果，也不因共用頭領程序而停止其他項目。
 
