@@ -8,12 +8,13 @@ const UNREACHABLE_CODES = ['ENOENT', 'EACCES', 'ECONNREFUSED', 'ECONNRESET', 'ET
 // Lock contention with another Edict command is transient, so the round is retried like an Orca outage.
 const orcaUnavailable = error => error?.nativeFailure === true || UNREACHABLE_CODES.includes(error?.code) || error?.code === 'EDICT_LOCK_BUSY';
 
-// Each round: settle natively ended operations, forward owner-required messages, then check in-flight Dispatches for
-// stalls. A round in which Orca cannot be reached (for example spawnSync orca ENOENT after an Orca restart) is logged
+// Each round: settle natively ended operations, forward owner-required messages, check in-flight Dispatches for
+// stalls, then let the 太監 remind the root when its interval has elapsed. A round in which Orca cannot be reached (for example spawnSync orca ENOENT after an Orca restart) is logged
 // and polling continues, unless a forward was already attempted in that round: then the relay ends so nothing is resent.
-export async function runRelay(workflow, runId, { once = false, interval = 30, log, unstick = false, output = row => console.log(JSON.stringify(row)), signal } = {}) {
-  interval = Number(interval);
+export async function runRelay(workflow, runId, { once = false, interval = 30, remindInterval = 30, log, unstick = false, output = row => console.log(JSON.stringify(row)), signal } = {}) {
+  interval = Number(interval); remindInterval = Number(remindInterval);
   if (!Number.isFinite(interval) || interval <= 0 || interval * 1000 > 2147483647) throw new Error('--interval 必須是正數秒，且不超過 2147483.647');
+  if (!Number.isFinite(remindInterval) || remindInterval < 0) throw new Error('--remind-interval 必須是 0（停用）或正數分鐘');
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.on('SIGINT', stop);
@@ -63,6 +64,12 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, l
           emit({ type: 'stall', ...row });
         }
       } catch (error) { roundError('stalls', error); }
+      if (controller.signal.aborted) break;
+      // 太監: remind the root on its own cadence; the last reminder is stored in the Run, so restarts and --once keep it.
+      if (remindInterval > 0) {
+        try { const reminder = workflow.remind(runId, { interval: remindInterval }); if (reminder) emit({ type: 'reminder', ...reminder }); }
+        catch (error) { roundError('remind', error); }
+      }
       if (once || controller.signal.aborted) break;
       try { await setTimeout(interval * 1000, undefined, { signal: controller.signal }); }
       catch (error) { if (error.name !== 'AbortError') throw error; }

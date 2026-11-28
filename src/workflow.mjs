@@ -1233,6 +1233,65 @@ export class Workflow {
       return row;
     });
   }
+  // 太監 (taijian): a rule-based reminder for the root. It only reads state; it never dispatches, decides or forwards.
+  remindAdd(runId, value) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以設定太監提醒');
+      const reminder = { id: randomUUID(), text: text(value, 'text'), addedAt: new Date().toISOString() };
+      (run.reminders ??= []).push(reminder);
+      run.history.push({ action: 'reminder-add', id: reminder.id, sequence: ++db.sequence, actor: actor.id, at: reminder.addedAt });
+      return reminder;
+    });
+  }
+  remindRemove(runId, id) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以設定太監提醒');
+      const index = (run.reminders || []).findIndex(x => x.id === id);
+      if (index < 0) fail('找不到此提醒');
+      const [removed] = run.reminders.splice(index, 1);
+      run.history.push({ action: 'reminder-remove', id, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
+      return removed;
+    });
+  }
+  taijian(runId) {
+    const db = readDb(), run = getRun(db, this.session, runId);
+    if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以取得太監提醒');
+    const previous = run.taijian || null, at = new Date().toISOString();
+    const objective = Object.values(db.intents || {}).find(x => x.runId === runId)?.objective || null;
+    const items = this.view(run).items.map(x => ({ id: x.id, title: x.title, status: x.status }));
+    const pending = handoffPending(run), running = pending.inFlight.filter(x => x.position === 'executor');
+    const attention = [
+      ...items.filter(x => x.status === 'Review').map(x => ({ key: `review:${x.id}`, text: `${x.id}（${x.title}）等待核可或驗收` })),
+      ...pending.ownerRequired.map(x => ({ key: `owner:${x.messageId}`, text: `訊息 ${x.messageId} 需要原對話轉送（relay 或 team forward）` })),
+      ...pending.unknown.map(x => ({ key: `unknown:${x.operationId}`, text: `操作 ${x.operationId}（${x.role}/${x.position}）結果未知，待 recover` })),
+    ];
+    const stale = previous ? attention.filter(x => previous.keys.includes(x.key)) : [];
+    const findings = [];
+    if (attention.length) findings.push(`有 ${attention.length} 項等待太子處理`);
+    if (stale.length) findings.push(`其中 ${stale.length} 項自上次提醒（${previous.at}）至今未處理`);
+    if (previous && previous.sequence === db.sequence && (running.length || attention.length)) findings.push('自上次提醒以來狀態沒有任何變化；確認是否仍在檢查進度');
+    if (!running.length && !attention.length && items.some(x => x.status !== 'Done')) findings.push('沒有執行中的工作也沒有待處理事項，但仍有未完成項目；確認是否該推進下一步');
+    const reminders = run.reminders || [];
+    const body = [`太監提醒（${at}）`, `主軸：${objective || '（未記錄目標）'}`,
+      `工作項目：${items.length ? items.map(x => `${x.id} ${x.title}［${x.status}］`).join('；') : '（尚無）'}`,
+      '請核對目前動作是否仍服務上述主軸；偏離時回到 work add／amend 修訂需求，不代替下屬做事。',
+      `進度檢查：${findings.length ? '' : '沒有待太子處理的事項'}`, ...findings.map(x => `- ${x}`),
+      ...(attention.length ? ['太子須處理：', ...attention.map(x => `- ${x.text}`)] : []),
+      ...(reminders.length ? ['額外提醒：', ...reminders.map(x => `- ${x.text}`)] : [])].join('\n');
+    return { at, objective, items, attention, findings, reminders, keys: attention.map(x => x.key), sequence: db.sequence, previous, body };
+  }
+  // Sends the reminder to the coordinator and records the cadence. Delivery failures are reported, never retried.
+  remind(runId, { interval = 30, force = false } = {}) {
+    const reminder = this.taijian(runId);
+    if (!force && reminder.previous && Date.now() - Date.parse(reminder.previous.at) < interval * 60_000) return null;
+    let delivery;
+    try { delivery = { delivered: true, ...this.runtime.remind(runId, reminder.body, randomUUID()) }; }
+    catch (error) { delivery = { delivered: false, error: error.message, code: error.code ?? null }; }
+    // transaction() increments db.sequence after this callback, so the stored sequence is the value at rest.
+    this.mutate(runId, (run, actor, db) => { run.taijian = { at: reminder.at, keys: reminder.keys, sequence: db.sequence + 1, delivered: delivery.delivered }; }, { active: false });
+    const { previous, ...rest } = reminder;
+    return { ...rest, delivery };
+  }
   sync(runId) {
     this.settle(runId);
     const stops = this.drainStops(runId);
