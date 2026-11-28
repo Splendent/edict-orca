@@ -150,6 +150,15 @@ function sameDirectory(a, b) {
 }
 const extraSubset = (a, b) => a.every(x => b.some(y => sameDirectory(x.root, y.root) && subset(x.reads, y.reads)));
 const extraGeometry = extras => mergeGeometry(...extras.map(x => geometry(x.root, x.reads)));
+// Expanded physical claims are computed from an operation's declared ranges and kept only while it is outstanding;
+// continuations and replacements recompute them, so settled operations never carry a file-tree expansion.
+const operationShape = op => ({ physicalReads: mergeGeometry(geometry(op.root, op.reads), extraGeometry(op.extraReads || [])), physicalWrites: geometry(op.root, op.writes) });
+function compactGeometry(db) {
+  for (const run of Object.values(db.runs)) {
+    const active = new Set(outstanding(run).map(x => x.id));
+    for (const op of Object.values(run.operations)) if (!active.has(op.id)) { delete op.physicalReads; delete op.physicalWrites; }
+  }
+}
 // Built-in convention: git:<common dir> names the shared git metadata a commit or merge writes. It is canonicalised to
 // the real common dir so every spelling of one repository yields the same exclusive resource name.
 function resourceList(values, label) {
@@ -319,6 +328,7 @@ function transaction(fn) {
     fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, host: os.hostname(), nonce: randomUUID(), acquiredAt: new Date().toISOString() }));
     const db = readDb(), result = fn(db);
     db.sequence++;
+    compactGeometry(db);
     atomicJSON(path.join(home(), 'workflow.json'), db, { keepPrevious: true });
     acknowledgeNativeReceipts(db[appliedReceipts]);
     return result;
@@ -793,7 +803,7 @@ export class Workflow {
       const worktree = data.worktree || 'current';
       if (!['current', 'new-child'].includes(worktree) && !worktree.startsWith('path:')) fail('工作樹必須為 current、new-child 或既有 path');
       const root = worktree === 'current' ? run.project : worktree.startsWith('path:') ? worktree.slice(5) : null;
-      const shape = { physicalReads: mergeGeometry(geometry(root, reads), extraGeometry(extraReads)), physicalWrites: geometry(root, writes) };
+      const shape = operationShape({ root, reads, extraReads, writes });
       claim(db, { runId, position, reads, extraReads, writes, resources, ...shape }, undefined, evidence);
       const member = { id: randomUUID(), role, position, title: position === 'head' ? ROLES[role].head : ROLES[role].executor,
         supervisor: actor.id, scopes: role === 'zhongshu' && position === 'head' ? ['*'] : work ? [work] : [], dispatches: [], dispatchId: null, generation: 1 };
@@ -836,15 +846,16 @@ export class Workflow {
         if (!['zhongshu', 'menxia'].includes(target.role) && !approval(run, item)) fail('缺少門下對目前方案的正式核可');
         if ((item.plan?.dependencies || []).some(id => !run.items[id].done)) fail('前置工作尚未結案；未送出原生派工');
       }
-      const scope = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], worktree: 'current', root: run.project, physicalReads: geometry(run.project, []), physicalWrites: geometry(run.project, []) };
-      claim(db, { runId, position: target.position, reads: scope.reads, extraReads: scope.extraReads || [], writes: scope.writes, resources: scope.resources, physicalReads: scope.physicalReads, physicalWrites: scope.physicalWrites }, target.id, evidence);
+      const scope = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], worktree: 'current', root: run.project };
+      const shape = operationShape(scope);
+      claim(db, { runId, position: target.position, reads: scope.reads, extraReads: scope.extraReads || [], writes: scope.writes, resources: scope.resources, ...shape }, target.id, evidence);
       const session = requireActive(this.session), settings = resolveSettings(session.config, target.role, target.position);
       const member = { id: randomUUID(), role: target.role, position: target.position, title: target.title, supervisor: target.supervisor,
         scopes: [...target.scopes], dispatches: [], dispatchId: null, generation: 1, replaces: target.id };
       const handover = `接手說明：你接替成員 ${target.id}（${target.title}）的${work ? ` ${work} ` : ''}職務；原成員已結束並將停用。先讀 work show 中原成員的 operations、messages 與 decisions 了解進度，再依本角色指引繼續。`;
       const op = { id: randomUUID(), requestId: randomUUID(), memberId: member.id, actorId: actor.id, role: target.role, position: target.position, runId, work,
         generation: item?.generation || 0, revision: item?.revision || 0, writes: scope.writes, reads: scope.reads, extraReads: scope.extraReads || [], resources: scope.resources,
-        worktree: scope.worktree, root: scope.root, physicalReads: scope.physicalReads, physicalWrites: scope.physicalWrites, settings, state: 'submitted', sequence: ++db.sequence,
+        worktree: scope.worktree, root: scope.root, ...shape, settings, state: 'submitted', sequence: ++db.sequence,
         spec: `${text(data.spec, 'spec')}\n\n${handover}`, title: previous?.title || null, phase: target.position === 'head' ? 'coordination' : previous.phase,
         operationKind: 'replacement', replacesMember: target.id, supersedes: previous?.id || null, replaces: null, planDigest: item?.plan?.digest || null, controlRevision: run.controlRevision };
       run.members[member.id] = member; run.operations[op.id] = op;
@@ -898,7 +909,7 @@ export class Workflow {
     let shape;
     if (current?.worktree === 'new-child' && !root) {
       try { root = this.runtime.worktreeRoot(receipt); } catch (error) { rootError = error.message; }
-      if (root) shape = { root, physicalReads: mergeGeometry(geometry(root, current.reads), extraGeometry(current.extraReads || [])), physicalWrites: geometry(root, current.writes) };
+      if (root) shape = { root, ...operationShape({ ...current, root }) };
     }
     saveNativeReceipt({ kind: 'receipt', phase: 1, session: this.session, runId, operationId, requestId: current?.requestId,
       ...shape, rootError }, { status: 'returned', receipt });
@@ -1003,8 +1014,9 @@ export class Workflow {
       if (target.position === 'executor' && (previous.work !== work || previous.generation !== item.generation || previous.revision !== item.revision)) fail('續辦不能跨工作、世代或已變更方案；須建立新的明確委派');
       if (target.position === 'executor' && previous.state !== 'settled') fail('實作代理仍在執行；先處理其原生回報並 sync，再續辦有界修正');
       if (Object.values(run.operations).some(x => x.memberId === target.id && ['unknown', 'submitted'].includes(x.state))) fail('目標仍有未確認操作，不能再次傳送');
-      const claims = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], physicalReads: geometry(run.project, []), physicalWrites: geometry(run.project, []) };
-      claim(db, { ...claims, runId, position: target.position }, target.id, evidence);
+      const claims = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], root: run.project };
+      const shape = operationShape(claims);
+      claim(db, { runId, position: target.position, reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, ...shape }, target.id, evidence);
       const record = { id: randomUUID(), requestId: randomUUID(), kind, from: source.id, to: targetId, work: work || null, generation: item?.generation || 0, revision: item?.revision || 0, body: text(body, 'body'), forwardOf: forwardId || null, state: 'submitted', sequence: ++db.sequence };
       // Commit the attempt with the existing forward admission, before native I/O.
       if (relay) run.messages.find(x => x.id === forwardId).relayAttempt = { forwardedMessageId: record.id, at: new Date().toISOString() };
@@ -1012,7 +1024,7 @@ export class Workflow {
       run.operations[record.id] = { id: record.id, operationKind: 'continuation', supersedes: previous.id, memberId: target.id,
         role: target.role, position: target.position, actorId: actor.id, runId, requestId: record.requestId,
         settings: previous.settings, phase: previous.phase, spec: record.body, title: previous.title, worktree: previous.worktree, root: previous.root,
-        reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, physicalReads: claims.physicalReads, physicalWrites: claims.physicalWrites,
+        reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, ...shape,
         planDigest: item?.plan?.digest || null, work: work || null, generation: item?.generation || 0, revision: item?.revision || 0,
         state: 'submitted', sequence: record.sequence, result: null, receipt: null };
       const previousResult = item?.result;

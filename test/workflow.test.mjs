@@ -1741,3 +1741,28 @@ test('a child worktree result is checked against its native confirmed root', t =
   const wrong=path.join(f.project,'src/wrong.txt');fs.writeFileSync(wrong,'other worktree');
   assert.throws(()=>f.w.result('run-test',started.operation.id,{files:[wrong]}),/不在委派寫入範圍/);
 });
+
+test('settled operations drop their expanded geometry; continuations recompute claims from declared ranges', t => {
+  const f = fixture(t), started = f.launch('W-001', { reads: ['src'], writes: ['src/a.txt'] });
+  const stored = () => JSON.parse(fs.readFileSync(path.join(process.env.EDICT_HOME, 'workflow.json'), 'utf8')).runs['run-test'].operations[started.operation.id];
+  assert.ok(stored().physicalReads.ranges.length > 0);
+  assert.ok(stored().physicalWrites.ranges.length > 0);
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  assert.equal(stored().state, 'settled');
+  assert.equal(stored().physicalReads, undefined);
+  assert.equal(stored().physicalWrites, undefined);
+  assert.deepEqual(stored().reads, ['src']);
+  f.as(f.bingbu); const other = f.launch('W-001', { reads: ['src/a.txt'], writes: ['src/a.txt'] });
+  assert.equal(other.confirmed, true);
+  const calls = f.runtime.calls.length;
+  f.as(f.bingbu);
+  assert.throws(() => f.w.message('run-test', started.member.id, 'W-001', 'Fix same file', undefined, 1), /範圍衝突/);
+  assert.throws(() => f.w.replace('run-test', started.member.id, { spec: 'Continue', generation: 1 }), /範圍衝突/);
+  assert.equal(f.runtime.calls.length, calls);
+  f.runtime.rows.find(x => x.dispatchId === other.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test'); f.as(f.bingbu);
+  const replaced = f.w.replace('run-test', started.member.id, { spec: 'Continue', generation: 1 });
+  assert.equal(replaced.confirmed, true);
+  assert.ok(f.w.run('run-test').operations[replaced.operation.id].physicalWrites.ranges.length > 0);
+});
