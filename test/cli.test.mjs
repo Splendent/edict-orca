@@ -92,7 +92,7 @@ if(args.includes('--help')) {
     'orchestration worker-start':['--spec-file','--task','--task-title','--agent','--model','--effort','--run','--worktree','--repo','--name','--base-branch','--json'],
     'orchestration task-create':['--spec-file','--task-title','--deps','--parent','--run','--json'],
     'orchestration task-list':['--run','--ready','--json'],
-    'orchestration send':['--to','--run','--subject','--body','--json'],
+    'orchestration send':['--to','--run','--subject','--type','--body','--json'],
     'orchestration run-create':['--objective','--json'],
     'worktree show':['--worktree','--json'],
   }[command]??[];
