@@ -378,3 +378,14 @@ test('empty specs, unsupported options and invalid role fail before Orca call', 
   ]) assert.equal(run(dir, args, { env: runtime.env, input: args[1] === 'typo' ? 'Task' : '' }).status, 1);
   assert.equal(fs.existsSync(runtime.log), false);
 });
+
+test('board prints a text view without a Run and is listed in help; team dismiss requires a note', t => {
+  const dir = setup(t);
+  const board = run(dir, ['board']);
+  assert.equal(board.status, 0, board.stderr);
+  assert.match(board.stdout, /沒有可顯示的 Run/);
+  assert.match(run(dir, ['help']).stdout, /edict board --session/);
+  const dismiss = run(dir, ['team', 'dismiss', 'message-id', '--run', 'run-test']);
+  assert.equal(dismiss.status, 1);
+  assert.match(dismiss.stderr, /team dismiss <交接ID>/);
+});

@@ -1,0 +1,103 @@
+// Text status board: what the root is waiting on and what each member under it is doing, as padded Markdown tables
+// that read the same raw in a terminal and rendered in a chat. Pure rendering over workflowBoard() data.
+
+// East Asian wide and fullwidth code points and default-emoji symbols take two terminal columns; combining marks,
+// the zero-width joiner and variation selectors take none.
+const WIDE = /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦\u{20000}-\u{3FFFD}]|\p{Emoji_Presentation}/u;
+const ZERO = /\p{M}|[​-‍︀-️]/u;
+export const displayWidth = value => [...String(value)].reduce((total, char) => total + (ZERO.test(char) ? 0 : WIDE.test(char) ? 2 : 1), 0);
+
+export function table(headers, rows) {
+  // A literal pipe or line break inside a cell would break the row.
+  const cells = [headers, ...rows].map(row => row.map(cell => String(cell ?? '').replace(/\|/g, '｜').replace(/\s+/gu, ' ').trim()));
+  const widths = headers.map((_, column) => Math.max(...cells.map(row => displayWidth(row[column]))));
+  const line = row => `| ${row.map((cell, column) => cell + ' '.repeat(widths[column] - displayWidth(cell))).join(' | ')} |`;
+  return [line(cells[0]), `|${widths.map(width => '-'.repeat(width + 2)).join('|')}|`, ...cells.slice(1).map(line)].join('\n');
+}
+
+function age(at, now) {
+  const elapsed = now - Date.parse(at);
+  if (!at || !Number.isFinite(elapsed)) return '未觀測';
+  if (elapsed < 60_000) return '剛剛';
+  if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)} 分鐘前`;
+  if (elapsed < 172_800_000) return `${Math.floor(elapsed / 3_600_000)} 小時前`;
+  return `${Math.floor(elapsed / 86_400_000)} 天前`;
+}
+
+// outstanding covers every unfinished operation of the member; operationState only the one bound to its Dispatch.
+const pendingStates = node => node.outstanding?.length ? node.outstanding : ['submitted', 'accepted', 'unknown'].includes(node.operationState) ? [node.operationState] : [];
+const controlState = run => run.archived ? '已封存' : run.cancelled ? '已取消' : run.enabled === false ? '已停用' : run.paused ? '已暫停' : '進行中';
+
+// The root's activity is derived from stored state only; Edict cannot observe the conversation itself.
+export function rootActivity(run) {
+  if (run.archived) return '已交棒，此 Run 封存為唯讀';
+  if (run.cancelled) return '已取消整個 Run';
+  if (run.enabled === false) return '已停用（off），不推進新工作';
+  const waiting = [
+    ...(run.pending.ownerRequired.length ? [`${run.pending.ownerRequired.length} 則訊息待轉送`] : []),
+    ...(run.pending.unknown.length ? [`${run.pending.unknown.length} 個操作結果未知待 recover`] : []),
+    ...(run.items.some(item => item.status === 'Review') ? [`${run.items.filter(item => item.status === 'Review').length} 項待核可或驗收`] : []),
+  ];
+  const open = run.items.filter(item => item.status !== 'Done').length;
+  const activity = waiting.length ? `待處理：${waiting.join('、')}`
+    : run.pending.inFlight.length ? `等待下屬回報（${run.pending.inFlight.length} 個在途操作）`
+    : open ? `沒有在途工作，${open} 項未完成待推進`
+    : run.items.length ? '全部工作項目已結案' : '尚未建立工作項目';
+  return run.paused ? `已暫停（不准入新派工）；${activity}` : activity;
+}
+
+function memberState(node) {
+  if (node.retired) return '已停用';
+  const pending = pendingStates(node);
+  if (pending.includes('unknown')) return '結果未知';
+  if (pending.includes('submitted')) return '派工送出中';
+  if (pending.includes('accepted')) return node.workerState ? `執行中（${node.workerState}）` : '執行中';
+  if (node.operationState === 'settled') return node.position === 'head' ? '待命（上一輪已結束）' : '已結束';
+  if (node.operationState === 'message-delivered') return '已收到訊息';
+  return node.operationState || '尚未派工';
+}
+
+// Default view: every head, and executors only while in flight; finished or retired members are counted instead.
+// The tree prefix is ASCII: box-drawing characters are double width in some CJK consoles.
+function memberRows(run, now, all) {
+  const rows = [];
+  let hidden = 0;
+  const visit = (node, depth) => {
+    const children = node.children.flatMap(child => visit(child, depth + 1));
+    const keep = all || node.memberId === 'root' || pendingStates(node).length > 0 || !node.retired && node.position !== 'executor' || children.length > 0;
+    if (!keep) { hidden++; return []; }
+    const root = node.memberId === 'root';
+    return [[`${depth ? `${'-'.repeat(depth)} ` : ''}${node.title}`, node.work || '-',
+      root ? rootActivity(run) : node.assignment, root ? controlState(run) : memberState(node),
+      root ? (run.lastRootAction ? age(run.lastRootAction.at, now) : '-') : age(node.observedAt, now),
+      root ? 'root' : node.memberId.slice(0, 8)], ...children];
+  };
+  for (const node of run.hierarchy) rows.push(...visit(node, 0));
+  return { rows, hidden };
+}
+
+export function renderBoard(runs, { now = Date.now(), all = false } = {}) {
+  if (!runs.length) return '此對話沒有可顯示的 Run；請先 run open，或以 --run 指定已封存的 Run。';
+  return runs.map(run => {
+    const { rows, hidden } = memberRows(run, now, all);
+    const action = run.lastRootAction;
+    const pending = [
+      ...run.pending.ownerRequired.map(x => `訊息 ${x.messageId} 需要原對話轉送（edict relay 或 team forward；無法轉送時 team dismiss）`),
+      ...run.pending.unknown.map(x => `操作 ${x.operationId}（${x.role}/${x.position}）結果未知，由原發起者 recover`),
+    ];
+    return [
+      `Edict 狀態｜Run ${run.runId}｜${controlState(run)}`,
+      `主軸：${run.objective || '（未記錄目標）'}`,
+      `太子：${rootActivity(run)}${action ? `｜最後動作 ${action.action}${action.work ? ` ${action.work}` : ''}（${age(action.at, now)}）` : ''}`,
+      `太監：${run.taijian ? `上次提醒 ${age(run.taijian.at, now)}${run.taijian.delivered ? '' : '（未送達）'}` : '尚未提醒'}｜額外提醒 ${run.reminders} 則`,
+      '',
+      table(['官員', '工作', '目前任務', '狀態', '最後觀測', '成員'], rows),
+      ...(hidden ? ['', `另有 ${hidden} 位已結束或已停用的成員未列出（--all 顯示全部）`] : []),
+      '',
+      run.items.length ? table(['工作', '標題', '狀態', '世代'], run.items.map(item => [item.id, item.title, item.status, item.generation])) : '工作項目：（尚無）',
+      ...(pending.length ? ['', '待太子處理：', ...pending.map(line => `- ${line}`)] : []),
+      '',
+      `官員的狀態與最後觀測取自最後一次 sync（relay 只在有成員結束時更新）；要更新先執行 edict sync --run ${run.runId}。`,
+    ].join('\n');
+  }).join('\n\n');
+}

@@ -1,6 +1,6 @@
 ---
 name: edict
-description: 手動管理目前 Orca 對話的 Edict 模式。只有使用者明確呼叫 init、status、config、off、update、handoff、help 時使用；安裝或一般工作需求不代表啟用。
+description: 手動管理目前 Orca 對話的 Edict 模式。只有使用者明確呼叫 init、status、board、config、off、update、handoff、help 時使用；安裝或一般工作需求不代表啟用。
 disable-model-invocation: true
 ---
 
@@ -22,6 +22,7 @@ disable-model-invocation: true
 | --- | --- |
 | init | 互動確認設定後啟用此對話；再次啟用沿用原 ID 與資料 |
 | status | 查看開關、角色與協作工作摘要，不啟用 |
+| board | 以文字表格顯示太子目前等待或待處理的事項、各部官員的任務與狀態、工作項目狀態；把輸出原樣回覆使用者，不啟用 |
 | config | 調整本對話角色／職位設定，僅影響新派工 |
 | off | 停止新派工與推進，保留資料及在途回報，不自動取消程序 |
 | update | 手動更新共用安裝，核對資料格式，再由本對話重讀 |

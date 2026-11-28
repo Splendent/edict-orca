@@ -22,7 +22,7 @@ root 建立三省是控制啟動，不代替送審或核可。三省的原生 cr
 
 每次委派以 JSON 的 `title` 寫明該執行代理的具體子工作，例如「冰霜特效原生格比對」；不要只填「處理任務」。分頁名稱使用職位、工作、直接上級與成員短碼。已確認原生派工後才處理顯示；顯示或改名失敗不重派工作。缺少可見版面的終端會先顯示既有分頁，再返回呼叫者；共用分頁只改該代理面板。
 
-使用者問派工進度或有哪些下屬時，按已知 Run `sync` 核對原生狀態，再將 `status`／`work show` 的 `hierarchy` 轉成完整派工樹。逐層列頭領及所有下屬的 assignment、workerState、worktree 與可定位的 Dispatch；跨工作樹及結果未確認的下屬也須列出，不能只報頭領或一項工程進度。`observedAt` 是最後同步時間；未同步或為 null 不得改稱正在執行。額外保留 presentation 的不可見、未確認及返回分頁警告。
+使用者問目前狀態、派工進度或有哪些下屬時，按已知 Run `sync` 核對原生狀態，再執行 `edict board --run <RunID> --session <ID>`，把輸出的文字表格原樣回覆，不改寫成其他格式。預設列出太子、所有頭領與在途的執行代理；需要已結束或已停用的成員時加 `--all`。board 只讀已保存的狀態，任何成員都可執行；官員的狀態與最後觀測取自最後一次 `sync`，relay 只在有成員結束時更新；表格沒有的欄位（工作樹、Dispatch、presentation）再讀 `status`／`work show` 的 `hierarchy` 補充。逐層列頭領及所有下屬的 assignment、workerState、worktree 與可定位的 Dispatch；跨工作樹及結果未確認的下屬也須列出，不能只報頭領或一項工程進度。`observedAt` 是最後同步時間；未同步或為 null 不得改稱正在執行。額外保留 presentation 的不可見、未確認及返回分頁警告。
 
 同一工作項目的每份 plan、review、帶 work 的 ensure／delegate／team send 都明確帶目前 `generation`。新增項目從 1 開始；取消後明確重做才產生新代，不把 revision 當 generation。`work result` 以原 operation ID 綁定其世代，JSON 可附 generation 供交付說明，但不能用它改變原委派。
 
@@ -36,7 +36,7 @@ team send 的 JSON 預設 kind=handoff，代表受控制及授權限制的業務
 
 ## 事件、進度與收尾
 
-啟動本階段所有有權且不衝突的工作後結束當輪，讓 Orca 在回報時喚醒。結束當輪不等於整體工作完成。依原生前言處理 ask／reply／worker_done；子工作仍在執行時，頭領不得以 worker_done 宣告整項交付完成。
+啟動本階段所有有權且不衝突的工作後結束當輪，讓 Orca 在回報時喚醒。聯絡或喚醒成員只用 `edict team send`；不以 `orca orchestration send --to dispatch:<id>` 直接送訊，那會開出沒有 Edict 成員綁定的新派工，該成員之後的 Edict 命令都會被拒絕。頭領送出問題後結束當輪等待回覆時，Orca 可能對原對話發出「Worker stopped without reporting」升級通知；先以 `work show` 核對該頭領是否有待答訊息，有則屬正常等待，回覆其問題即可，不重試也不停止該成員。結束當輪不等於整體工作完成。依原生前言處理 ask／reply／worker_done；子工作仍在執行時，頭領不得以 worker_done 宣告整項交付完成。
 
 收到原生事件或使用者詢問進度時，單次 `sync --run` 核對原生執行、停止要求與工作視圖；需要原生郵件時按本機指南處理，不能輪詢、sleep 或開常駐消費程序。喚醒延後或暫時無輸出不證明代理停止。
 
@@ -48,7 +48,7 @@ team send 的 JSON 預設 kind=handoff，代表受控制及授權限制的業務
 
 ## 太子職責與交棒
 
-原對話是太子（root）。要做：釐清使用者需求、`run open`、`work add`／`amend`、建立三省空頭領、依使用者明確指示 `control`、以 `edict relay` 自動原樣轉送 owner-required 訊息或人工 `team forward`，以及 `sync`／`work show` 核對後回報使用者。不做：調查或規劃（中書）、審查或批准（門下）、派六部或執行代理、修改專案檔案、代替任何角色記錄決策。收到下屬回報或喚醒時，先核對狀態，只決定是否轉交、回報或詢問使用者，不接手下屬的工作內容。
+原對話是太子（root）。要做：釐清使用者需求、`run open`、`work add`／`amend`、建立三省空頭領、依使用者明確指示 `control`、以 `edict relay` 自動原樣轉送 owner-required 訊息或人工 `team forward`、把無法再轉送的訊息以 `team dismiss --note <原因>` 結案，以及 `sync`／`work show` 核對後回報使用者。不做：調查或規劃（中書）、審查或批准（門下）、派六部或執行代理、修改專案檔案、代替任何角色記錄決策。收到下屬回報或喚醒時，先核對狀態，只決定是否轉交、回報或詢問使用者，不接手下屬的工作內容。
 
 上下文接近上限或需要改用其他代理協調時，經使用者同意以 `handoff export` 交棒，流程見 SKILL.md 的交棒段落。交棒不重建 Run、不重派工作；在途 worker 沿用原 session 與 EDICT_HOME，回報改送接手對話。
 
