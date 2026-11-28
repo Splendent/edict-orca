@@ -6,7 +6,8 @@ import path from 'node:path';
 import { geometry, mergeGeometry, rangeOverlap } from '../src/ranges.mjs';
 
 function fixture(t) {
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'edict-geometry-'));
+  // Resolve the real path: geometry walks real paths, and macOS puts tmpdir behind a symlink.
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'edict-geometry-')));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const file=(name,body='x')=>{
     const target=path.join(root,name);fs.mkdirSync(path.dirname(target),{recursive:true});
