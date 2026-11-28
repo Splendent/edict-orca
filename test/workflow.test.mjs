@@ -1766,3 +1766,16 @@ test('settled operations drop their expanded geometry; continuations recompute c
   assert.equal(replaced.confirmed, true);
   assert.ok(f.w.run('run-test').operations[replaced.operation.id].physicalWrites.ranges.length > 0);
 });
+
+test('an outstanding operation without stored geometry is re-expanded before claims', t => {
+  const f = fixture(t), started = f.launch('W-001', { reads: ['src'], writes: ['src/a.txt'] });
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  const stored = () => JSON.parse(fs.readFileSync(path.join(process.env.EDICT_HOME, 'workflow.json'), 'utf8')).runs['run-test'].operations[started.operation.id];
+  assert.equal(stored().state, 'settled');
+  f.w.recordReceipt('run-test', started.operation.id, { bogus: true });
+  assert.equal(stored().state, 'unknown');
+  assert.equal(stored().physicalReads, undefined);
+  f.as(f.bingbu);
+  assert.throws(() => f.launch('W-001', { reads: ['src/a.txt'], writes: ['src/a.txt'] }), /範圍衝突/);
+});

@@ -152,7 +152,7 @@ const extraSubset = (a, b) => a.every(x => b.some(y => sameDirectory(x.root, y.r
 const extraGeometry = extras => mergeGeometry(...extras.map(x => geometry(x.root, x.reads)));
 // Expanded physical claims are computed from an operation's declared ranges and kept only while it is outstanding;
 // continuations and replacements recompute them, so settled operations never carry a file-tree expansion.
-const operationShape = op => ({ physicalReads: mergeGeometry(geometry(op.root, op.reads), extraGeometry(op.extraReads || [])), physicalWrites: geometry(op.root, op.writes) });
+const operationShape = op => ({ physicalReads: mergeGeometry(geometry(op.root, op.reads || []), extraGeometry(op.extraReads || [])), physicalWrites: geometry(op.root, op.writes || []) });
 function compactGeometry(db) {
   for (const run of Object.values(db.runs)) {
     const active = new Set(outstanding(run).map(x => x.id));
@@ -471,6 +471,8 @@ function claim(db, candidate, ignoreMember, evidence) {
   const executors = new Set(active.filter(x => x.position === 'executor').map(x => x.memberId));
   if (candidate.position === 'executor' && executors.size >= 3 || new Set(active.map(x => x.memberId)).size >= 16) fail('目前派工資源已滿；沒有建立新代理');
   const conflicts = active.map(op => {
+    // An operation revived after settlement (e.g. by an invalid late receipt) has no stored geometry; re-expand it here.
+    if (!op.physicalReads || !op.physicalWrites) op = { ...op, ...operationShape(op) };
     const resource = resourceConflict(candidate.resources, op.resources || []);
     const reasons = [...(resource ? [resource] : []), ...overlapDetails(candidate, op)];
     return reasons.length ? `${op.runId && op.runId !== candidate.runId ? `Run ${op.runId} ` : ''}${op.work || '無工作項目'} ${op.role}/${op.position} 操作 ${op.id}（${reasons.join('；')}）` : null;
