@@ -150,6 +150,15 @@ function sameDirectory(a, b) {
 }
 const extraSubset = (a, b) => a.every(x => b.some(y => sameDirectory(x.root, y.root) && subset(x.reads, y.reads)));
 const extraGeometry = extras => mergeGeometry(...extras.map(x => geometry(x.root, x.reads)));
+// Expanded physical claims are computed from an operation's declared ranges and kept only while it is outstanding;
+// continuations and replacements recompute them, so settled operations never carry a file-tree expansion.
+const operationShape = op => ({ physicalReads: mergeGeometry(geometry(op.root, op.reads || []), extraGeometry(op.extraReads || [])), physicalWrites: geometry(op.root, op.writes || []) });
+function compactGeometry(db) {
+  for (const run of Object.values(db.runs)) {
+    const active = new Set(outstanding(run).map(x => x.id));
+    for (const op of Object.values(run.operations)) if (!active.has(op.id)) { delete op.physicalReads; delete op.physicalWrites; }
+  }
+}
 // Built-in convention: git:<common dir> names the shared git metadata a commit or merge writes. It is canonicalised to
 // the real common dir so every spelling of one repository yields the same exclusive resource name.
 function resourceList(values, label) {
@@ -319,6 +328,7 @@ function transaction(fn) {
     fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, host: os.hostname(), nonce: randomUUID(), acquiredAt: new Date().toISOString() }));
     const db = readDb(), result = fn(db);
     db.sequence++;
+    compactGeometry(db);
     atomicJSON(path.join(home(), 'workflow.json'), db, { keepPrevious: true });
     acknowledgeNativeReceipts(db[appliedReceipts]);
     return result;
@@ -461,6 +471,8 @@ function claim(db, candidate, ignoreMember, evidence) {
   const executors = new Set(active.filter(x => x.position === 'executor').map(x => x.memberId));
   if (candidate.position === 'executor' && executors.size >= 3 || new Set(active.map(x => x.memberId)).size >= 16) fail('目前派工資源已滿；沒有建立新代理');
   const conflicts = active.map(op => {
+    // An operation revived after settlement (e.g. by an invalid late receipt) has no stored geometry; re-expand it here.
+    if (!op.physicalReads || !op.physicalWrites) op = { ...op, ...operationShape(op) };
     const resource = resourceConflict(candidate.resources, op.resources || []);
     const reasons = [...(resource ? [resource] : []), ...overlapDetails(candidate, op)];
     return reasons.length ? `${op.runId && op.runId !== candidate.runId ? `Run ${op.runId} ` : ''}${op.work || '無工作項目'} ${op.role}/${op.position} 操作 ${op.id}（${reasons.join('；')}）` : null;
@@ -793,7 +805,7 @@ export class Workflow {
       const worktree = data.worktree || 'current';
       if (!['current', 'new-child'].includes(worktree) && !worktree.startsWith('path:')) fail('工作樹必須為 current、new-child 或既有 path');
       const root = worktree === 'current' ? run.project : worktree.startsWith('path:') ? worktree.slice(5) : null;
-      const shape = { physicalReads: mergeGeometry(geometry(root, reads), extraGeometry(extraReads)), physicalWrites: geometry(root, writes) };
+      const shape = operationShape({ root, reads, extraReads, writes });
       claim(db, { runId, position, reads, extraReads, writes, resources, ...shape }, undefined, evidence);
       const member = { id: randomUUID(), role, position, title: position === 'head' ? ROLES[role].head : ROLES[role].executor,
         supervisor: actor.id, scopes: role === 'zhongshu' && position === 'head' ? ['*'] : work ? [work] : [], dispatches: [], dispatchId: null, generation: 1 };
@@ -836,15 +848,16 @@ export class Workflow {
         if (!['zhongshu', 'menxia'].includes(target.role) && !approval(run, item)) fail('缺少門下對目前方案的正式核可');
         if ((item.plan?.dependencies || []).some(id => !run.items[id].done)) fail('前置工作尚未結案；未送出原生派工');
       }
-      const scope = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], worktree: 'current', root: run.project, physicalReads: geometry(run.project, []), physicalWrites: geometry(run.project, []) };
-      claim(db, { runId, position: target.position, reads: scope.reads, extraReads: scope.extraReads || [], writes: scope.writes, resources: scope.resources, physicalReads: scope.physicalReads, physicalWrites: scope.physicalWrites }, target.id, evidence);
+      const scope = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], worktree: 'current', root: run.project };
+      const shape = operationShape(scope);
+      claim(db, { runId, position: target.position, reads: scope.reads, extraReads: scope.extraReads || [], writes: scope.writes, resources: scope.resources, ...shape }, target.id, evidence);
       const session = requireActive(this.session), settings = resolveSettings(session.config, target.role, target.position);
       const member = { id: randomUUID(), role: target.role, position: target.position, title: target.title, supervisor: target.supervisor,
         scopes: [...target.scopes], dispatches: [], dispatchId: null, generation: 1, replaces: target.id };
       const handover = `接手說明：你接替成員 ${target.id}（${target.title}）的${work ? ` ${work} ` : ''}職務；原成員已結束並將停用。先讀 work show 中原成員的 operations、messages 與 decisions 了解進度，再依本角色指引繼續。`;
       const op = { id: randomUUID(), requestId: randomUUID(), memberId: member.id, actorId: actor.id, role: target.role, position: target.position, runId, work,
         generation: item?.generation || 0, revision: item?.revision || 0, writes: scope.writes, reads: scope.reads, extraReads: scope.extraReads || [], resources: scope.resources,
-        worktree: scope.worktree, root: scope.root, physicalReads: scope.physicalReads, physicalWrites: scope.physicalWrites, settings, state: 'submitted', sequence: ++db.sequence,
+        worktree: scope.worktree, root: scope.root, ...shape, settings, state: 'submitted', sequence: ++db.sequence,
         spec: `${text(data.spec, 'spec')}\n\n${handover}`, title: previous?.title || null, phase: target.position === 'head' ? 'coordination' : previous.phase,
         operationKind: 'replacement', replacesMember: target.id, supersedes: previous?.id || null, replaces: null, planDigest: item?.plan?.digest || null, controlRevision: run.controlRevision };
       run.members[member.id] = member; run.operations[op.id] = op;
@@ -898,7 +911,7 @@ export class Workflow {
     let shape;
     if (current?.worktree === 'new-child' && !root) {
       try { root = this.runtime.worktreeRoot(receipt); } catch (error) { rootError = error.message; }
-      if (root) shape = { root, physicalReads: mergeGeometry(geometry(root, current.reads), extraGeometry(current.extraReads || [])), physicalWrites: geometry(root, current.writes) };
+      if (root) shape = { root, ...operationShape({ ...current, root }) };
     }
     saveNativeReceipt({ kind: 'receipt', phase: 1, session: this.session, runId, operationId, requestId: current?.requestId,
       ...shape, rootError }, { status: 'returned', receipt });
@@ -1003,8 +1016,9 @@ export class Workflow {
       if (target.position === 'executor' && (previous.work !== work || previous.generation !== item.generation || previous.revision !== item.revision)) fail('續辦不能跨工作、世代或已變更方案；須建立新的明確委派');
       if (target.position === 'executor' && previous.state !== 'settled') fail('實作代理仍在執行；先處理其原生回報並 sync，再續辦有界修正');
       if (Object.values(run.operations).some(x => x.memberId === target.id && ['unknown', 'submitted'].includes(x.state))) fail('目標仍有未確認操作，不能再次傳送');
-      const claims = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], physicalReads: geometry(run.project, []), physicalWrites: geometry(run.project, []) };
-      claim(db, { ...claims, runId, position: target.position }, target.id, evidence);
+      const claims = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], root: run.project };
+      const shape = operationShape(claims);
+      claim(db, { runId, position: target.position, reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, ...shape }, target.id, evidence);
       const record = { id: randomUUID(), requestId: randomUUID(), kind, from: source.id, to: targetId, work: work || null, generation: item?.generation || 0, revision: item?.revision || 0, body: text(body, 'body'), forwardOf: forwardId || null, state: 'submitted', sequence: ++db.sequence };
       // Commit the attempt with the existing forward admission, before native I/O.
       if (relay) run.messages.find(x => x.id === forwardId).relayAttempt = { forwardedMessageId: record.id, at: new Date().toISOString() };
@@ -1012,7 +1026,7 @@ export class Workflow {
       run.operations[record.id] = { id: record.id, operationKind: 'continuation', supersedes: previous.id, memberId: target.id,
         role: target.role, position: target.position, actorId: actor.id, runId, requestId: record.requestId,
         settings: previous.settings, phase: previous.phase, spec: record.body, title: previous.title, worktree: previous.worktree, root: previous.root,
-        reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, physicalReads: claims.physicalReads, physicalWrites: claims.physicalWrites,
+        reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, ...shape,
         planDigest: item?.plan?.digest || null, work: work || null, generation: item?.generation || 0, revision: item?.revision || 0,
         state: 'submitted', sequence: record.sequence, result: null, receipt: null };
       const previousResult = item?.result;
@@ -1218,6 +1232,65 @@ export class Workflow {
       }
       return row;
     });
+  }
+  // 太監 (taijian): a rule-based reminder for the root. It only reads state; it never dispatches, decides or forwards.
+  remindAdd(runId, value) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以設定太監提醒');
+      const reminder = { id: randomUUID(), text: text(value, 'text'), addedAt: new Date().toISOString() };
+      (run.reminders ??= []).push(reminder);
+      run.history.push({ action: 'reminder-add', id: reminder.id, sequence: ++db.sequence, actor: actor.id, at: reminder.addedAt });
+      return reminder;
+    });
+  }
+  remindRemove(runId, id) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以設定太監提醒');
+      const index = (run.reminders || []).findIndex(x => x.id === id);
+      if (index < 0) fail('找不到此提醒');
+      const [removed] = run.reminders.splice(index, 1);
+      run.history.push({ action: 'reminder-remove', id, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
+      return removed;
+    });
+  }
+  taijian(runId) {
+    const db = readDb(), run = getRun(db, this.session, runId);
+    if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以取得太監提醒');
+    const previous = run.taijian || null, at = new Date().toISOString();
+    const objective = Object.values(db.intents || {}).find(x => x.runId === runId)?.objective || null;
+    const items = this.view(run).items.map(x => ({ id: x.id, title: x.title, status: x.status }));
+    const pending = handoffPending(run), running = pending.inFlight.filter(x => x.position === 'executor');
+    const attention = [
+      ...items.filter(x => x.status === 'Review').map(x => ({ key: `review:${x.id}`, text: `${x.id}（${x.title}）等待核可或驗收` })),
+      ...pending.ownerRequired.map(x => ({ key: `owner:${x.messageId}`, text: `訊息 ${x.messageId} 需要原對話轉送（relay 或 team forward）` })),
+      ...pending.unknown.map(x => ({ key: `unknown:${x.operationId}`, text: `操作 ${x.operationId}（${x.role}/${x.position}）結果未知，待 recover` })),
+    ];
+    const stale = previous ? attention.filter(x => previous.keys.includes(x.key)) : [];
+    const findings = [];
+    if (attention.length) findings.push(`有 ${attention.length} 項等待太子處理`);
+    if (stale.length) findings.push(`其中 ${stale.length} 項自上次提醒（${previous.at}）至今未處理`);
+    if (previous && previous.sequence === db.sequence && (running.length || attention.length)) findings.push('自上次提醒以來狀態沒有任何變化；確認是否仍在檢查進度');
+    if (!running.length && !attention.length && items.some(x => x.status !== 'Done')) findings.push('沒有執行中的工作也沒有待處理事項，但仍有未完成項目；確認是否該推進下一步');
+    const reminders = run.reminders || [];
+    const body = [`太監提醒（${at}）`, `主軸：${objective || '（未記錄目標）'}`,
+      `工作項目：${items.length ? items.map(x => `${x.id} ${x.title}［${x.status}］`).join('；') : '（尚無）'}`,
+      '請核對目前動作是否仍服務上述主軸；偏離時回到 work add／amend 修訂需求，不代替下屬做事。',
+      `進度檢查：${findings.length ? '' : '沒有待太子處理的事項'}`, ...findings.map(x => `- ${x}`),
+      ...(attention.length ? ['太子須處理：', ...attention.map(x => `- ${x.text}`)] : []),
+      ...(reminders.length ? ['額外提醒：', ...reminders.map(x => `- ${x.text}`)] : [])].join('\n');
+    return { at, objective, items, attention, findings, reminders, keys: attention.map(x => x.key), sequence: db.sequence, previous, body };
+  }
+  // Sends the reminder to the coordinator and records the cadence. Delivery failures are reported, never retried.
+  remind(runId, { interval = 30, force = false } = {}) {
+    const reminder = this.taijian(runId);
+    if (!force && reminder.previous && Date.now() - Date.parse(reminder.previous.at) < interval * 60_000) return null;
+    let delivery;
+    try { delivery = { delivered: true, ...this.runtime.remind(runId, reminder.body, randomUUID()) }; }
+    catch (error) { delivery = { delivered: false, error: error.message, code: error.code ?? null }; }
+    // transaction() increments db.sequence after this callback, so the stored sequence is the value at rest.
+    this.mutate(runId, (run, actor, db) => { run.taijian = { at: reminder.at, keys: reminder.keys, sequence: db.sequence + 1, delivered: delivery.delivered }; }, { active: false });
+    const { previous, ...rest } = reminder;
+    return { ...rest, delivery };
   }
   sync(runId) {
     this.settle(runId);

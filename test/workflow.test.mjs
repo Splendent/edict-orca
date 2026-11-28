@@ -37,6 +37,7 @@ function fixture(t) {
     rename(runId, dispatchId, title) { return { state: 'applied', handle: `term_${dispatchId}`, title }; },
     stop(dispatchId) { this.rows.find(x => x.dispatchId === dispatchId).state = 'stopped'; return { dispatchId, state: 'stopped' }; },
     send(runId, dispatchId, body, requestId) { this.calls.push({ dispatchId, body, requestId }); return { messageId: 'message-test' }; },
+    remind(runId, body, requestId) { this.calls.push({ remind: body, requestId }); return { messageId: 'reminder-test' }; },
   };
   const w = new Workflow('codex:workflow', runtime); w.open('Test independent work');
   const root = () => { runtime.actor = { owner: true }; };
@@ -411,18 +412,18 @@ test('relay preserves report kind after off and accepts messages without a work 
 test('relay --once exits after one round and appends parseable results to its log', async t => {
   const f = relayFixture(t), log = path.join(f.dir, 'relay.jsonl'), output = [];
   f.runtime.send = () => ({ messageId: 'logged-native' });
-  assert.equal(await runRelay(f.w, 'run-test', { once: true, log, output: row => output.push(row) }), 0);
+  assert.equal(await runRelay(f.w, 'run-test', { once: true, log, remindInterval: 0, output: row => output.push(row) }), 0);
   assert.equal(output.length, 1);
   assert.deepEqual(JSON.parse(fs.readFileSync(log, 'utf8')), output[0]);
   assert.match(output[0].note, /已由 relay 轉送/);
-  assert.equal(await runRelay(f.w, 'run-test', { once: true, log }), 0);
+  assert.equal(await runRelay(f.w, 'run-test', { once: true, log, remindInterval: 0 }), 0);
   assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
 });
 
 test('relay --once returns failure status for manual-required results', async t => {
   const f = relayFixture(t), output = [];
   f.runtime.send = () => { throw new Error('unconfirmed native call'); };
-  assert.equal(await runRelay(f.w, 'run-test', { once: true, output: row => output.push(row) }), 1);
+  assert.equal(await runRelay(f.w, 'run-test', { remindInterval: 0, once: true, output: row => output.push(row) }), 1);
   assert.equal(output[0].state, 'unknown');
 });
 
@@ -431,7 +432,7 @@ test('relay polling stops on SIGINT and removes signal listeners', async t => {
   f.runtime.send = () => ({ messageId: 'stop-native' });
   const timer = setTimeout(() => process.emit('SIGINT'), 20);
   t.after(() => clearTimeout(timer));
-  assert.equal(await runRelay(f.w, 'run-test', { interval: 30, output: () => {} }), 0);
+  assert.equal(await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 30, output: () => {} }), 0);
   assert.equal(process.listenerCount('SIGINT'), count);
 });
 
@@ -445,7 +446,7 @@ test('relay polling logs failed attempts on subsequent rounds without another na
   const f = relayFixture(t), signal = new AbortController(), output = [];
   let sends = 0;
   f.runtime.send = () => { sends++; throw new Error('unknown delivery'); };
-  const result = await runRelay(f.w, 'run-test', { interval: 0.001, signal: signal.signal, output: row => {
+  const result = await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, signal: signal.signal, output: row => {
     output.push(row);
     if (output.length === 2) signal.abort();
   } });
@@ -460,12 +461,12 @@ test('relay settles natively ended executors each round so their capacity is fre
   f.root();
   assert.equal(f.w.run('run-test').operations[started.operation.id].state, 'accepted');
   f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
-  assert.equal(await runRelay(f.w, 'run-test', { once: true, output: row => output.push(row) }), 0);
+  assert.equal(await runRelay(f.w, 'run-test', { remindInterval: 0, once: true, output: row => output.push(row) }), 0);
   const settle = output.find(x => x.type === 'settle');
   assert.ok(settle.settled.some(x => x.operationId === started.operation.id && x.previousState === 'accepted' && x.nativeState === 'succeeded'));
   assert.equal(f.w.run('run-test').operations[started.operation.id].state, 'settled');
   output.length = 0;
-  assert.equal(await runRelay(f.w, 'run-test', { once: true, output: row => output.push(row) }), 0);
+  assert.equal(await runRelay(f.w, 'run-test', { remindInterval: 0, once: true, output: row => output.push(row) }), 0);
   assert.equal(output.filter(x => x.type === 'settle').length, 0);
 });
 
@@ -478,7 +479,7 @@ test('relay logs a round that fails before any forward and delivers on the next 
   f.w.settle = function (...args) { if (settleFailures-- > 0) throw unavailable(); return settle.apply(this, args); };
   let sends = 0;
   f.runtime.send = () => { sends++; return { messageId: 'after-restart' }; };
-  const result = await runRelay(f.w, 'run-test', { interval: 0.001, signal: signal.signal, output: row => {
+  const result = await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, signal: signal.signal, output: row => {
     output.push(row);
     if (row.state === 'delivered') signal.abort();
   } });
@@ -493,20 +494,20 @@ test('relay still stops when a round fails after a forward was attempted', async
   let forwards = 0;
   f.w.forward = () => { forwards++; throw new Error('admission refused'); };
   f.w.mutate = () => { throw Object.assign(new Error('spawnSync orca ENOENT'), { code: 'ENOENT' }); };
-  await assert.rejects(runRelay(f.w, 'run-test', { interval: 0.001, output: () => {} }), /ENOENT/);
+  await assert.rejects(runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, output: () => {} }), /ENOENT/);
   assert.equal(forwards, 1);
 });
 
 test('relay ends on non-Orca errors and refuses an archived Run before polling', async t => {
   const f = relayFixture(t);
   f.w.settle = () => { throw new TypeError('programming error'); };
-  await assert.rejects(runRelay(f.w, 'run-test', { interval: 0.001, output: () => {} }), TypeError);
+  await assert.rejects(runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, output: () => {} }), TypeError);
   const g = relayFixture(t);
   g.w.relay = () => { throw new Error('只有原對話 owner 可以執行 relay'); };
-  await assert.rejects(runRelay(g.w, 'run-test', { interval: 0.001, output: () => {} }), /owner/);
+  await assert.rejects(runRelay(g.w, 'run-test', { remindInterval: 0, interval: 0.001, output: () => {} }), /owner/);
   const h = relayFixture(t);
   h.w.run = runId => ({ ...Workflow.prototype.run.call(h.w, runId), archived: true });
-  await assert.rejects(runRelay(h.w, 'run-test', { interval: 0.001, output: () => {} }), /封存/);
+  await assert.rejects(runRelay(h.w, 'run-test', { remindInterval: 0, interval: 0.001, output: () => {} }), /封存/);
 });
 
 test('stalls sends one CR only for a live draft of this Dispatch with no prompt on screen, once per caller set', t => {
@@ -568,7 +569,7 @@ test('relay logs stall findings to its JSONL and reports each stall query error 
   let rounds = 0;
   const settle = f.w.settle;
   f.w.settle = function (...args) { if (++rounds === 3) signal.abort(); return settle.apply(this, args); };
-  await runRelay(f.w, 'run-test', { interval: 0.001, log, signal: signal.signal, output: row => output.push(row) });
+  await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, log, signal: signal.signal, output: row => output.push(row) });
   const logged = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(logged, output);
   const findings = logged.filter(x => x.type === 'stall' && x.dispatchId === started.member.dispatchId);
@@ -1740,4 +1741,97 @@ test('a child worktree result is checked against its native confirmed root', t =
   assert.equal(f.w.result('run-test',started.operation.id,{files:[file]}).archivedOnly,false);
   const wrong=path.join(f.project,'src/wrong.txt');fs.writeFileSync(wrong,'other worktree');
   assert.throws(()=>f.w.result('run-test',started.operation.id,{files:[wrong]}),/不在委派寫入範圍/);
+});
+
+test('settled operations drop their expanded geometry; continuations recompute claims from declared ranges', t => {
+  const f = fixture(t), started = f.launch('W-001', { reads: ['src'], writes: ['src/a.txt'] });
+  const stored = () => JSON.parse(fs.readFileSync(path.join(process.env.EDICT_HOME, 'workflow.json'), 'utf8')).runs['run-test'].operations[started.operation.id];
+  assert.ok(stored().physicalReads.ranges.length > 0);
+  assert.ok(stored().physicalWrites.ranges.length > 0);
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  assert.equal(stored().state, 'settled');
+  assert.equal(stored().physicalReads, undefined);
+  assert.equal(stored().physicalWrites, undefined);
+  assert.deepEqual(stored().reads, ['src']);
+  f.as(f.bingbu); const other = f.launch('W-001', { reads: ['src/a.txt'], writes: ['src/a.txt'] });
+  assert.equal(other.confirmed, true);
+  const calls = f.runtime.calls.length;
+  f.as(f.bingbu);
+  assert.throws(() => f.w.message('run-test', started.member.id, 'W-001', 'Fix same file', undefined, 1), /範圍衝突/);
+  assert.throws(() => f.w.replace('run-test', started.member.id, { spec: 'Continue', generation: 1 }), /範圍衝突/);
+  assert.equal(f.runtime.calls.length, calls);
+  f.runtime.rows.find(x => x.dispatchId === other.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test'); f.as(f.bingbu);
+  const replaced = f.w.replace('run-test', started.member.id, { spec: 'Continue', generation: 1 });
+  assert.equal(replaced.confirmed, true);
+  assert.ok(f.w.run('run-test').operations[replaced.operation.id].physicalWrites.ranges.length > 0);
+});
+
+test('an outstanding operation without stored geometry is re-expanded before claims', t => {
+  const f = fixture(t), started = f.launch('W-001', { reads: ['src'], writes: ['src/a.txt'] });
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  const stored = () => JSON.parse(fs.readFileSync(path.join(process.env.EDICT_HOME, 'workflow.json'), 'utf8')).runs['run-test'].operations[started.operation.id];
+  assert.equal(stored().state, 'settled');
+  f.w.recordReceipt('run-test', started.operation.id, { bogus: true });
+  assert.equal(stored().state, 'unknown');
+  assert.equal(stored().physicalReads, undefined);
+  f.as(f.bingbu);
+  assert.throws(() => f.launch('W-001', { reads: ['src/a.txt'], writes: ['src/a.txt'] }), /範圍衝突/);
+});
+
+test('taijian reminders are root-only, persisted and visible in work show', t => {
+  const f = fixture(t);
+  f.as(f.bingbu);
+  assert.throws(() => f.w.remindAdd('run-test', 'Check the deadline'), /只有目前協調此 Run 的對話/);
+  f.root();
+  const added = f.w.remindAdd('run-test', 'Check the deadline');
+  assert.deepEqual(f.w.show('run-test').reminders.map(x => x.text), ['Check the deadline']);
+  assert.throws(() => f.w.remindRemove('run-test', 'missing'), /找不到此提醒/);
+  f.w.remindRemove('run-test', added.id);
+  assert.deepEqual(f.w.run('run-test').reminders, []);
+  assert.deepEqual(f.w.run('run-test').history.filter(x => x.action.startsWith('reminder-')).map(x => x.action), ['reminder-add', 'reminder-remove']);
+});
+
+test('taijian lists the objective, items awaiting the root and extra reminders', t => {
+  const f = relayFixture(t);
+  f.w.remindAdd('run-test', 'Report to the user every hour');
+  const reminder = f.w.taijian('run-test');
+  assert.equal(reminder.objective, 'Test independent work');
+  assert.deepEqual(reminder.items.map(x => [x.id, x.status]), [['W-001', 'WIP']]);
+  assert.deepEqual(reminder.keys, [`owner:${f.first.messageId}`]);
+  assert.match(reminder.findings[0], /有 1 項等待太子處理/);
+  assert.match(reminder.body, /主軸：Test independent work/);
+  assert.match(reminder.body, /需要原對話轉送/);
+  assert.match(reminder.body, /額外提醒：\n- Report to the user every hour/);
+  f.as(f.bingbu);
+  assert.throws(() => f.w.taijian('run-test'), /只有原對話 owner/);
+});
+
+test('relay sends taijian reminders on its own cadence and records the last one in the Run', async t => {
+  const f = relayFixture(t), output = [];
+  // The fixture's native send keeps refusing, so the message stays owner-required across rounds.
+  await runRelay(f.w, 'run-test', { once: true, remindInterval: 30, output: row => output.push(row) });
+  const reminders = output.filter(x => x.type === 'reminder');
+  assert.equal(reminders.length, 1);
+  assert.deepEqual(reminders[0].delivery, { delivered: true, messageId: 'reminder-test' });
+  // The refused forward leaves an unknown operation, which is what the root must still recover.
+  assert.match(reminders[0].keys.join(), /^unknown:/);
+  assert.equal(f.runtime.calls.filter(x => x.remind).length, 1);
+  assert.match(f.runtime.calls.find(x => x.remind).remind, /^太監提醒/);
+  const last = f.w.run('run-test').taijian;
+  assert.equal(last.at, reminders[0].at);
+  assert.equal(last.delivered, true);
+  // Not due yet: a second round, even in a new relay process, sends nothing.
+  await runRelay(f.w, 'run-test', { once: true, remindInterval: 30, output: row => output.push(row) });
+  assert.equal(f.runtime.calls.filter(x => x.remind).length, 1);
+  // The stored sequence matches the file at rest, so an unchanged Run is reported as such on the next reminder.
+  assert.equal(f.w.taijian('run-test').sequence, last.sequence);
+  f.runtime.remind = () => { throw Object.assign(new Error('orca unreachable'), { code: 'ECONNREFUSED' }); };
+  const forced = f.w.remind('run-test', { force: true });
+  assert.equal(forced.delivery.delivered, false);
+  assert.match(forced.findings.join(String.fromCharCode(10)), /至今未處理/);
+  assert.match(forced.findings.join(String.fromCharCode(10)), /沒有任何變化/);
+  assert.equal(f.w.run('run-test').taijian.delivered, false);
 });

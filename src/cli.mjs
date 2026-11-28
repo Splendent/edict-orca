@@ -44,9 +44,15 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict review record --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict team send <成員ID> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict team forward <交接ID> --run <RunID> --session <ID>
-  edict relay --run <RunID> --session <ID> [--once] [--interval <秒，預設30>] [--log <JSONL檔>] [--unstick]
+  edict relay --run <RunID> --session <ID> [--once] [--interval <秒，預設30>] [--log <JSONL檔>] [--unstick] [--remind-interval <分鐘，預設30；0 停用>]
     （僅原對話 owner；每輪先 settle 原生已結束的操作，再原樣轉送 owner-required（每則自動嘗試一次，失敗交人工處理），
-     最後檢查卡住的派工；Orca 暫時無法連線時記錄本輪錯誤並於下一輪繼續；Ctrl+C 結束）
+     再檢查卡住的派工，最後由太監依間隔送提醒給太子；Orca 暫時無法連線時記錄本輪錯誤並於下一輪繼續；Ctrl+C 結束）
+  edict remind add --run <RunID> --text <內容> --session <ID>      新增太監的額外提醒（僅太子）
+  edict remind remove --run <RunID> --id <提醒ID> --session <ID>   移除額外提醒
+  edict remind list --run <RunID> --session <ID>                   列出額外提醒與上次提醒紀錄
+  edict remind show --run <RunID> --session <ID>                   預覽太監提醒內容（不送出）
+    （太監提醒內容：Run 目標與各工作項目狀態供核對主軸；等待太子核可、轉送或 recover 的事項；
+     自上次提醒後仍未處理或狀態沒有變化的警示；以及 remind add 的額外提醒）
   edict stalls --run <RunID> --session <ID> [--unstick]
     （僅原對話 owner；列出在途 Dispatch 終端的 draft（派工提示停在輸入框未送出）與 update-prompt（Update available）；
      --unstick 只對 liveness=live 且沒有更新提示的 draft 送出一個 CR，不重送提示內容；update-prompt 只回報）
@@ -103,7 +109,7 @@ async function doctor(id) {
     { args: ['orchestration', 'worker-start'], flags: ['--spec-file', '--task', '--task-title', '--agent', '--model', '--effort', '--run', '--worktree', '--repo', '--name', '--base-branch', '--json'] },
     { args: ['orchestration', 'task-create'], flags: ['--spec-file', '--task-title', '--deps', '--parent', '--run', '--json'] },
     { args: ['orchestration', 'task-list'], flags: ['--run', '--ready', '--json'] },
-    { args: ['orchestration', 'send'], flags: ['--to', '--run', '--subject', '--body', '--json'] },
+    { args: ['orchestration', 'send'], flags: ['--to', '--run', '--subject', '--type', '--body', '--json'] },
     { args: ['orchestration', 'run-create'], flags: ['--objective', '--json'] },
     { args: ['worktree', 'show'], flags: ['--worktree', '--json'] },
   ];
@@ -138,6 +144,7 @@ export async function main(argv) {
     work: { type: 'string' }, operation: { type: 'string' }, position: { type: 'string' }, inherit: { type: 'boolean' }, objective: { type: 'string' },
     file: { type: 'string' }, note: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
+    'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' },
   } });
   const [command, sub, role] = positionals;
   if (options.version) {
@@ -164,12 +171,13 @@ export async function main(argv) {
     sync: ['session', 'run'],
     recover: ['session', 'run', 'operation'],
     handoff: ['session', 'run', 'file', 'note'],
-    relay: ['session', 'run', 'once', 'interval', 'log', 'unstick'],
+    relay: ['session', 'run', 'once', 'interval', 'log', 'unstick', 'remind-interval'],
+    remind: ['session', 'run', 'text', 'id'],
     stalls: ['session', 'run', 'unstick'],
   };
   if (!allowed[command]) throw new Error(`未知命令：${command}；執行 edict help`);
   for (const key of Object.keys(options)) if (!allowed[command].includes(key)) throw new Error(`${command} 不接受 --${key}`);
-  if (positionals.length > (['config', 'team'].includes(command) ? 3 : ['dispatch','task-create','continue','run','work','review','control','delegate','handoff'].includes(command) ? 2 : 1)) throw new Error('多餘的命令參數');
+  if (positionals.length > (['config', 'team'].includes(command) ? 3 : ['dispatch','task-create','continue','run','work','review','control','delegate','handoff','remind'].includes(command) ? 2 : 1)) throw new Error('多餘的命令參數');
   if (command === 'roles') { for (const [key, info] of Object.entries(ROLES)) console.log(`${key}\t${info.name}\t${info.duty}`); return 0; }
   if (command === 'update') {
     const supplied = options.session || process.env.EDICT_SESSION_ID || (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : null);
@@ -248,7 +256,14 @@ export async function main(argv) {
   if (!options.run) throw new Error('必須指定原生 --run；不猜選最近工作');
   if (command === 'relay') {
     if (!options.session) throw new Error('relay 必須明確指定 --session');
-    return runRelay(workflow, options.run, options);
+    return runRelay(workflow, options.run, { ...options, remindInterval: options['remind-interval'] ?? 30 });
+  }
+  if (command === 'remind') {
+    if (sub === 'add') { if (!options.text) throw new Error('必須指定 --text'); print(workflow.remindAdd(options.run, options.text)); return 0; }
+    if (sub === 'remove') { if (!options.id) throw new Error('必須指定 --id'); print(workflow.remindRemove(options.run, options.id)); return 0; }
+    if (sub === 'list') { const run = workflow.run(options.run); print({ reminders: run.reminders || [], last: run.taijian || null }); return 0; }
+    if (sub === 'show') { const { previous, ...reminder } = workflow.taijian(options.run); print(reminder); return 0; }
+    throw new Error('用法：remind add --text <內容> | remove --id <ID> | list | show');
   }
   if (command === 'stalls') {
     const rows = workflow.stalls(options.run, { unstick: !!options.unstick });
