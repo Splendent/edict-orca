@@ -1011,7 +1011,9 @@ test('scope widening and stale or rejected approval cannot launch work', t => {
   assert.throws(() => f.launch('W-001', { writes: ['other'] }), /超出/);
   f.as(f.menxia); f.approve(f.proposal.digest, 'W-001', 'rejected');
   f.as(f.bingbu); assert.throws(() => f.launch(), /核可/);
-  f.as(f.zhongshu); const next = f.plan();
+  f.as(f.zhongshu);
+  assert.equal(f.plan().digest, f.proposal.digest);
+  const next = f.w.plan('run-test', 'W-001', { generation: 1, description: 'Write src/result.txt and its test', reads: ['src'], writes: ['src'], acceptance: ['Check actual output'] });
   f.as(f.menxia); assert.throws(() => f.approve(f.proposal.digest), /版本/);
   f.approve(next.digest); f.as(f.bingbu); f.launch();
   assert.equal(f.runtime.calls.length, calls + 1);
@@ -1072,14 +1074,37 @@ test('overlap rejection names the in-flight work, operation and conflicting dime
   assert.match(error.message, /^與在途工作的檔案或工具範圍衝突：/);
   assert.match(error.message, new RegExp(`W-001 bingbu/executor 操作 ${first.operation.id}`));
   assert.match(error.message, /寫入\/寫入：本次寫入 src\/a\.txt，在途寫入 src\/a\.txt/);
-  assert.match(error.message, /讀取\/寫入：本次讀取 src\/a\.txt，在途寫入 src\/a\.txt/);
+  // Implementation reads are lookups; only verification reads are named as a conflicting dimension.
+  assert.doesNotMatch(error.message, /讀取\/寫入|寫入\/讀取/);
   assert.doesNotMatch(error.message, /routes|tail|\d+:\d+/);
   assert.doesNotMatch(error.message, /保守視為重疊/);
 });
 
-test('sibling outputs under a wholly read directory conflict with a hint', t => {
+test('sibling outputs under a wholly read directory run in parallel', t => {
   const f = fixture(t); f.launch('W-001', { reads: ['src'], writes: ['src/a.txt'] });
-  assert.throws(() => f.launch('W-001', { reads: ['src'], writes: ['src/b.txt'] }), /讀取目錄 src 涵蓋另一方在該目錄內的寫入；若不需讀取那些輸出，雙方改列出實際要讀的檔案/);
+  assert.equal(f.launch('W-001', { reads: ['src'], writes: ['src/b.txt'] }).confirmed, true);
+});
+
+test('verification reading a directory waits for a writer inside it, with a hint', t => {
+  const f = fixture(t); f.launch('W-001', { reads: [], writes: ['src/a.txt'] });
+  f.as(f.xingbu);
+  assert.throws(() => f.w.launch('run-test', 'xingbu', 'executor', 'W-001', { spec: 'Test src', generation: 1, phase: 'verification', reads: ['src'] }), /讀取\/寫入：本次讀取 src，在途寫入 src\/a\.txt.*讀取目錄 src 涵蓋另一方在該目錄內的寫入/);
+});
+
+test('a writer waits for an in-flight verification that reads its target', t => {
+  const f = fixture(t);
+  f.as(f.xingbu); f.w.launch('run-test', 'xingbu', 'executor', 'W-001', { spec: 'Test src', generation: 1, phase: 'verification', reads: ['src'] });
+  f.as(f.bingbu);
+  assert.throws(() => f.launch('W-001', { reads: [], writes: ['src/a.txt'] }), /寫入\/讀取：本次寫入 src\/a\.txt，在途讀取 src/);
+});
+
+test('omitted delegation resources claim nothing instead of inheriting the plan', t => {
+  const f = fixture(t);
+  withPlanResources(f, ['vite-5216']);
+  const first = f.launch('W-001', { reads: [], writes: ['src/a.txt'] });
+  assert.deepEqual(first.operation.resources, []);
+  f.launch('W-001', { reads: [], writes: ['src/b.txt'], resources: ['vite-5216'] });
+  assert.throws(() => f.launch('W-001', { reads: [], writes: ['src/c.txt'], resources: ['vite-5216'] }), /共用工具資源 vite-5216/);
 });
 
 test('sibling outputs with file-level reads run in parallel', t => {
@@ -1099,8 +1124,8 @@ test('shared tool resources are named; distinct resources and disjoint paths run
     f.w.launch('run-test', 'shangshu', 'head', id, { spec: 'Coordinate', generation: 1 });
     f.as(f.shangshu); f.w.launch('run-test', 'bingbu', 'head', id, { spec: 'Implement', generation: 1 }); f.as(f.zhongshu);
   }
-  f.as(f.bingbu); const vfx = f.launch('W-002');
-  assert.throws(() => f.launch('W-003'), new RegExp(`W-002 bingbu/executor 操作 ${vfx.operation.id}（共用工具資源 vite-5216）`));
+  f.as(f.bingbu); const vfx = f.launch('W-002', { resources: ['vite-5216'] });
+  assert.throws(() => f.launch('W-003', { resources: ['vite-5216'] }), new RegExp(`W-002 bingbu/executor 操作 ${vfx.operation.id}（共用工具資源 vite-5216）`));
   assert.equal(f.launch('W-003', { resources: ['vite-5217'] }).confirmed, true);
 });
 
@@ -1123,7 +1148,17 @@ test('a wildcard tool resource and unknown ranges are named as such', t => {
   assert.throws(() => f.launch('W-001', { reads: ['src/b'], writes: ['src/b'], resources: [], worktree: 'new-child' }), /寫入\/寫入：本次寫入 src\/b，在途寫入 src\/a.*實體範圍未確認/);
 });
 
-test('root amends requirement resources, clearing plan approval and recording history', t => {
+// Gives W-001 an approved plan that uses resources, so an amendment that drops them must clear the plan.
+function withPlanResources(f, resources, description = 'Write src with a dev server') {
+  f.root(); f.w.amend('run-test', 'W-001', { generation: 1, resources, reason: 'dev server' });
+  f.as(f.zhongshu);
+  const proposal = f.w.plan('run-test', 'W-001', { generation: 1, description, reads: ['src'], writes: ['src'], resources, acceptance: ['Check actual output'] });
+  f.as(f.menxia); f.approve(proposal.digest);
+  f.as(f.bingbu);
+  return proposal;
+}
+
+test('root amends requirement resources, keeping a covered plan and clearing an uncovered one', t => {
   const f = fixture(t);
   f.as(f.zhongshu);
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'port' }), /只有原對話/);
@@ -1132,53 +1167,84 @@ test('root amends requirement resources, clearing plan approval and recording hi
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], acceptance: ['x'], reason: 'port' }), /只接受 generation、resources、reads、extraReads、reason/);
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, reason: 'nothing' }), /至少須提供 resources、reads 或 extraReads/);
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'] }), /缺少 reason/);
-  const result = f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'vite-5216 is used by W-002' });
+  // The plan uses no resource, so it still fits and keeps its approval.
+  const kept = f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'vite-5216 is used by W-002' });
   const run = f.w.run('run-test'), item = run.items['W-001'];
   assert.deepEqual(item.resources, ['vite-5217']);
-  assert.equal(item.plan, null);
-  assert.equal(item.generation, 1);
-  assert.deepEqual(run.history.at(-1), { ...result.amendment });
+  assert.equal(item.plan.digest, f.proposal.digest);
+  assert.equal(kept.amendment.clearedPlan, null);
+  assert.deepEqual(run.history.at(-1), { ...kept.amendment });
   assert.equal(run.history.at(-1).action, 'amend');
   assert.deepEqual(run.history.at(-1).changes, { resources: { from: [], to: ['vite-5217'] } });
-  assert.equal(run.history.at(-1).clearedPlan.digest, f.proposal.digest);
-  f.as(f.bingbu);
-  assert.throws(() => f.launch(), /必須有中書送審方案/);
-  f.as(f.zhongshu);
-  const proposal = f.w.plan('run-test', 'W-001', { generation: 1, description: 'New port', reads: ['src'], writes: ['src'], resources: ['vite-5217'] });
-  f.as(f.bingbu); assert.throws(() => f.launch(), /缺少門下對目前方案的正式核可/);
-  f.as(f.menxia); f.approve(proposal.digest);
-  f.as(f.bingbu); assert.equal(f.launch().operation.resources[0], 'vite-5217');
+  f.as(f.bingbu); f.launch('W-001', { reads: [], writes: ['src/kept.txt'] });
 });
 
-test('amend refuses a generation that already has a delivered result', t => {
-  const f = fixture(t), started = f.launch('W-001', { reads: [], writes: ['src/a.txt'] });
+test('an amendment that drops a resource the plan uses clears the plan', t => {
+  const f2 = fixture(t), used = withPlanResources(f2, ['vite-5216']);
+  f2.root();
+  const cleared = f2.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'vite-5216 is used by W-002' });
+  const run = f2.w.run('run-test'), item = run.items['W-001'];
+  assert.equal(item.plan, null);
+  assert.equal(item.generation, 1);
+  assert.equal(cleared.amendment.clearedPlan.digest, used.digest);
+  f2.as(f2.bingbu);
+  assert.throws(() => f2.launch(), /必須有中書送審方案/);
+  f2.as(f2.zhongshu);
+  const proposal = f2.w.plan('run-test', 'W-001', { generation: 1, description: 'New port', reads: ['src'], writes: ['src'], resources: ['vite-5217'] });
+  f2.as(f2.bingbu); assert.throws(() => f2.launch(), /缺少門下對目前方案的正式核可/);
+  f2.as(f2.menxia); f2.approve(proposal.digest);
+  f2.as(f2.bingbu); assert.equal(f2.launch('W-001', { resources: ['vite-5217'] }).operation.resources[0], 'vite-5217');
+});
+
+test('an amendment equal to the current requirement changes nothing', t => {
+  const f = fixture(t);
+  f.root();
+  const history = f.w.run('run-test').history.length;
+  const same = f.w.amend('run-test', 'W-001', { generation: 1, resources: [], reads: ['src'], reason: 'resubmitted' });
+  assert.equal(same.amendment, null);
+  const item = f.w.run('run-test').items['W-001'];
+  assert.equal(item.plan.digest, f.proposal.digest);
+  assert.equal(item.revision, f.proposal.revision);
+  assert.equal(f.w.run('run-test').history.length, history);
+});
+
+test('amend refuses to clear a plan whose generation already has a delivered result', t => {
+  const f = fixture(t); withPlanResources(f, ['vite-5216']);
+  const started = f.launch('W-001', { reads: [], writes: ['src/a.txt'], resources: ['vite-5216'] });
   const file = path.join(f.project, 'src/a.txt'); fs.writeFileSync(file, 'A delivered');
   f.as(started.member); f.w.result('run-test', started.operation.id, { files: [file] });
   f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
   f.root(); f.w.sync('run-test');
   assert.equal(f.w.run('run-test').operations[started.operation.id].state, 'settled');
-  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'port' }), /已有交付成果.*control cancel／restart.*新工作項目/);
+  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'port' }), /已有交付成果.*control cancel／restart/);
   assert.ok(f.w.run('run-test').items['W-001'].result);
   assert.ok(f.w.run('run-test').items['W-001'].plan);
+  // Adding a resource keeps the plan, so the delivered result stays valid.
+  const widened = f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5216', 'vite-5217'], reason: 'second port' });
+  assert.equal(widened.amendment.clearedPlan, null);
+  assert.ok(f.w.run('run-test').items['W-001'].result);
 });
 
 test('a result from an earlier revision of the generation does not block amend', t => {
-  const f = fixture(t), started = f.launch('W-001', { reads: [], writes: ['src/a.txt'] });
+  const f = fixture(t); withPlanResources(f, ['vite-5216']);
+  const started = f.launch('W-001', { reads: [], writes: ['src/a.txt'] });
   const file = path.join(f.project, 'src/a.txt'); fs.writeFileSync(file, 'A delivered');
   f.as(started.member); f.w.result('run-test', started.operation.id, { files: [file] });
   f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
   f.root(); f.w.sync('run-test');
-  f.as(f.zhongshu); f.plan();
+  const revision = f.w.run('run-test').items['W-001'].revision;
+  f.as(f.zhongshu); f.w.plan('run-test', 'W-001', { generation: 1, description: 'Replanned', reads: ['src'], writes: ['src'], resources: ['vite-5216'] });
   const replanned = f.w.run('run-test').items['W-001'];
-  assert.equal(replanned.result, null); assert.equal(replanned.revision, 2);
+  assert.equal(replanned.result, null); assert.equal(replanned.revision, revision + 1);
   f.root();
   const amended = f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'port' });
   assert.deepEqual(amended.item.resources, ['vite-5217']);
-  assert.equal(amended.item.revision, 3);
+  assert.equal(amended.item.revision, revision + 2);
 });
 
 test('amend bumps the revision so a settled stale executor result is archived only', t => {
-  const f = fixture(t), started = f.launch('W-001', { reads: [], writes: ['src/a.txt'] });
+  const f = fixture(t); withPlanResources(f, ['vite-5216']);
+  const started = f.launch('W-001', { reads: [], writes: ['src/a.txt'] });
   f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
   f.root(); f.w.sync('run-test');
   const before = f.w.run('run-test').items['W-001'].revision;
@@ -1186,6 +1252,7 @@ test('amend bumps the revision so a settled stale executor result is archived on
   f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'port' });
   const item = f.w.run('run-test').items['W-001'];
   assert.equal(item.revision, before + 1); assert.equal(item.plan, null);
+  // (resources ['vite-5217'] no longer cover the plan's vite-5216, so the plan is cleared.)
   const file = path.join(f.project, 'src/a.txt'); fs.writeFileSync(file, 'late');
   f.as(started.member);
   const late = f.w.result('run-test', started.operation.id, { files: [file] });
@@ -1221,7 +1288,9 @@ test('amend widens reads and extraReads but never narrows them or changes writes
   assert.deepEqual(item.reads, ['src', 'api', 'vite.config.ts']);
   assert.deepEqual(item.writes, ['src']);
   assert.equal(item.extraReads[0].root, fs.realpathSync.native(other));
-  assert.equal(item.plan, null);
+  // Widening reads never uncovers the plan, so its approval stays.
+  assert.equal(item.plan.digest, f.proposal.digest);
+  assert.equal(widened.amendment.clearedPlan, null);
   assert.deepEqual(Object.keys(widened.amendment.changes), ['reads', 'extraReads']);
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, extraReads: [], reason: 'narrow' }), /extraReads 只能擴大/);
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, extraReads: [{ root: other, reads: ['src/a'] }], reason: 'narrow' }), /extraReads 只能擴大/);
@@ -1232,7 +1301,10 @@ test('amend widens reads and extraReads but never narrows them or changes writes
   assert.deepEqual(plan.extraReads[0].reads, ['src']);
   f.as(f.menxia); f.approve(plan.digest);
   f.as(f.bingbu);
-  assert.throws(() => f.launch('W-001', { extraReads: [{ root: other, reads: ['public'] }] }), /委派超出已核可範圍/);
+  // Reads are authorized by the requirement: a delegation may read any amended root, but nothing beyond it.
+  assert.throws(() => f.launch('W-001', { extraReads: [{ root: f.dir, reads: ['src'] }] }), /委派超出已核可範圍/);
+  assert.throws(() => f.launch('W-001', { reads: ['docs'] }), /委派超出已核可範圍/);
+  assert.equal(f.launch('W-001', { reads: ['api'], writes: ['src/b.txt'], extraReads: [{ root: other, reads: ['public'] }] }).confirmed, true);
   assert.equal(f.launch('W-001', { reads: ['src'], writes: ['src/a.txt'] }).operation.extraReads[0].reads[0], 'src');
 });
 
@@ -1265,16 +1337,18 @@ test('UNC and drive-letter spellings of one extraReads root are the same root', 
   f.w.amend('run-test', 'W-003', { generation: 1, extraReads: [{ root: unc, reads: ['src', 'public', 'docs'] }], reason: 'share spelling' });
 });
 
-test('a cross-root read conflicts with a writer in that root and passes disjoint ranges', t => {
+test('a cross-root verification read conflicts with a writer in that root and passes disjoint ranges', t => {
   const f = fixture(t), other = otherRoot(f);
   approvedItem(f, 'W-002', { reads: ['src'], writes: ['src'] });
   const writer = f.launch('W-002', { reads: [], writes: ['src'], worktree: `path:${other}` });
   approvedItem(f, 'W-003', { reads: ['src/docs'], writes: [], extraReads: [{ root: other, reads: ['src', 'public'] }] });
-  const error = (() => { try { f.w.launch('run-test', 'bingbu', 'executor', 'W-003', { spec: 'Read the other worktree', generation: 1, extraReads: [{ root: other, reads: ['src'] }] }); } catch (e) { return e; } })();
+  const verify = extraReads => f.w.launch('run-test', 'bingbu', 'executor', 'W-003', { spec: 'Verify against the other worktree', generation: 1, phase: 'verification', extraReads });
+  const error = (() => { try { verify([{ root: other, reads: ['src'] }]); } catch (e) { return e; } })();
   assert.match(error.message, new RegExp(`W-002 bingbu/executor 操作 ${writer.operation.id}`));
   assert.match(error.message, /讀取\/寫入：本次讀取 src\/docs, .*other-worktree\/src，在途寫入 src/);
-  const reader = f.w.launch('run-test', 'bingbu', 'executor', 'W-003', { spec: 'Read public only', generation: 1, extraReads: [{ root: other, reads: ['public'] }] });
-  assert.equal(reader.confirmed, true);
+  assert.equal(verify([{ root: other, reads: ['public'] }]).confirmed, true);
+  // An implementation lookup of the same root claims nothing.
+  assert.equal(f.w.launch('run-test', 'bingbu', 'executor', 'W-003', { spec: 'Look up the other worktree', generation: 1, extraReads: [{ root: other, reads: ['src'] }] }).confirmed, true);
 });
 
 test('git metadata resources are canonicalised so one common dir is exclusive', t => {
@@ -1292,15 +1366,17 @@ test('git metadata resources are canonicalised so one common dir is exclusive', 
   const canonical = `git:${fs.realpathSync.native(common).replaceAll('\\', '/')}`;
   assert.deepEqual(add([`git:${common}${path.sep}`, 'vite-5216']).resources, [canonical, 'vite-5216']);
   approvedItem(f, 'W-002', { reads: ['src/a'], writes: ['src/a'], resources: [`git:${common}`] });
-  const commit = f.launch('W-002');
+  const commit = f.launch('W-002', { resources: [`git:${common}`] });
   approvedItem(f, 'W-003', { reads: ['src/b'], writes: ['src/b'], resources: [`git:${common.replaceAll('\\', '/')}/`] });
-  assert.throws(() => f.launch('W-003'), new RegExp(`操作 ${commit.operation.id}（共用工具資源 git:`));
+  assert.throws(() => f.launch('W-003', { resources: [`git:${common.replaceAll('\\', '/')}/`] }), new RegExp(`操作 ${commit.operation.id}（共用工具資源 git:`));
 });
 
 test('amend is refused while an executor of the generation is outstanding and after closure', t => {
-  const f = fixture(t); f.launch();
+  const f = fixture(t); withPlanResources(f, ['vite-5216']); f.launch();
   f.root();
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'port' }), /在途或未確認的執行代理/);
+  // An amendment that keeps the plan covered does not disturb the in-flight executor.
+  assert.equal(f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5216', 'vite-5217'], reason: 'port' }).amendment.clearedPlan, null);
   f.w.add('run-test', { id: 'W-002', title: 'Design only', requirement: 'Design', reads: ['src'], writes: [], resources: [], acceptance: ['Design reviewed'] });
   f.as(f.zhongshu);
   const proposal = f.w.plan('run-test', 'W-002', { generation: 1, description: 'Design', reads: ['src'], writes: [] });
@@ -1324,9 +1400,44 @@ test('unknown native start is durable, keeps its slot and is never automatically
   assert.throws(() => f.launch(), /範圍衝突/);
 });
 
-test('changed review evidence revokes approval, changed result revokes acceptance', t => {
-  const f = fixture(t); fs.writeFileSync(f.proof, 'modified evidence');
-  assert.throws(() => f.launch(), /核可/);
+test('a review evidence file rewritten later keeps the recorded decision and its original digest', t => {
+  const f = fixture(t);
+  const recorded = f.w.run('run-test').decisions.findLast(x => x.kind === 'plan-approval').evidence[0].digest;
+  // A reviewer reusing one report path for the next item must not void this approval.
+  fs.writeFileSync(f.proof, 'W-002 review');
+  assert.equal(f.launch().confirmed, true);
+  assert.equal(f.w.run('run-test').decisions.findLast(x => x.kind === 'plan-approval').evidence[0].digest, recorded);
+});
+
+test('a resubmitted identical plan keeps approval and the in-flight executor result', t => {
+  const f = fixture(t), started = f.launch('W-001', { reads: [], writes: ['src/a.txt'] });
+  f.as(f.zhongshu);
+  const again = f.w.plan('run-test', 'W-001', { generation: 1, description: 'Write src/result.txt', reads: ['src'], writes: ['src'], acceptance: ['Check actual output'] });
+  assert.equal(again.digest, f.proposal.digest); assert.equal(again.revision, f.proposal.revision);
+  const file = path.join(f.project, 'src/a.txt'); fs.writeFileSync(file, 'delivered');
+  f.as(started.member);
+  assert.equal(f.w.result('run-test', started.operation.id, { files: [file] }).archivedOnly, false);
+});
+
+test('an integrator rewriting an earlier output yields one current digest that can be accepted and closed', t => {
+  const f = fixture(t), file = path.join(f.project, 'src/a.txt');
+  const a = f.launch('W-001', { reads: [], writes: ['src/a.txt'] });
+  fs.writeFileSync(file, 'first draft');
+  f.as(a.member); f.w.result('run-test', a.operation.id, { files: [file] });
+  f.runtime.rows.find(x => x.dispatchId === a.member.dispatchId).state = 'succeeded'; f.root(); f.w.sync('run-test');
+  f.as(f.bingbu); const b = f.launch('W-001', { reads: ['src'], writes: ['src/a.txt'] });
+  fs.writeFileSync(file, 'integrated');
+  f.as(b.member); const bundle = f.w.result('run-test', b.operation.id, { files: [file] }).result;
+  assert.equal(bundle.files.length, 1);
+  f.runtime.rows.find(x => x.dispatchId === b.member.dispatchId).state = 'succeeded'; f.root(); f.w.sync('run-test');
+  f.as(f.xingbu); f.w.review('run-test', 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: bundle.digest, verdict: 'approved', evidence: [f.proof] });
+  // Content changed after acceptance still blocks closure.
+  fs.writeFileSync(file, 'edited after acceptance');
+  f.as(f.menxia);
+  assert.throws(() => f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: bundle.digest, verdict: 'approved', evidence: [f.proof] }), /缺少有效方案、完整交付或成果/);
+  fs.writeFileSync(file, 'integrated');
+  f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: bundle.digest, verdict: 'approved', evidence: [f.proof] });
+  assert.equal(f.w.run('run-test').items['W-001'].done, true);
 });
 
 test('a reviewer cannot replace engineering output with its own submission', t => {

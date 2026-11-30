@@ -386,7 +386,14 @@ function isHead(actor) { if (actor.position !== 'head' && actor.position !== 'co
 function designOnly(item) { return !item.writes.length && !item.result; }
 function approval(run, item) {
   const decision = run.decisions.findLast(x => x.kind === 'plan-approval' && x.work === item.id && x.generation === item.generation && x.digest === item.plan?.digest);
-  return decision?.verdict === 'approved' && validEvidence(decision.evidence) ? decision : null;
+  // Evidence digests are recorded for audit; a reviewer later reusing the same report path must not void the decision.
+  return decision?.verdict === 'approved' ? decision : null;
+}
+const sorted = values => [...(values || [])].sort();
+const sortedExtra = values => (values || []).map(x => ({ root: x.root, reads: sorted(x.reads) })).sort((a, b) => a.root < b.root ? -1 : a.root > b.root ? 1 : 0);
+// Business content of a plan; revision, digest and author are bookkeeping, and list order carries no meaning.
+function planContent(plan) {
+  return JSON.stringify([plan.description, sorted(plan.reads), sortedExtra(plan.extraReads), sorted(plan.writes), sorted(plan.resources), sorted(plan.acceptance), sorted(plan.dependencies)]);
 }
 function evidence(paths) {
   const names = list(paths, 'evidence');
@@ -478,21 +485,25 @@ function claim(db, candidate, ignoreMember, evidence) {
   const executors = new Set(active.filter(x => x.position === 'executor').map(x => x.memberId));
   // Only the owner's sync or relay settles this Run's natively ended operations, so name that step in the refusal.
   if (candidate.position === 'executor' && executors.size >= 3 || new Set(active.map(x => x.memberId)).size >= 16) fail(`目前派工資源已滿；沒有建立新代理。若有成員已在 Orca 結束但仍占用名額，由原對話執行 edict sync --run ${candidate.runId}（或開啟 edict relay）結算後再試`);
+  // Only verification needs inputs that stay unchanged while it runs; other reads are lookups and claim nothing.
+  const stable = x => x.phase === 'verification' ? x : { ...x, physicalReads: { ranges: [], unknown: false } };
+  const mine = stable(candidate);
   const conflicts = active.map(op => {
     // An operation revived after settlement (e.g. by an invalid late receipt) has no stored geometry; re-expand it here.
     if (!op.physicalReads || !op.physicalWrites) op = { ...op, ...operationShape(op) };
     const resource = resourceConflict(candidate.resources, op.resources || []);
-    const reasons = [...(resource ? [resource] : []), ...overlapDetails(candidate, op)];
+    const reasons = [...(resource ? [resource] : []), ...overlapDetails(mine, stable(op))];
     return reasons.length ? `${op.runId && op.runId !== candidate.runId ? `Run ${op.runId} ` : ''}${op.work || '無工作項目'} ${op.role}/${op.position} 操作 ${op.id}（${reasons.join('；')}）` : null;
   }).filter(Boolean);
-  if (conflicts.length) fail(`與在途工作的檔案或工具範圍衝突：${conflicts.slice(0, 3).join('；')}${conflicts.length > 3 ? `；另有 ${conflicts.length - 3} 項` : ''}。若無實際重疊，改宣告較窄的 reads／writes 或不同的資源名稱／工作樹`);
+  if (conflicts.length) fail(`與在途工作的檔案或工具範圍衝突：${conflicts.slice(0, 3).join('；')}${conflicts.length > 3 ? `；另有 ${conflicts.length - 3} 項` : ''}。同一檔案只能有一位寫入者；verification 的 reads 在執行期間不能被改寫。若無實際重疊，改宣告不重疊的 writes、不同的資源名稱或工作樹，否則等對方結束`);
 }
 function requiredOperations(run, item) {
   return Object.values(run.operations).filter(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && !x.supersededBy && !['owner-required', 'forwarded'].includes(x.state) && !(x.operationKind === 'continuation' && x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false)));
 }
 function deliveryComplete(run, item) {
   const required = requiredOperations(run, item);
-  return required.length > 0 && required.every(x => x.result && validEvidence(x.result.files) && x.state === 'settled' && ['succeeded', 'completed'].includes(x.native?.state || x.native?.status));
+  // Current content is bound by item.result (one digest per file); an integrator may legitimately rewrite an earlier author's file.
+  return required.length > 0 && required.every(x => x.result && x.state === 'settled' && ['succeeded', 'completed'].includes(x.native?.state || x.native?.status));
 }
 
 function finalizeReceipt(run, operationId, receipt) {
@@ -687,8 +698,8 @@ export class Workflow {
       run.items[id] = item; return item;
     });
   }
-  // Root-only requirement amendment: replace resources and/or widen reads and extraReads; writes never change. Any
-  // current plan is cleared (and the revision bumped) so Zhongshu resubmits and Menxia re-reviews before delegation.
+  // Root-only requirement amendment: replace resources and/or widen reads and extraReads; writes never change. The
+  // current plan is cleared (and the revision bumped) only when the new resources no longer cover it.
   amend(runId, work, data) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有原對話（原協調者）可以修訂需求');
@@ -711,17 +722,24 @@ export class Workflow {
         next.extraReads = extraReadList(data.extraReads);
         if (!extraSubset(item.extraReads || [], next.extraReads)) fail('extraReads 只能擴大：新的清單必須涵蓋目前每個根目錄及其 reads，不能縮小');
       }
-      if (outstanding(run, item).some(x => x.position === 'executor')) fail('本世代仍有在途或未確認的執行代理操作；先 sync 或等其收斂再修訂需求');
-      // Clearing the plan would orphan a delivered result (closure only counts the new revision), so refuse instead.
-      if (item.result || Object.values(run.operations).some(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && x.result)) fail('本世代已有交付成果；修訂需求會使已完成成果失效。請以 control cancel／restart 重新授權，或建立新工作項目');
+      const same = (key, value) => key === 'extraReads' ? JSON.stringify(sortedExtra(item.extraReads)) === JSON.stringify(sortedExtra(value)) : JSON.stringify(sorted(item[key])) === JSON.stringify(sorted(value));
+      for (const key of Object.keys(next)) if (same(key, next[key])) delete next[key];
+      if (!Object.keys(next).length) return { item, amendment: null, next: '修訂內容與目前需求相同；未變更需求、方案或核可' };
+      // A plan that still fits the amended authorization stays approved; only a plan the amendment no longer covers is cleared.
+      const plan = item.plan, keepPlan = !plan || (!next.resources || resourceSubset(plan.resources, next.resources));
+      if (!keepPlan) {
+        if (outstanding(run, item).some(x => x.position === 'executor')) fail('本世代仍有在途或未確認的執行代理操作；先 sync 或等其收斂再修訂需求');
+        // Clearing the plan would orphan a delivered result (closure only counts the new revision), so refuse instead.
+        if (item.result || Object.values(run.operations).some(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && x.result)) fail('本世代已有交付成果，且修訂後的 resources 不再涵蓋目前方案；清除方案會使已完成成果失效。請保留方案使用的資源，或以 control cancel／restart 重新授權');
+      }
       const changes = Object.fromEntries(Object.entries(next).map(([key, value]) => [key, { from: item[key] || [], to: value }]));
-      const clearedPlan = item.plan ? { revision: item.plan.revision, digest: item.plan.digest } : null;
+      const clearedPlan = !keepPlan ? { revision: plan.revision, digest: plan.digest } : null;
       Object.assign(item, next);
       // Bump the revision with the cleared plan so stale same-revision executors take the archived-only result path.
-      if (item.plan) { item.plan = null; item.result = null; item.revision++; }
+      if (!keepPlan) { item.plan = null; item.result = null; item.revision++; }
       const record = { action: 'amend', work, generation: item.generation, changes, reason, clearedPlan, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() };
       run.history.push(record);
-      return { item, amendment: record, next: clearedPlan ? '方案與核可已清除；中書須依修訂後的需求重新提交方案並由門下重新審查' : '中書提交方案時可宣告修訂後的範圍' };
+      return { item, amendment: record, next: clearedPlan ? '方案與核可已清除；中書須依修訂後的需求重新提交方案並由門下重新審查' : item.plan ? '目前方案與核可保持有效；委派可使用修訂後的授權' : '中書提交方案時可宣告修訂後的範圍' };
     });
   }
   plan(runId, work, data) {
@@ -742,6 +760,8 @@ export class Workflow {
         visiting.delete(id); visited.add(id);
       }
       visit(item.id);
+      // An identical resubmission keeps the current revision, approval and in-flight executors.
+      if (item.plan && planContent(item.plan) === planContent(plan)) return item.plan;
       item.revision++; plan.revision = item.revision; plan.generation = item.generation; plan.digest = hash(plan); item.plan = plan; item.result = null;
       return plan;
     });
@@ -770,7 +790,7 @@ export class Workflow {
         } else {
           if (!item.result || data.digest !== item.result.digest || !validEvidence(item.result.files) || !approval(run, item) || !deliveryComplete(run, item)) fail('缺少有效方案、完整交付或成果');
           const accepted = run.decisions.findLast(x => x.kind === 'artifact-acceptance' && x.work === work && x.generation === item.generation && x.digest === item.result.digest);
-          if (!accepted || accepted.verdict !== 'approved' || !validEvidence(accepted.evidence) || outstanding(run, item).some(x => x.writes.length || x.position === 'executor')) fail('獨立驗收或在途工作尚未收斂');
+          if (!accepted || accepted.verdict !== 'approved' || outstanding(run, item).some(x => x.writes.length || x.position === 'executor')) fail('獨立驗收或在途工作尚未收斂');
         }
         if (data.verdict === 'approved') item.done = true;
       } else fail('未知審查種類');
@@ -803,9 +823,11 @@ export class Workflow {
       const writes = position === 'head' || verification || role === 'zhongshu' || role === 'shangshu' ? [] : safeRanges(data.writes || item.plan.writes, 'writes');
       const reads = position === 'head' ? [] : safeRanges(data.reads || item?.plan?.reads || item?.reads || ['*'], 'reads');
       const extraReads = position === 'head' ? [] : data.extraReads === undefined ? item?.plan?.extraReads || item?.extraReads || [] : extraReadList(data.extraReads);
-      const resources = position === 'head' ? [] : resourceList(data.resources || item?.plan?.resources || [], 'resources');
+      // Resources are exclusive claims, so a delegation holds only the ones it names; omission no longer inherits the plan's.
+      const resources = position === 'head' ? [] : resourceList(data.resources || [], 'resources');
       if (!item && extraReads.length) fail('extraReads 只能用於已授權的工作項目');
-      if (item && (!subset(writes, item.plan?.writes || item.writes) || !subset(reads, item.plan?.reads || item.reads) || !extraSubset(extraReads, item.plan?.extraReads || item.extraReads || []) || !resourceSubset(resources, item.plan?.resources || item.resources))) fail('委派超出已核可範圍');
+      // Reads are authorized once, by the requirement; writes and resources stay within the approved plan.
+      if (item && (!subset(writes, item.plan?.writes || item.writes) || !subset(reads, item.reads) || !extraSubset(extraReads, item.extraReads || []) || !resourceSubset(resources, item.plan?.resources || item.resources))) fail('委派超出已核可範圍');
       const replaces = data.replaces ? run.operations[data.replaces] : null;
       if (data.replaces && (!replaces || replaces.state !== 'refused' || replaces.rawReceipt?.error?.data?.effectsApplied !== false || replaces.actorId !== actor.id || replaces.work !== work || replaces.generation !== item?.generation || replaces.revision !== item?.revision || replaces.role !== role || replaces.position !== position || replaces.phase !== phase || !subset(replaces.writes, writes) || !subset(writes, replaces.writes) || !subset(replaces.reads, reads) || !subset(reads, replaces.reads) || !subset(replaces.resources, resources) || !subset(resources, replaces.resources) || JSON.stringify(replaces.extraReads || []) !== JSON.stringify(extraReads))) fail('只能明確取代自己同階段、同範圍、同世代且原生已證明無副作用的拒絕操作');
       const deps = item?.plan?.dependencies || [];
@@ -814,7 +836,7 @@ export class Workflow {
       if (!['current', 'new-child'].includes(worktree) && !worktree.startsWith('path:')) fail('工作樹必須為 current、new-child 或既有 path');
       const root = worktree === 'current' ? run.project : worktree.startsWith('path:') ? worktree.slice(5) : null;
       const shape = operationShape({ root, reads, extraReads, writes });
-      claim(db, { runId, position, reads, extraReads, writes, resources, ...shape }, undefined, evidence);
+      claim(db, { runId, position, phase, reads, extraReads, writes, resources, ...shape }, undefined, evidence);
       const member = { id: randomUUID(), role, position, title: position === 'head' ? ROLES[role].head : ROLES[role].executor,
         supervisor: actor.id, scopes: role === 'zhongshu' && position === 'head' ? ['*'] : work ? [work] : [], dispatches: [], dispatchId: null, generation: 1 };
       const session = requireActive(this.session), settings = resolveSettings(session.config, role, position);
@@ -858,7 +880,7 @@ export class Workflow {
       }
       const scope = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], worktree: 'current', root: run.project };
       const shape = operationShape(scope);
-      claim(db, { runId, position: target.position, reads: scope.reads, extraReads: scope.extraReads || [], writes: scope.writes, resources: scope.resources, ...shape }, target.id, evidence);
+      claim(db, { runId, position: target.position, phase: target.position === 'head' ? 'coordination' : previous.phase, reads: scope.reads, extraReads: scope.extraReads || [], writes: scope.writes, resources: scope.resources, ...shape }, target.id, evidence);
       const session = requireActive(this.session), settings = resolveSettings(session.config, target.role, target.position);
       const member = { id: randomUUID(), role: target.role, position: target.position, title: target.title, supervisor: target.supervisor,
         scopes: [...target.scopes], dispatches: [], dispatchId: null, generation: 1, replaces: target.id };
@@ -968,8 +990,10 @@ export class Workflow {
       result.digest = hash(result); op.result = result;
       const archivedOnly = !!item.cancelled || item.generation !== op.generation || op.revision !== item.revision;
       if (!archivedOnly) {
-        const contributions = requiredOperations(run, item).filter(x => x.result).map(x => x.result);
-        const bundle = { files: contributions.flatMap(x => x.files), authors: [...new Set(contributions.map(x => x.author))], contributions: contributions.map(x => ({ operationId: x.operationId, digest: x.digest })), generation: item.generation, planDigest: item.plan.digest };
+        const contributions = requiredOperations(run, item).filter(x => x.result).map(x => x.result).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+        // The latest submission of a file wins, so an integration that rewrites an earlier output yields one current digest.
+        const latest = new Map(contributions.flatMap(x => x.files).map(row => [row.file, row]));
+        const bundle = { files: [...latest.values()], authors: [...new Set(contributions.map(x => x.author))], contributions: contributions.map(x => ({ operationId: x.operationId, digest: x.digest })), generation: item.generation, planDigest: item.plan.digest };
         bundle.digest = hash(bundle); item.result = bundle;
       }
       return { result: archivedOnly ? result : item.result, contribution: result, archivedOnly };
@@ -1031,7 +1055,7 @@ export class Workflow {
       if (Object.values(run.operations).some(x => x.memberId === target.id && ['unknown', 'submitted'].includes(x.state))) fail('目標仍有未確認操作，不能再次傳送');
       const claims = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], root: run.project };
       const shape = operationShape(claims);
-      claim(db, { runId, position: target.position, reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, ...shape }, target.id, evidence);
+      claim(db, { runId, position: target.position, phase: previous.phase, reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, ...shape }, target.id, evidence);
       const record = { id: randomUUID(), requestId: randomUUID(), kind, from: source.id, to: targetId, work: work || null, generation: item?.generation || 0, revision: item?.revision || 0, body: text(body, 'body'), forwardOf: forwardId || null, state: 'submitted', sequence: ++db.sequence };
       // Commit the attempt with the existing forward admission, before native I/O.
       if (relay) run.messages.find(x => x.id === forwardId).relayAttempt = { forwardedMessageId: record.id, at: new Date().toISOString() };
