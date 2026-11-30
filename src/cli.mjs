@@ -39,7 +39,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict work add --run <RunID> --spec-file <JSON|-> --session <ID>
   edict work amend --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
     （僅原協調者；JSON 為 {generation, resources?, reads?, extraReads?, reason}：resources 整份取代，
-     reads／extraReads 只能擴大，writes 不能修訂；清除現有方案與核可）
+     reads／extraReads 只能擴大，writes 不能修訂；新的 resources 不再涵蓋方案時才清除方案與核可）
   edict work plan --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict work show --run <RunID> [--work <W-ID>] --session <ID>
     （--work 把 items、operations、messages、decisions 與 hierarchy 縮小到該工作項目；members、history 等其餘欄位不變）

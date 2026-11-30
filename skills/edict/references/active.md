@@ -8,11 +8,11 @@ session 與 Run 是不同識別。每個新獨立目標由原對話執行 `run o
 
 以下五個階段是角色流程，使用者不需手動逐次轉交。具體 JSON 與命令見 [工作契約](workflow.md)。
 
-1. root 建立需求項目前，先 `work show` 與所有在途及排隊項目比對 reads、writes、resources 與相依。`work show` 只列一個 Run，而派工衝突檢查涵蓋本機所有 Run 的在途操作，因此每個仍有在途工作的 Run 都要分別 `work show` 核對。沒有實際讀寫重疊時，為新項目選用不同的資源名稱（例如另一個 port）或工作樹，不沿用其他項目的互斥資源；有重疊或真正相依時才排隊。建立後先告訴使用者並行或排隊的決定與原因，例如「W-015 與 W-013 檔案不重疊，改用 vite-5217，可並行；W-014 需等 W-013 結案」。已建立的項目只差資源或需要更多讀取範圍時，用 `work amend` 修訂需求的 resources，或擴大 reads／extraReads，不取消重建；writes 不能修訂。需要讀取其他工作樹時以 extraReads 宣告；會 commit 或 merge 的工作在 resources 宣告 `git:<common dir>`，詳見工作契約。root 建立需求項目及三省平行頭領：無 work 的 `team ensure zhongshu`、`team ensure menxia`、`team ensure shangshu`。中書 scope 為 `*`；門下與尚書先為空 scope，只等待合法業務，不審查、不派實作。
-2. 中書拆分真正獨立項目，必要時 `delegate zhongshu` 交舍人調查。中書頭領以 `work plan` 保存方案，方案須含並行分析（與每個在途及排隊項目的比對及「可並行」或「需排隊」結論），以及分工表（項目內每個可獨立交付的子工作對應一位 executor 及其最窄 writes／reads；只派一位時寫明理由），然後 `team ensure menxia --work` 授予既有門下該項目，`team send` 送審。重複 ensure 不另開同一角色頭領，grant 也不自動喚醒。
-3. 門下頭領依原始需求、方案、並行分析、分工表、證據及驗收，以 `review record` 保存 plan-approval；給事中可分工審查，但不能代替頭領的正式放行。退回交中書修正；三輪仍未通過回報具體缺口，不強制批准。
-4. 核可後由中書或門下 `team ensure shangshu --work` 授予既有尚書工作，再 `team send`。尚書建立相關六部頭領，各部頭領依分工表為每個可並行的子工作各 `delegate` 一位本部 executor，同一輪全部送出。無關工作可先進行；共同介面與真正前置未齊者等待，不重建 Task 取代等待。
-5. implementation executor 提交實際成果；刑部獨立驗收，尚書核對必要整合與需求覆蓋。`sync` 確認原生實作已成功結束、成果到齊，再由門下保存 closure-confirmation。只有門下合法確認才為 Done；結案後以 kind=report 向既有頭領傳送完成結果，尚書交中書核對，root 據此回報使用者。
+1. root 建立需求項目前，先 `work show` 與在途及排隊項目比對 writes、resources 與相依。`work show` 只列一個 Run，而派工衝突檢查涵蓋本機所有 Run 的在途操作，因此每個仍有在途工作的 Run 都要分別 `work show` 核對。寫入不重疊時，為新項目選用不同的資源名稱（例如另一個 port）或工作樹，不沿用其他項目的互斥資源；寫入同一檔案或真正相依時才排隊。一般讀取不造成排隊。建立後先告訴使用者並行或排隊的決定與原因，例如「W-015 與 W-013 寫入不重疊，改用 vite-5217，可並行；W-014 需等 W-013 結案」。已建立的項目只差資源或需要更多讀取範圍時，用 `work amend` 修訂需求的 resources，或擴大 reads／extraReads，不取消重建；writes 不能修訂。需要讀取其他工作樹時以 extraReads 宣告；會 commit 或 merge 的工作在 resources 宣告 `git:<common dir>`，詳見工作契約。root 建立需求項目及三省平行頭領：無 work 的 `team ensure zhongshu`、`team ensure menxia`、`team ensure shangshu`。中書 scope 為 `*`；門下與尚書先為空 scope，只等待合法業務，不審查、不派實作。
+2. 中書拆分真正獨立項目，必要時 `delegate zhongshu` 交舍人調查。中書頭領以 `work plan` 保存方案，方案須含分工表（項目內每個可獨立交付的子工作對應一位 executor 及其 writes，彼此寫入不重疊；只派一位時寫明理由），然後 `team ensure menxia --work` 授予既有門下該項目，`team send` 送審。重複 ensure 不另開同一角色頭領，grant 也不自動喚醒。
+3. 門下頭領依原始需求、方案、分工表、證據及驗收，以 `review record` 保存 plan-approval；給事中可分工審查，但不能代替頭領的正式放行。退回時列出具體缺陷，交中書修正；同一缺陷第二次退回仍未解決時，停止退回，以原生 ask 把缺陷與雙方理由交原對話裁決，不強制批准。
+4. 核可後由中書或門下 `team ensure shangshu --work` 授予既有尚書工作，再 `team send`。尚書建立相關六部頭領，各部頭領依分工表為每個寫入不重疊的子工作各 `delegate` 一位本部 executor，同一輪全部送出。無關工作可先進行；共同介面與真正前置未齊者等待，不重建 Task 取代等待。
+5. implementation executor 提交實際成果；刑部獨立驗收，驗收證據須含針對目前成果實際執行的測試或檢查輸出，不只讀程式碼；尚書核對必要整合與需求覆蓋。`sync` 確認原生實作已成功結束、成果到齊，再由門下保存 closure-confirmation。只有門下合法確認才為 Done；結案後以 kind=report 向既有頭領傳送完成結果，尚書交中書核對，root 據此回報使用者。
 
 root 建立三省是控制啟動，不代替送審或核可。三省的原生 creator 都是 root，避免「中書 → 尚書 → 部 → 郎中」多增加一層；尚書管理部尚書，部尚書管理郎中，仍需原生深度 3。由使用者在 Settings → Orchestration → Nested worker depth 確認，不自行改設定。
 
@@ -32,7 +32,7 @@ team send 的 JSON 預設 kind=handoff，代表受控制及授權限制的業務
 
 同一職務要換代理、換模型或原成員上下文已用盡時，直接上級在原成員結束後以 `team replace` 換手，新成員沿用原職務與範圍；完整條件見工作契約的成員換手段落。不另開同角色頭領，也不以新委派繞過原成員的未結束操作。
 
-方案修改會更換摘要並使舊核可失效；成果或證據檔案改變會使相關驗收失效。只重審受影響部分，不能沿用作者自述的通過。頭領核對覆蓋、介面、風險及缺口，不要求每位頭領重做全部實作或測試。
+方案內容修改會更換摘要並使舊核可失效；原樣重送方案不改版本。成果檔案在驗收後改變會使驗收失效；審查證據檔只在記錄決策時取摘要，之後覆寫不影響已記錄的決策。只重審受影響部分，不能沿用作者自述的通過。頭領核對覆蓋、介面、風險及缺口，不要求每位頭領重做全部實作或測試。
 
 ## 事件、進度與收尾
 
