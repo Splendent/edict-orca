@@ -52,9 +52,9 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict team dismiss <交接ID> --run <RunID> --note <原因> --session <ID>
     （僅太子；把無法再轉送的 owner-required 訊息結案並記錄原因，不送出任何內容；之後 relay 與太監不再列出它。
      對執行代理的續辦訊息不能結案，因為送出時已清空該工作項目的成果）
-  edict relay --run <RunID> --session <ID> [--once] [--interval <秒，預設30>] [--log <JSONL檔>] [--unstick] [--remind-interval <分鐘，預設30；0 停用>]
+  edict relay --run <RunID> --session <ID> [--once] [--interval <秒，預設30>] [--log <JSONL檔>] [--remind-interval <分鐘，預設30；0 停用>]
     （僅原對話 owner；每輪先 settle 原生已結束的操作，再原樣轉送 owner-required（每則自動嘗試一次，失敗交人工處理），
-     再檢查卡住的派工，最後由太監依間隔送提醒給太子；Orca 暫時無法連線時記錄本輪錯誤並於下一輪繼續；Ctrl+C 結束）
+     再檢查卡住的派工（符合本 Dispatch 派工提示的 draft 自動送一個 CR；無法自動解除的每項發一次提醒到太子收件匣），最後由太監依間隔送提醒給太子；Orca 暫時無法連線時記錄本輪錯誤並於下一輪繼續；Ctrl+C 結束）
   edict remind add --run <RunID> --text <內容> --session <ID>      新增太監的額外提醒（僅太子）
   edict remind remove --run <RunID> --id <提醒ID> --session <ID>   移除額外提醒
   edict remind list --run <RunID> --session <ID>                   列出額外提醒與上次提醒紀錄
@@ -344,7 +344,7 @@ export async function main(argv) {
     const file = path.join(home(), 'handoffs', `${packet.id}.json`);
     atomicJSON(file, packet);
     const { token, ...summary } = packet;
-    print({ ...summary, file, next: `請使用者開啟另一個 Orca 對話（尚未協調任何 Run），在該對話執行 edict handoff accept --file ${JSON.stringify(file)}。接手後本對話對此 Run 的命令會被 Orca 拒絕；交棒前先處理完已收到的喚醒訊息。本對話的 relay 不隨交棒移轉：接手完成後停止它，由接手對話重開。` });
+    print({ ...summary, file, next: `請使用者開啟另一個 Orca 對話（尚未協調任何 Run），在該對話執行 edict handoff accept --file ${JSON.stringify(file)}。接手後本對話對此 Run 的命令會被 Orca 拒絕；交棒前先處理完已收到的喚醒訊息。本對話的 relay 不隨交棒移轉：接手完成後停止它，由接手對話執行 edict relay --run ${options.run} --session <接手對話ID> 重開。` });
     return 0;
   }
   if (command === 'recover') {
