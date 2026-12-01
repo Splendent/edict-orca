@@ -109,6 +109,8 @@ edict recover --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --operation "$
 
 啟動前持久保存操作、原生 request ID、身分、設定與資源；接受後保存原生 Task／Dispatch／Run 收據。已送出後沒有回應或保存失敗時，不因看不到索引而新開 Task、Run 或重派。recover 只能由原操作發起者身分核對同一 request ID，不會自動重送。不要自行操作 --retry-request 或以新 UUID 代替未知操作。
 
+訊息傳送（team send、team forward、relay）結果未知且 Orca 沒有收據時，recover 會讀取 Orca 對此 Run 的完整收件紀錄，比對收件 Dispatch、主旨與正文都相同、且未綁定其他操作的訊息。只找到一則就記為送達並綁定該訊息 ID。找到多則時，核對後執行 `edict recover ... --resolve delivered --message <Orca訊息ID>` 指定。Orca 以呼叫者所在面板計算重送的輸入雜湊，Orca 重啟或交棒後，以同一 request ID 重送會回傳 request_mismatch，因此不以 `--retry-request` 重放 Edict 的傳送。收件紀錄完整且沒有相符訊息時，原發起者確認原請求沒有其他副作用後，執行 `edict recover ... --resolve not-delivered --reason <依據>`：操作改為 refused，effectsApplied=false，同時保存理由與收件查核結果，並解除目標占用；轉送的原訊息改回 owner-required，並清除 relay 嘗試紀錄（保留在 relayHistory），之後 relay 或 team forward 以新的 request ID 重新送出。收件紀錄可能不完整、讀取失敗、操作仍在送出中，或 Orca 已記錄請求完成時，不接受 not-delivered。
+
 缺少、錯誤型別或跨 Run 的收據保留為未知，不用 messageId 掩蓋壞掉的 Task／Dispatch 欄位。原生 pending 可能已有副作用；absent 或收據保留期到期也不證明沒發生。不能恢復身分或查清結果時保留占用並回報，載入本機 recovery-and-cleanup 指南處理。
 
 只有原生明確確認 effectsApplied=false 的拒絕，才能列為沒有原生副作用；不要把任何 failed 當作未啟動。取消後晚到接受收據仍入清冊，繼續必要停止核對，不清除取消或開始下一階段。重試與修正最多三次仍失敗時停止自動修正，說明待驗證假設，不透過新世代重設原生熔斷。

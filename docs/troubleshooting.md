@@ -24,7 +24,7 @@
 
 ## 結果未確認、取消與恢復
 
-若派工或訊息傳送顯示 unknown，請保留 Run、operation、request 與 Dispatch ID。由有權的原操作發起者使用 `recover` 核對同一請求，不另外建立相同任務。缺少證據時維持未確認。
+若派工或訊息傳送顯示 unknown，請保留 Run、operation、request 與 Dispatch ID。由有權的原操作發起者使用 `recover` 核對同一請求，不另外建立相同任務。缺少證據時維持未確認。訊息傳送結果未知時，recover 會比對 Orca 收件紀錄；收件紀錄完整且沒有該訊息時，可用 `recover --resolve not-delivered --reason <依據>` 解除占用並改回待轉送。Orca 重啟或交棒後，以同一 request ID 重送會回傳 `request_mismatch`，不要用 `--retry-request` 重放。
 
 原生 Task 成功與工作 Done 是不同紀錄。工作還需要有效實作成果、刑部 artifact-acceptance、門下 closure-confirmation；缺少其中一項應由對應角色核對，不手改完成狀態。
 

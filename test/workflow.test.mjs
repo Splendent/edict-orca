@@ -39,6 +39,8 @@ function fixture(t) {
     stop(dispatchId) { this.rows.find(x => x.dispatchId === dispatchId).state = 'stopped'; return { dispatchId, state: 'stopped' }; },
     send(runId, dispatchId, body, requestId) { this.calls.push({ dispatchId, body, requestId }); return { messageId: 'message-test' }; },
     remind(runId, body, requestId) { this.calls.push({ remind: body, requestId }); return { messageId: 'reminder-test' }; },
+    mailbox: [], mailboxComplete: true,
+    inbox() { return { messages: this.mailbox, complete: this.mailboxComplete }; },
   };
   const w = new Workflow('codex:workflow', runtime); w.open('Test independent work');
   const root = () => { runtime.actor = { owner: true }; };
@@ -761,6 +763,93 @@ test('recovering a refused forwarded message restores its original owner-require
   const messages = f.w.run('run-test').messages;
   assert.equal(messages.find(x => x.id === forwarded.id).effectsApplied, false);
   assert.equal(messages.find(x => x.id === f.first.messageId).state, 'owner-required');
+});
+
+// Orca refuses a same-ID retry after restart or handoff (request_mismatch); the forward is left unknown and pending.
+function lostForwardFixture(t) {
+  const f = relayFixture(t);
+  f.runtime.send = () => { throw new Error('response lost'); };
+  assert.throws(() => f.w.forward('run-test', f.first.messageId, true), /response lost/);
+  const op = Object.values(f.w.run('run-test').operations).at(-1);
+  f.runtime.request = () => ({ state: 'pending' });
+  const row = (id, extra = {}) => ({ id, to_handle: `dispatch:${f.menxia.dispatchId}`, subject: 'Edict 工作交接', body: f.first.body ?? op.spec, created_at: '2026-11-30T16:42:28Z', delivered_at: '2026-11-30T16:42:29Z', ...extra });
+  return { ...f, op, row };
+}
+
+test('recover binds a lost forward to its single matching mailbox message', t => {
+  const f = lostForwardFixture(t);
+  f.runtime.mailbox = [f.row('msg_other', { body: 'different' }), f.row('msg_landed')];
+  const result = f.w.recover('run-test', f.op.id);
+  assert.equal(result.confirmed, true);
+  assert.deepEqual(result.delivery.matches.map(x => x.id), ['msg_landed']);
+  const run = f.w.run('run-test');
+  assert.equal(run.operations[f.op.id].state, 'message-delivered');
+  assert.equal(run.operations[f.op.id].receipt.messageId, 'msg_landed');
+});
+
+test('recover keeps a lost forward pending when the mailbox has no match and points to manual resolution', t => {
+  const f = lostForwardFixture(t);
+  const result = f.w.recover('run-test', f.op.id);
+  assert.equal(result.state, 'unknown');
+  assert.match(result.next, /--resolve not-delivered/);
+  assert.equal(f.w.run('run-test').operations[f.op.id].deliveryCheck.complete, true);
+});
+
+test('not-delivered resolution frees the target and lets relay resend under a new request ID', t => {
+  const f = lostForwardFixture(t);
+  assert.throws(() => f.w.resolve('run-test', f.op.id, { outcome: 'not-delivered' }), /reason/);
+  const result = f.w.resolve('run-test', f.op.id, { outcome: 'not-delivered', reason: 'Run mailbox has no message after the request' });
+  assert.equal(result.state, 'refused');
+  assert.match(result.next, /改回待轉送/);
+  let run = f.w.run('run-test');
+  const original = run.messages.find(x => x.id === f.first.messageId);
+  assert.equal(original.state, 'owner-required');
+  assert.equal(original.relayAttempt, undefined);
+  assert.equal(original.relayHistory[0].forwardedMessageId, f.op.id);
+  assert.equal(run.operations[f.op.id].resolution.reason, 'Run mailbox has no message after the request');
+  f.runtime.send = (runId, dispatchId, body, requestId) => { f.runtime.calls.push({ dispatchId, body, requestId }); return { messageId: 'msg_resent' }; };
+  const resent = f.w.forward('run-test', f.first.messageId, true);
+  assert.equal(resent.state, 'delivered');
+  assert.notEqual(f.runtime.calls.at(-1).requestId, f.op.requestId);
+});
+
+test('not-delivered resolution requires a complete mailbox without a matching message', t => {
+  const f = lostForwardFixture(t);
+  f.runtime.mailboxComplete = false;
+  assert.throws(() => f.w.resolve('run-test', f.op.id, { outcome: 'not-delivered', reason: 'none seen' }), /不完整/);
+  f.runtime.mailboxComplete = true;
+  f.runtime.mailbox = [f.row('msg_a'), f.row('msg_b')];
+  assert.throws(() => f.w.resolve('run-test', f.op.id, { outcome: 'not-delivered', reason: 'none seen' }), /相符訊息/);
+  f.runtime.request = () => ({ state: 'completed' });
+  assert.throws(() => f.w.resolve('run-test', f.op.id, { outcome: 'not-delivered', reason: 'none seen' }), /已記錄此請求完成/);
+  assert.equal(f.w.run('run-test').operations[f.op.id].state, 'unknown');
+});
+
+test('delivered resolution picks one of several matches and rejects other message IDs', t => {
+  const f = lostForwardFixture(t);
+  f.runtime.mailbox = [f.row('msg_a'), f.row('msg_b')];
+  assert.match(f.w.recover('run-test', f.op.id).next, /多則相同訊息/);
+  assert.throws(() => f.w.resolve('run-test', f.op.id, { outcome: 'delivered', message: 'msg_unrelated' }), /相符的訊息/);
+  const result = f.w.resolve('run-test', f.op.id, { outcome: 'delivered', message: 'msg_b' });
+  assert.equal(result.confirmed, true);
+  assert.equal(f.w.run('run-test').operations[f.op.id].receipt.messageId, 'msg_b');
+  assert.throws(() => f.w.resolve('run-test', f.op.id, { outcome: 'not-delivered', reason: 'late' }), /結果未知/);
+});
+
+test('a mailbox message already bound to another operation is not evidence for a lost forward', t => {
+  const f = relayFixture(t);
+  f.as(f.zhongshu);
+  f.runtime.send = () => ({ messageId: 'msg_bound' });
+  f.w.message('run-test', f.menxia.id, 'W-001', f.first.body ?? 'Literal body\n中文 $() `text`', undefined, 1);
+  f.root();
+  f.runtime.send = () => { throw new Error('response lost'); };
+  assert.throws(() => f.w.forward('run-test', f.first.messageId, true), /response lost/);
+  const op = Object.values(f.w.run('run-test').operations).at(-1);
+  f.runtime.request = () => ({ state: 'pending' });
+  f.runtime.mailbox = [{ id: 'msg_bound', to_handle: `dispatch:${f.menxia.dispatchId}`, subject: 'Edict 工作交接', body: op.spec }];
+  const result = f.w.recover('run-test', op.id);
+  assert.equal(result.state, 'unknown');
+  assert.equal(result.delivery.matches.length, 0);
 });
 
 test('a text-proven refused continuation does not become an executor delivery obligation', t => {
