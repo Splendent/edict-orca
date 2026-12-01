@@ -52,6 +52,8 @@ disable-model-invocation: true
 
 原生深度至少 3；不足時說明 **Settings → Orchestration → Nested worker depth**，由使用者確認，不改 App 設定檔。不要因拒絕、沉默或喚醒延後換 Run、重送派工或重設世代。pause／resume／cancel 依原對話明確要求與具體對象執行；resume 不清除取消，off 也不取消程序。
 
+「結果未知不重送」只適用會送出派工或訊息的命令（launch、team send、team replace 等）。`sync`、`work show`、`stalls`（不加 `--unstick`）等核對與查詢命令可重複執行：命令沒有回傳結果、程序已結束或被中斷時，直接重新執行同一命令，不要停下等待已結束的程序。
+
 ## 交棒
 
 使用者明確要求交棒時才執行，用途是原對話上下文接近上限或要改用其他代理協調。

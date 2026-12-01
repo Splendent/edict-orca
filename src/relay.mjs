@@ -84,13 +84,17 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, r
           if (!row.findings.length && !row.unstick) continue;
           // An unchanged stall (same findings, draft and CR outcome) is logged once per process.
           const outcome = row.unstick?.sent === true ? 'sent' : row.unstick?.reason || row.unstick?.error || '';
-          const seen = `${row.dispatchId}\n${row.findings.join(',')}\n${row.draft ?? ''}\n${outcome}`;
-          if (reportedStalls.has(seen)) continue;
-          reportedStalls.add(seen);
+          const episode = `${row.dispatchId}\n${row.findings.join(',')}\n${row.draft ?? ''}${row.idleSince ? `\n${row.idleSince}` : ''}`;
+          if (reportedStalls.has(`${episode}\n${outcome}`)) continue;
+          reportedStalls.add(`${episode}\n${outcome}`);
           emit({ type: 'stall', ...row });
           if (!row.findings.length || row.unstick?.sent === true) continue;
+          if (row.findings.includes('idle')) {
+            alert('stall', episode, `派工閒置：${who} 自 ${row.idleSince} 起沒有輸出，派工未結束，也沒有它發出且仍在進行的下屬派工。常見原因是它在等一個已結束的指令；請讀該終端，必要時請它重新執行該指令或回報。`);
+            continue;
+          }
           const reason = row.unstick?.reason || row.unstick?.error || '需要人工處理畫面上的提示';
-          alert('stall', `${row.dispatchId}\n${row.findings.join(',')}\n${row.draft ?? ''}`,
+          alert('stall', episode,
             `派工卡住：${who}：${row.findings.join('、')}。${reason}。請檢查該終端；派工提示停在輸入框時可執行 edict stalls --run ${runId} --session <ID> --unstick。`);
         }
       } catch (error) { roundError('stalls', error); }

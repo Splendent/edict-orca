@@ -583,6 +583,37 @@ test('relay clears a matching draft by default and alerts the root once for a st
   assert.equal(f.runtime.calls.filter(call => call.remind).length, 1);
 });
 
+test('stalls reports a live agent idle past the threshold with no in-flight work it launched, and relay alerts once', async t => {
+  const f = fixture(t), started = f.launch();
+  f.root();
+  const now = Date.parse('2026-12-01T10:00:00Z');
+  const evidence = { handle: 'term_idle', state: 'ready', stage: 'input_accepted', liveness: 'live', agentWait: null, terminalStatus: 'running',
+    draft: null, updatePrompt: false, menu: null, activity: 'idle', lastOutputAt: now - 11 * 60000 };
+  f.runtime.stallEvidence = (runId, dispatchId) => dispatchId === started.member.dispatchId ? evidence : { ...evidence, activity: 'working' };
+  const target = options => f.w.stalls('run-test', { now, ...options }).find(x => x.dispatchId === started.member.dispatchId);
+  assert.deepEqual(target().findings, ['idle']);
+  assert.equal(target().idleSince, new Date(now - 11 * 60000).toISOString());
+  assert.deepEqual(target({ idleMinutes: 15 }).findings, []);
+  for (const change of [{ activity: 'working' }, { liveness: 'unverifiable' }, { lastOutputAt: null }]) {
+    const saved = { ...evidence };
+    Object.assign(evidence, change);
+    assert.deepEqual(target().findings, [], JSON.stringify(change));
+    Object.assign(evidence, saved);
+  }
+  // A head waiting on a subordinate it launched is not idle.
+  const run = f.w.run.bind(f.w);
+  f.w.run = runId => { const snapshot = run(runId); return { ...snapshot, operations: { ...snapshot.operations,
+    child: { id: 'child', state: 'accepted', actorId: started.member.id, memberId: 'other', dispatchId: null } } }; };
+  assert.deepEqual(target().findings, []);
+  f.w.run = run;
+  // Relay uses the real clock; the idle episode is alerted once across runs.
+  evidence.lastOutputAt = Date.now() - 11 * 60000;
+  for (let i = 0; i < 2; i++) await runRelay(f.w, 'run-test', { remindInterval: 0, once: true, output: () => {} });
+  const bodies = f.runtime.calls.filter(call => call.remind).map(call => call.remind).filter(body => body.startsWith('派工閒置'));
+  assert.equal(bodies.length, 1);
+  assert.match(bodies[0], /已結束的指令/);
+});
+
 test('relay alerts the root once for a forward left for a human and for an unreadable worker terminal', async t => {
   const f = relayFixture(t);
   f.runtime.send = () => { throw Object.assign(new Error('native refusal'), { receipt: { ok: false,
