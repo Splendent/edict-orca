@@ -193,7 +193,10 @@ const screen = tail => ({ terminal: { handle: 'term_worker', status: 'running', 
 test('stallEvidence reads the verified assignee terminal stream and screen for drafts, update and menu prompts', () => {
   const { native, calls } = runtime(stallDetail(), stream(['Update available! 0.1 -> 0.2'], 'Held prompt'), screen(['› 1. Update now', '  2. Skip']));
   assert.deepEqual(native.stallEvidence(runId, 'ctx-example'), { handle: 'term_worker', state: 'start_unknown', stage: 'turn_start_unobserved',
-    liveness: 'live', agentWait: null, terminalStatus: 'running', screenSource: 'screen', draft: 'Held prompt', updatePrompt: true, menu: '› 1. Update now' });
+    liveness: 'live', activity: null, lastOutputAt: null, agentWait: null, terminalStatus: 'running', screenSource: 'screen', draft: 'Held prompt', updatePrompt: true, menu: '› 1. Update now' });
+  const idle = runtime(stallDetail({ projection: { liveness: { verdict: 'live' }, stage: { activity: 'idle' } }, terminal: { lastOutputAt: 1796117930772 } }),
+    stream([]), screen([])).native.stallEvidence(runId, 'ctx-example');
+  assert.equal(idle.activity, 'idle'); assert.equal(idle.lastOutputAt, 1796117930772);
   assert.deepEqual(calls[1].args, ['terminal', 'read', '--terminal', 'term_worker', '--limit', '40']);
   assert.deepEqual(calls[2].args, ['terminal', 'read', '--terminal', 'term_worker', '--screen']);
   const quiet = runtime(stallDetail(), stream(['working']), screen(['› You have 1 orchestration message.'])).native.stallEvidence(runId, 'ctx-example');

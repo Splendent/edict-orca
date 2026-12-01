@@ -1309,7 +1309,9 @@ export class Workflow {
   // terminal shows the agent's "Update available" prompt, or whose screen shows a selection or approval prompt.
   // With unstick, one bare CR is sent only for a live draft that matches this Dispatch's own prompt (Orca preamble,
   // Orca wake-up notice, or the operation spec), with no prompt on screen, at most once per Dispatch and draft (Run-scoped mark).
-  stalls(runId, { unstick = false } = {}) {
+  // `idle`: a live agent Orca reports idle with no terminal output for idleMinutes and no in-flight work it launched
+  // (for example it waits on a command whose process already ended). Reported only; nothing is sent.
+  stalls(runId, { unstick = false, idleMinutes = 10, now = Date.now() } = {}) {
     const snapshot = this.run(runId);
     if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以檢查或解除卡住的派工');
     const targets = new Map();
@@ -1324,9 +1326,13 @@ export class Workflow {
       catch (error) { return { ...target, findings: [], error: error.message }; }
       const findings = [...(evidence.draft ? ['draft'] : []), ...(evidence.updatePrompt ? ['update-prompt'] : []),
         ...(evidence.menu && !evidence.updatePrompt || evidence.agentWait ? ['menu-prompt'] : [])];
+      const waitingOnOwn = Object.values(snapshot.operations).some(op => op.actorId === target.memberId && ['submitted', 'accepted', 'unknown'].includes(op.state));
+      const idleSince = !findings.length && !waitingOnOwn && evidence.liveness === 'live' && evidence.activity === 'idle'
+        && Number.isFinite(evidence.lastOutputAt) && now - evidence.lastOutputAt >= idleMinutes * 60000 ? new Date(evidence.lastOutputAt).toISOString() : null;
+      if (idleSince) findings.push('idle');
       const specs = Object.values(snapshot.operations).filter(op => op.memberId === target.memberId).map(op => op.spec);
       const draftMatches = !!evidence.draft && dispatchDraft(evidence.draft, specs);
-      const row = { ...target, ...evidence, draft: evidence.draft ? evidence.draft.slice(0, 200) : null, draftMatches, findings, unstick: null };
+      const row = { ...target, ...evidence, draft: evidence.draft ? evidence.draft.slice(0, 200) : null, draftMatches, findings, idleSince, unstick: null };
       if (unstick && evidence.draft) {
         const refuse = reason => { row.unstick = { sent: false, reason }; };
         if (evidence.liveness !== 'live') refuse(`liveness=${evidence.liveness}；未送出`);

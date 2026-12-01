@@ -186,6 +186,8 @@ export class NativeRuntime {
     const visible = [...lines(terminal), ...lines(screen)];
     return {
       handle, state: w.state ?? null, stage: w.stage ?? null, liveness: data.projection?.liveness?.verdict ?? null,
+      activity: data.projection?.stage?.activity ?? null,
+      lastOutputAt: Number.isFinite(data.terminal?.lastOutputAt) ? data.terminal.lastOutputAt : null,
       // Absent means Orca did not look; only a non-null value proves a human-only wait.
       agentWait: data.observation?.agentWait ?? null,
       terminalStatus: terminal.status ?? null, screenSource: screen.source ?? null,
