@@ -69,6 +69,10 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict control pause|resume|cancel|restart --run <RunID> [--work <W-ID>] --session <ID>
   edict sync --run <RunID> --session <ID>
   edict recover --run <RunID> --operation <ID> --session <ID>
+    （結果未知的訊息傳送會核對 Orca 收件紀錄：找到唯一相符訊息即記為送達；Orca 重啟或交棒後同一請求 ID 無法重送）
+  edict recover --run <RunID> --operation <ID> --resolve delivered --message <Orca訊息ID> --session <ID>
+  edict recover --run <RunID> --operation <ID> --resolve not-delivered --reason <依據> --session <ID>
+    （僅原呼叫者；not-delivered 要求收件紀錄完整且沒有相符訊息，解除占用並讓原訊息改回待轉送）
 
 太子交棒（目前協調者 → 另一個對話）：
   edict handoff export --run <RunID> [--note <交接說明>] --session <ID>   產生一次性交棒檔
@@ -151,6 +155,7 @@ export async function main(argv) {
     'base-branch': { type: 'string' }, title: { type: 'string' },
     work: { type: 'string' }, operation: { type: 'string' }, position: { type: 'string' }, inherit: { type: 'boolean' }, objective: { type: 'string' },
     file: { type: 'string' }, note: { type: 'string' },
+    resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
     'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' },
   } });
@@ -177,7 +182,7 @@ export async function main(argv) {
     review: ['session', 'run', 'work', 'spec-file'],
     control: ['session', 'run', 'work'],
     sync: ['session', 'run'],
-    recover: ['session', 'run', 'operation'],
+    recover: ['session', 'run', 'operation', 'resolve', 'message', 'reason'],
     handoff: ['session', 'run', 'file', 'note'],
     relay: ['session', 'run', 'once', 'interval', 'log', 'unstick', 'remind-interval'],
     remind: ['session', 'run', 'text', 'id'],
@@ -344,6 +349,8 @@ export async function main(argv) {
   }
   if (command === 'recover') {
     if (!options.operation) throw new Error('必須指定 --operation');
+    if (options.resolve) { print(workflow.resolve(options.run, options.operation, { outcome: options.resolve, message: options.message, reason: options.reason })); return 0; }
+    if (options.message || options.reason) throw new Error('--message 與 --reason 只能搭配 --resolve');
     print(workflow.recover(options.run, options.operation)); return 0;
   }
   throw new Error('未支援的工作操作');

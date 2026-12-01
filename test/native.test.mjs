@@ -173,6 +173,15 @@ test('request preserves pending accepted checkpoints and completed receipts for 
   assert.equal(native.request('request-example'), completed);
 });
 
+test('inbox reads the whole Run mailbox and reports truncation as incomplete', () => {
+  const rows = [{ id: 'msg-example' }];
+  const { native, calls } = runtime({ count: 1, messages: rows }, { count: 2, messages: rows }, { count: 0 });
+  assert.deepEqual(native.inbox(runId), { messages: rows, complete: true });
+  assert.deepEqual(calls[0].args.slice(0, 6), ['orchestration', 'inbox', '--run', runId, '--limit', '100000']);
+  assert.equal(native.inbox(runId).complete, false);
+  assert.throws(() => native.inbox(runId), /缺少訊息清單/);
+});
+
 function stallDetail(overrides = {}) {
   return { dispatch: dispatch({ assigneeHandle: 'term_worker' }),
     worker: { dispatchId: 'ctx-example', agentTerminalHandle: 'term_worker', state: 'start_unknown', stage: 'turn_start_unobserved' },

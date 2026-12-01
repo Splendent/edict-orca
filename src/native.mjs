@@ -11,8 +11,9 @@ const CONNECTION_CODES = ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'E
 const hasHandle = (value, handle) => value && typeof value === 'object' &&
   (value.handle === handle || Object.values(value).some(child => hasHandle(child, handle)));
 
+export const HANDOFF_SUBJECT = 'Edict 工作交接';
 export function sendArgs(runId, dispatchId, body, requestId) {
-  return ['orchestration', 'send', '--run', runId, '--to', `dispatch:${dispatchId}`, '--subject', 'Edict 工作交接', '--body', body, '--retry-request', requestId];
+  return ['orchestration', 'send', '--run', runId, '--to', `dispatch:${dispatchId}`, '--subject', HANDOFF_SUBJECT, '--body', body, '--retry-request', requestId];
 }
 // A reminder goes to the Run's coordinator inbox (run:<id>), not to a Dispatch.
 export function remindArgs(runId, body, requestId) {
@@ -264,6 +265,13 @@ export class NativeRuntime {
   }
   stop(dispatchId, requestId) {
     return this.call(['orchestration', 'worker-stop', '--dispatch', dispatchId, '--retry-request', requestId]);
+  }
+  // The whole Run mailbox, newest first. complete is false when Orca may have truncated it at the limit.
+  inbox(runId) {
+    const limit = 100000;
+    const data = this.call(['orchestration', 'inbox', '--run', runId, '--limit', String(limit)]);
+    if (!Array.isArray(data.messages)) throw new Error('Orca inbox 回應缺少訊息清單；未核對送達');
+    return { messages: data.messages, complete: data.messages.length < limit && (data.count === undefined || data.count === data.messages.length) };
   }
   request(requestId) {
     return this.call(['orchestration', 'request-show', '--request', requestId]);

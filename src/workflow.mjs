@@ -6,7 +6,7 @@ import { home, readSession, requireActive, atomicJSON, writeSession, readJSON } 
 import { ROLES, workerSpec } from './roles.mjs';
 import { resolveSettings } from './config.mjs';
 import { geometry, mergeGeometry, overlapDetails } from './ranges.mjs';
-import { NativeRuntime, sendArgs, startArgs, preflightNative, nativeArgs } from './native.mjs';
+import { NativeRuntime, sendArgs, startArgs, preflightNative, nativeArgs, HANDOFF_SUBJECT } from './native.mjs';
 import { windowsCommandLength } from './orca.mjs';
 import { nativeWithReceipt, saveNativeReceipt, nativeReceipts, acknowledgeNativeReceipts } from './workflow-receipts.mjs';
 
@@ -1203,7 +1203,79 @@ export class Workflow {
     // (the follow-up Dispatch Orca delivered to) can bind the member without resending anything.
     if (!receipt && op.state === 'unknown' && op.receipt) receipt = op.receipt;
     if (receipt) return this.recordReceipt(runId, operationId, receipt);
-    return { request, operationId, state: op.state, next: '原生結果尚未核對；保留占用，不重新派工' };
+    if (op.operationKind !== 'continuation' || !['unknown', 'submitted'].includes(op.state)) return { request, operationId, state: op.state, next: '原生結果尚未核對；保留占用，不重新派工' };
+    // Orca binds a retried request to the caller's terminal pane, so after a restart or coordinator handoff the same
+    // request ID is refused as request_mismatch. The Run mailbox is the native record of whether the send landed.
+    const delivery = this.deliveryEvidence(runId, op);
+    if (!delivery.error && delivery.matches.length === 1) return { ...this.bindDelivery(runId, operationId, delivery), delivery };
+    transaction(db => { getRun(db, this.session, runId).operations[operationId].deliveryCheck = delivery; });
+    const next = delivery.error ? `無法讀取 Orca 收件紀錄：${delivery.error}；保留占用，不重新派工`
+      : delivery.matches.length > 1 ? '收件紀錄有多則相同訊息；核對後以 recover --resolve delivered --message <訊息ID> 指定'
+      : !delivery.complete ? '收件紀錄可能不完整，未找到這則訊息不代表未送出；保留占用，不重新派工'
+      : op.state !== 'unknown' ? '收件紀錄沒有這則訊息，但操作仍在送出中；稍後再 recover'
+      : '收件紀錄完整且沒有這則訊息；確認後以 recover --resolve not-delivered --reason <依據> 解除占用';
+    return { request, operationId, state: op.state, delivery, next };
+  }
+  // Native mailbox rows that carry exactly this continuation: same target Dispatch, subject and body, not bound to another operation.
+  deliveryEvidence(runId, op) {
+    const run = this.run(runId), member = run.members[op.memberId];
+    const handles = new Set([...(member?.dispatches || []), member?.dispatchId, run.operations[op.supersedes]?.dispatchId]
+      .filter(validId).map(id => `dispatch:${id}`));
+    const bound = new Set(Object.values(run.operations).filter(x => x.id !== op.id)
+      .flatMap(x => [x.receipt, ...(x.receiptHistory || []).map(row => row.receipt)])
+      .map(receipt => receipt?.messageId || receipt?.message?.id).filter(Boolean));
+    let mailbox;
+    try { mailbox = this.runtime.inbox(runId); }
+    catch (error) { return { checkedAt: new Date().toISOString(), complete: false, scanned: 0, matches: [], error: error.message }; }
+    const matches = mailbox.messages.filter(row => row && handles.has(row.to_handle) && row.subject === HANDOFF_SUBJECT &&
+      row.body === op.spec && validId(row.id) && !bound.has(row.id))
+      .map(row => ({ id: row.id, to: row.to_handle, createdAt: row.created_at ?? null, deliveredAt: row.delivered_at ?? null }));
+    return { checkedAt: new Date().toISOString(), complete: mailbox.complete === true, scanned: mailbox.messages.length, matches };
+  }
+  bindDelivery(runId, operationId, delivery, chosen = delivery.matches[0]) {
+    transaction(db => { getRun(db, this.session, runId).operations[operationId].deliveryCheck = delivery; });
+    return this.recordReceipt(runId, operationId, { messageId: chosen.id, message: { id: chosen.id, run_id: runId, to_handle: chosen.to }, source: 'orca-inbox' });
+  }
+  // Human settlement of an unknown continuation after recover checked the Run mailbox. delivered binds a mailbox row;
+  // not-delivered requires a complete mailbox without the message, marks the send effect-free and reopens its forward.
+  resolve(runId, operationId, { outcome, message, reason } = {}) {
+    if (!['delivered', 'not-delivered'].includes(outcome)) fail('--resolve 只接受 delivered 或 not-delivered');
+    const run = this.run(runId), actor = memberFor(run, this.runtime.identity(runId)), op = run.operations[operationId];
+    if (!op || op.actorId !== actor.id) fail('只能以原呼叫身分裁決此操作');
+    if (op.operationKind !== 'continuation' || op.state !== 'unknown') fail('只有結果未知的訊息傳送可以人工裁決；先執行 recover');
+    const request = this.runtime.request(op.requestId);
+    if (request.state === 'completed') fail('Orca 已記錄此請求完成；改用 recover 核對收據');
+    const delivery = this.deliveryEvidence(runId, op);
+    if (delivery.error) fail(`無法讀取 Orca 收件紀錄：${delivery.error}`);
+    if (outcome === 'delivered') {
+      const chosen = delivery.matches.find(x => x.id === message);
+      if (!chosen) fail('--message 必須是收件紀錄中與此傳送相符的訊息 ID');
+      return { ...this.bindDelivery(runId, operationId, delivery, chosen), delivery };
+    }
+    if (message) fail('not-delivered 不接受 --message');
+    const why = text(reason, 'reason');
+    if (delivery.matches.length) fail('收件紀錄已有相符訊息；改用 --resolve delivered --message <訊息ID>');
+    if (!delivery.complete) fail('收件紀錄可能不完整，不能判定未送出');
+    return transaction(db => {
+      const saved = getRun(db, this.session, runId), operation = saved.operations[operationId];
+      if (operation.state !== 'unknown') fail('操作狀態已變更；重新 recover');
+      const resolution = { outcome, reason: why, by: actor.id, at: new Date().toISOString(), request, delivery };
+      Object.assign(operation, { state: 'refused', effectsApplied: false, resolution, deliveryCheck: delivery });
+      const record = saved.messages.find(x => x.id === operationId);
+      let reopened = false;
+      if (record) {
+        if (record.state !== 'dismissed') record.state = 'refused';
+        record.effectsApplied = false; record.resolution = resolution;
+        const original = record.forwardOf && saved.messages.find(x => x.id === record.forwardOf);
+        if (original) {
+          // This attempt produced nothing, so the forward may be relayed again under a new request ID.
+          if (original.relayAttempt?.forwardedMessageId === record.id) { (original.relayHistory ??= []).push(original.relayAttempt); delete original.relayAttempt; }
+          reopenForward(saved, original.id); reopened = original.state === 'owner-required';
+        }
+      }
+      return { operationId, state: 'refused', effectsApplied: false, resolution,
+        next: reopened ? '原訊息已改回待轉送；relay 或 team forward 會以新的請求 ID 送出' : '已標為未送出並解除占用；需要時重新傳送' };
+    });
   }
   // Records native worker rows and settles operations whose execution natively ended. Returns the operations that
   // changed to settled in this call. Used by sync and by every relay round so finished executors free capacity.
