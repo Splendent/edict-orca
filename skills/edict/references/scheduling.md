@@ -79,7 +79,7 @@ edict relay --run "$EDICT_RUN_ID" --session "$EDICT_SESSION_ID" --once --log /ab
 edict team dismiss "$EDICT_MESSAGE_ID" --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --note '目標成員已換手，內容已人工轉達'
 ```
 
-只接受狀態為 owner-required 的訊息；狀態改為 dismissed 並保存原因與時間，不送出任何內容，也不改動其他操作。之後 relay、太監提醒、board 與交棒的 pending 不再列出它，較晚到達的失敗收據或對舊轉送的 recover 也不會把它改回待轉送。對執行代理的續辦訊息不能結案：送出該訊息時已清空工作項目的成果，只有原生拒絕會還原，因此仍須 `team forward` 或由其頭領重新委派。轉送結果未知（forwarding）的訊息先 recover，才能轉送或結案。
+只接受狀態為 owner-required 的訊息；狀態改為 dismissed 並保存原因與時間，不送出任何內容，也不改動其他操作。之後 relay、太監提醒、board 與交棒的 pending 不再列出它，較晚到達的失敗收據或對舊轉送的 recover 也不會把它改回待轉送。對 implementation 執行代理的續辦訊息不能結案：送出該訊息時已清空工作項目的成果，只有原生拒絕會還原，因此仍須 `team forward` 或由其頭領重新委派。verification 等唯讀執行代理的續辦不清空成果，可以結案。轉送結果未知（forwarding）的訊息先 recover，才能轉送或結案。
 
 relay 每輪依序執行四步：
 

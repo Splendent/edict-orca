@@ -500,6 +500,22 @@ function claim(db, candidate, ignoreMember, evidence) {
 function requiredOperations(run, item) {
   return Object.values(run.operations).filter(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && !x.supersededBy && !['owner-required', 'forwarded'].includes(x.state) && !(x.operationKind === 'continuation' && x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false)));
 }
+function resultBundle(run, item) {
+  const contributions = requiredOperations(run, item).filter(x => x.result).map(x => x.result).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+  // The latest submission of a file wins, so an integration that rewrites an earlier output yields one current digest.
+  const latest = new Map(contributions.flatMap(x => x.files).map(row => [row.file, row]));
+  const bundle = { files: [...latest.values()], authors: [...new Set(contributions.map(x => x.author))], contributions: contributions.map(x => ({ operationId: x.operationId, digest: x.digest })), generation: item.generation, planDigest: item.plan.digest };
+  bundle.digest = hash(bundle);
+  return bundle;
+}
+// An item whose result was cleared although every required implementation still holds its delivery (a read-only
+// continuation before 0.4.0-beta.16 cleared it) gets the same bundle a submission would compute. A pending
+// implementation continuation has no result yet, so it keeps the item empty.
+function restorableResult(run, item) {
+  if (item.result || item.cancelled || !item.plan) return false;
+  const ops = requiredOperations(run, item);
+  return ops.length > 0 && ops.every(x => x.result && x.result.generation === item.generation);
+}
 function deliveryComplete(run, item) {
   const required = requiredOperations(run, item);
   // Current content is bound by item.result (one digest per file); an integrator may legitimately rewrite an earlier author's file.
@@ -554,7 +570,7 @@ function finalizeReceipt(run, operationId, receipt) {
     if (op.position === 'executor' && previous) {
       previous.supersededBy = op.id;
       const item = run.items[op.work];
-      if (item && item.generation === op.generation && item.revision === op.revision) item.result = null;
+      if (item && item.generation === op.generation && item.revision === op.revision && op.phase === 'implementation') item.result = null;
     }
   }
   if (message) {
@@ -989,13 +1005,7 @@ export class Workflow {
       const result = { files, author: actor.id, generation: op.generation, planDigest: op.planDigest, operationId, at: new Date().toISOString() };
       result.digest = hash(result); op.result = result;
       const archivedOnly = !!item.cancelled || item.generation !== op.generation || op.revision !== item.revision;
-      if (!archivedOnly) {
-        const contributions = requiredOperations(run, item).filter(x => x.result).map(x => x.result).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
-        // The latest submission of a file wins, so an integration that rewrites an earlier output yields one current digest.
-        const latest = new Map(contributions.flatMap(x => x.files).map(row => [row.file, row]));
-        const bundle = { files: [...latest.values()], authors: [...new Set(contributions.map(x => x.author))], contributions: contributions.map(x => ({ operationId: x.operationId, digest: x.digest })), generation: item.generation, planDigest: item.plan.digest };
-        bundle.digest = hash(bundle); item.result = bundle;
-      }
+      if (!archivedOnly) item.result = resultBundle(run, item);
       return { result: archivedOnly ? result : item.result, contribution: result, archivedOnly };
     }, { active: false });
   }
@@ -1067,7 +1077,8 @@ export class Workflow {
         planDigest: item?.plan?.digest || null, work: work || null, generation: item?.generation || 0, revision: item?.revision || 0,
         state: 'submitted', sequence: record.sequence, result: null, receipt: null };
       const previousResult = item?.result;
-      if (item && target.position === 'executor') item.result = null;
+      // Only an implementation continuation owes a new delivery; a verification or other read-only one keeps the result.
+      if (item && target.position === 'executor' && previous.phase === 'implementation') item.result = null;
       return { record, target, previousResult };
     }, { active: kind !== 'report', capacity: true, preflight: prepared =>
       preflightNative(sendArgs(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId)) });
@@ -1424,12 +1435,27 @@ export class Workflow {
   }
   sync(runId) {
     this.settle(runId);
+    const restored = this.restoreResults(runId);
     const stops = this.drainStops(runId);
     const snapshot = this.run(runId);
     const presentations = Object.values(snapshot.members).filter(member => member.dispatchId).map(member =>
       member.presentation?.state === 'applied' && member.presentation.dispatchId === member.dispatchId && member.presentation.label === memberSummary(snapshot, member).label
         ? member.presentation : this.present(runId, member.id));
-    return { ...this.show(runId), stops, presentations };
+    return { ...this.show(runId), stops, ...(restored.length ? { restored } : {}), presentations };
+  }
+  restoreResults(runId) {
+    // Read first so a sync with nothing to restore does not bump the state sequence.
+    const snapshot = this.run(runId);
+    if (!Object.values(snapshot.items).some(item => restorableResult(snapshot, item))) return [];
+    return this.mutate(runId, (run, actor, db) => {
+      const restored = [];
+      for (const item of Object.values(run.items).filter(item => restorableResult(run, item))) {
+        item.result = resultBundle(run, item);
+        run.history.push({ action: 'result-restore', id: item.id, digest: item.result.digest, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
+        restored.push({ work: item.id, files: item.result.files.length, digest: item.result.digest });
+      }
+      return restored;
+    }, { active: false });
   }
   drainStops(runId) {
     if (!Object.values(this.run(runId).operations).some(op => op.stopRequested && op.state !== 'settled' && op.dispatchId &&
@@ -1489,8 +1515,8 @@ export class Workflow {
       const message = run.messages.find(x => x.id === messageId);
       if (!message) fail('找不到交接');
       if (message.state !== 'owner-required') fail(`此訊息狀態為 ${message.state}，不是待轉送；未變更`);
-      // Admitting a continuation for an executor cleared the item's delivered result, and only a refusal restores it.
-      if (run.members[message.to]?.position === 'executor') fail('此訊息是對執行代理的續辦，送出時已清空該工作項目的成果；結案無法還原成果。改由原對話 team forward，或由其頭領重新委派');
+      // Admitting an implementation continuation cleared the item's delivered result, and only a refusal restores it.
+      if (run.members[message.to]?.position === 'executor' && run.operations[message.id]?.phase === 'implementation') fail('此訊息是對執行代理的續辦，送出時已清空該工作項目的成果；結案無法還原成果。改由原對話 team forward，或由其頭領重新委派');
       message.state = 'dismissed';
       message.dismissed = { note: text(note, 'note'), actor: actor.id, at: new Date().toISOString() };
       run.history.push({ action: 'message-dismiss', id: messageId, sequence: ++db.sequence, actor: actor.id, at: message.dismissed.at });

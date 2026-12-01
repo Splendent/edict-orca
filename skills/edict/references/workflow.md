@@ -249,7 +249,7 @@ edict team replace "$EDICT_MEMBER_ID" --session "$EDICT_SESSION_ID" --run "$EDIC
 
 條件：原成員已結束且 sync 確認（沒有 submitted、accepted 或 unknown 操作）；它發起的操作沒有結果未確認；它送出的訊息都已送達，沒有待 owner 轉交。執行代理還須符合同一工作世代與方案、有效門下核可、前置工作已結案，且工作未暫停或取消。頭領仍在執行時，上級先以 team send 請它保存交接說明並回報 worker_done，sync 後再換手。
 
-新成員沿用原職稱、直接上級、工作 scope；執行代理另沿用原委派的 reads、writes、resources、worktree、phase 與分頁標題，並以目前設定啟動。原生確認啟動後，原成員停用（retired，記錄 replacedBy），原頭領的下屬改由新頭領管理；執行代理的原委派標為 superseded，目前成果清除，須由新成員重新交付。原生明確拒絕且沒有副作用時，原成員保持有效；結果未知時由發起的上級 recover，不重送。停用成員不能再呼叫 Edict，送給它的 team send 會被拒絕並指出新成員。原頭領停止後，其下屬晚到的原生事件可能改送 root 信箱，由 root 依既有路由轉交；此情境尚未原生實測。
+新成員沿用原職稱、直接上級、工作 scope；執行代理另沿用原委派的 reads、writes、resources、worktree、phase 與分頁標題，並以目前設定啟動。原生確認啟動後，原成員停用（retired，記錄 replacedBy），原頭領的下屬改由新頭領管理；執行代理的原委派標為 superseded；implementation 執行代理的目前成果清除，須由新成員重新交付，verification 等唯讀執行代理的替換不影響成果。原生明確拒絕且沒有副作用時，原成員保持有效；結果未知時由發起的上級 recover，不重送。停用成員不能再呼叫 Edict，送給它的 team send 會被拒絕並指出新成員。原頭領停止後，其下屬晚到的原生事件可能改送 root 信箱，由 root 依既有路由轉交；此情境尚未原生實測。
 
 ## 成果、刑部驗收與門下結案
 
@@ -264,6 +264,8 @@ edict work result --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --operatio
 ```
 
 files 必須是可讀取的實際檔案，位於該委派 writes 或 `EDICT_HOME/artifacts/<operationId>/`。工具核對檔案摘要並彙整同世代、同方案的必要實作貢獻；同一檔案由多位作者提交時（例如整合者改寫先前作者的輸出），整體成果只保留最後提交的摘要。回傳的 `result.digest` 是整體成果摘要。operation 綁定原世代，JSON 的 generation 不能改派到新工作。審查者和頭領不得用自己的報告取代 implementation 交付。
+
+對 implementation 執行代理續辦（team send）時，該代理須重新交付，工作的整體成果在送出時清空；對 verification 等唯讀執行代理續辦不改變整體成果。整體成果為 null，但本世代每個必要 implementation 都仍有成果時（例如 0.4.0-beta.15 以前的唯讀續辦清空了成果），`sync` 依現有成果重新彙整，回傳 `restored`（work、files、digest），並記錄在 history（action=result-restore）。
 
 成果與驗收的證據是 git diff、測試輸出與檔案路徑。`work result` 會對 files 每個檔案自動計算 SHA-256 摘要並產生整體 `result.digest`；刑部驗收與門下結案時重新比對整體成果的檔案摘要，驗收後成果檔案變更即失效；整合者改寫了先前作者的檔案，須在自己的 work result 列出該檔案，讓整體成果取得目前內容的摘要。`review record` 也自動計算 evidence 檔案摘要，只供追查，之後不再比對。因此執行代理、刑部及其他審查者不得手動計算 SHA、位元組數或建立雜湊鏈，也不得為交接另建私交副本；直接引用工作樹內的實際檔案路徑、diff 與測試輸出，報告檔放在委派 writes 或 `EDICT_HOME/artifacts/<operationId>/`。
 

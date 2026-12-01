@@ -1646,6 +1646,35 @@ test('continuation replaces its contribution and claims resources before native 
   f.w.review('run-test', 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: bundle.digest, verdict: 'approved', evidence: [f.proof] });
 });
 
+test('a verification continuation keeps the delivered result, sync restores a cleared one, an implementation continuation still clears it', t => {
+  const f = fixture(t), started = f.launch('W-001', { writes: ['src/a.txt'], reads: [] });
+  const file = path.join(f.project, 'src/a.txt'); fs.writeFileSync(file, 'v1');
+  f.as(started.member); const delivered = f.w.result('run-test', started.operation.id, { files: [file] }).result;
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  f.as(f.xingbu); const verifier = f.w.launch('run-test', 'xingbu', 'executor', 'W-001', { spec: 'Verify src', generation: 1, phase: 'verification', reads: ['src'] });
+  f.runtime.rows.find(x => x.dispatchId === verifier.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  const followUp = id => (runId) => { f.runtime.rows.push({ dispatchId: id, state: 'ready' }); return { dispatchId: id, taskId: `task-${id}`, runId }; };
+  f.runtime.send = followUp('dispatch-reverify');
+  f.as(f.xingbu); const sent = f.w.message('run-test', verifier.member.id, 'W-001', 'Re-verify the page', undefined, 1);
+  assert.equal(sent.state, 'delivered');
+  assert.equal(f.w.run('run-test').items['W-001'].result.digest, delivered.digest);
+  // An item cleared by an earlier release is rebuilt from the intact contributions on sync, once.
+  f.root(); f.w.mutate('run-test', run => { run.items['W-001'].result = null; }, { active: false });
+  const synced = f.w.sync('run-test');
+  assert.deepEqual(synced.restored, [{ work: 'W-001', files: 1, digest: delivered.digest }]);
+  assert.equal(f.w.run('run-test').items['W-001'].result.digest, delivered.digest);
+  assert.equal(f.w.sync('run-test').restored, undefined);
+  // An implementation continuation owes a new delivery, so sync leaves the item empty until it is submitted.
+  f.runtime.rows.find(x => x.dispatchId === 'dispatch-reverify').state = 'succeeded'; f.w.sync('run-test');
+  f.runtime.send = followUp('dispatch-fix');
+  f.as(f.bingbu); f.w.message('run-test', started.member.id, 'W-001', 'Fix same scope', undefined, 1);
+  assert.equal(f.w.run('run-test').items['W-001'].result, null);
+  f.root(); assert.equal(f.w.sync('run-test').restored, undefined);
+  assert.equal(f.w.run('run-test').items['W-001'].result, null);
+});
+
 test('cancel before late start receipt persists and runs the authorized stop once accepted', t => {
   const f = fixture(t); let stopped=0;
   f.runtime.onStart = () => { const prior=f.runtime.actor; f.root(); f.w.control('run-test', 'cancel', 'W-001'); f.runtime.actor=prior; };
