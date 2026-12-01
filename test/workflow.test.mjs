@@ -450,6 +450,7 @@ test('relay polling logs failed attempts on subsequent rounds without another na
   let sends = 0;
   f.runtime.send = () => { sends++; throw new Error('unknown delivery'); };
   const result = await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, signal: signal.signal, output: row => {
+    if (row.type) return;
     output.push(row);
     if (output.length === 2) signal.abort();
   } });
@@ -527,10 +528,10 @@ test('stalls sends one CR only for a live draft of this Dispatch with no prompt 
   assert.equal(row.draftMatches, true);
   assert.equal(row.unstick, null);
   assert.deepEqual(sent, []);
-  const submitted = new Set();
-  assert.deepEqual(target({ unstick: true, submitted }).unstick, { sent: true, handle: 'term_held' });
+  assert.deepEqual(target({ unstick: true }).unstick, { sent: true, handle: 'term_held' });
   assert.deepEqual(sent, [[started.member.dispatchId, evidence.draft]]);
-  assert.equal(target({ unstick: true, submitted }).unstick.sent, false);
+  // The CR mark lives in the Run, so another caller (a relay --once loop or a restart) does not resend it.
+  assert.match(target({ unstick: true }).unstick.reason, /送過一次 CR/);
   const refusals = [
     { draft: 'half typed by a human' },
     { draft: 'You are working inside Orca.\nTask: ...', updatePrompt: true },
@@ -555,6 +556,45 @@ test('stalls sends one CR only for a live draft of this Dispatch with no prompt 
   assert.throws(() => f.w.stalls('run-test'), /owner/);
 });
 
+test('relay clears a matching draft by default and alerts the root once for a stall it cannot clear', async t => {
+  const f = fixture(t), started = f.launch();
+  f.root();
+  const sent = [];
+  f.runtime.submitDraft = (runId, dispatchId) => { sent.push(dispatchId); return { sent: true, handle: 'term_held' }; };
+  const evidence = { handle: 'term_held', state: 'ready', stage: 'input_accepted', liveness: 'live', agentWait: null, terminalStatus: 'running',
+    draft: 'Write assigned file and submit evidence', updatePrompt: false, menu: null };
+  f.runtime.stallEvidence = (runId, dispatchId) => dispatchId === started.member.dispatchId ? evidence : { ...evidence, draft: null };
+  const output = [], signal = new AbortController();
+  let rounds = 0;
+  const workers = f.runtime.workers.bind(f.runtime);
+  f.runtime.workers = () => { if (++rounds === 5) signal.abort(); return workers(); };
+  await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, signal: signal.signal, output: row => output.push(row) });
+  assert.deepEqual(sent, [started.member.dispatchId]);
+  // Round 1 logs the CR, round 2 the refusal to resend; later identical rounds add no rows.
+  assert.equal(output.filter(row => row.type === 'stall').length, 2);
+  const alerts = output.filter(row => row.type === 'alert');
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].kind, 'stall');
+  assert.equal(alerts[0].delivered, true);
+  assert.match(alerts[0].body, /送過一次 CR/);
+  // A later --once run neither resends the CR nor repeats the alert.
+  await runRelay(f.w, 'run-test', { remindInterval: 0, once: true, output: () => {} });
+  assert.deepEqual(sent, [started.member.dispatchId]);
+  assert.equal(f.runtime.calls.filter(call => call.remind).length, 1);
+});
+
+test('relay alerts the root once for a forward left for a human and for an unreadable worker terminal', async t => {
+  const f = relayFixture(t);
+  f.runtime.send = () => { throw Object.assign(new Error('native refusal'), { receipt: { ok: false,
+    error: { code: 'runtime_error', message: 'No effects were applied.' } } }); };
+  f.runtime.stallEvidence = () => { throw new Error('terminal_handle_stale'); };
+  for (let i = 0; i < 2; i++) await runRelay(f.w, 'run-test', { remindInterval: 0, once: true, output: () => {} });
+  const bodies = f.runtime.calls.filter(call => call.remind).map(call => call.remind);
+  assert.equal(bodies.filter(body => body.startsWith('轉送需要人工處理')).length, 1);
+  assert.ok(bodies.some(body => body.startsWith('無法檢查派工狀態')));
+  assert.equal(new Set(bodies).size, bodies.length);
+});
+
 test('relay settle skips the write transaction when nothing natively ended', async t => {
   const f = fixture(t); f.launch(); f.root();
   const file = path.join(process.env.EDICT_HOME, 'workflow.json'), before = fs.readFileSync(file, 'utf8');
@@ -576,7 +616,8 @@ test('relay logs stall findings to its JSONL and reports each stall query error 
   const logged = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(logged, output);
   const findings = logged.filter(x => x.type === 'stall' && x.dispatchId === started.member.dispatchId);
-  assert.equal(findings.length, 2);
+  // The same update prompt across two rounds is logged once.
+  assert.equal(findings.length, 1);
   assert.deepEqual(findings[0].findings, ['update-prompt']);
   assert.equal(findings[0].unstick, null);
   const errors = logged.filter(x => x.type === 'stall' && x.error);
@@ -2019,14 +2060,14 @@ test('relay sends taijian reminders on its own cadence and records the last one 
   assert.deepEqual(reminders[0].delivery, { delivered: true, messageId: 'reminder-test' });
   // The refused forward leaves an unknown operation, which is what the root must still recover.
   assert.match(reminders[0].keys.join(), /^unknown:/);
-  assert.equal(f.runtime.calls.filter(x => x.remind).length, 1);
-  assert.match(f.runtime.calls.find(x => x.remind).remind, /^太監提醒/);
+  const taijianCalls = () => f.runtime.calls.filter(x => /^太監提醒/.test(x.remind || ''));
+  assert.equal(taijianCalls().length, 1);
   const last = f.w.run('run-test').taijian;
   assert.equal(last.at, reminders[0].at);
   assert.equal(last.delivered, true);
   // Not due yet: a second round, even in a new relay process, sends nothing.
   await runRelay(f.w, 'run-test', { once: true, remindInterval: 30, output: row => output.push(row) });
-  assert.equal(f.runtime.calls.filter(x => x.remind).length, 1);
+  assert.equal(taijianCalls().length, 1);
   // The stored sequence matches the file at rest, so an unchanged Run is reported as such on the next reminder.
   assert.equal(f.w.taijian('run-test').sequence, last.sequence);
   f.runtime.remind = () => { throw Object.assign(new Error('orca unreachable'), { code: 'ECONNREFUSED' }); };
@@ -2119,7 +2160,8 @@ test('relay logs a forward left for a human once per process instead of every ro
   assert.equal(await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, signal: signal.signal, output: row => output.push(row) }), 1);
   assert.equal(sends, 1);
   assert.ok(rounds >= 5);
-  assert.deepEqual(output.map(row => !!row.skipped), [false, true]);
+  assert.deepEqual(output.filter(row => !row.type).map(row => !!row.skipped), [false, true]);
+  assert.equal(output.filter(row => row.type === 'alert' && row.kind === 'forward').length, 1);
 });
 
 test('a full capacity refusal names the owner sync that settles ended members', t => {

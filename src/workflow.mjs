@@ -1308,8 +1308,8 @@ export class Workflow {
   // Read-only unless unstick: finds in-flight Dispatches whose prompt is held unsent in the composer (draft), whose
   // terminal shows the agent's "Update available" prompt, or whose screen shows a selection or approval prompt.
   // With unstick, one bare CR is sent only for a live draft that matches this Dispatch's own prompt (Orca preamble,
-  // Orca wake-up notice, or the operation spec), with no prompt on screen, at most once per Dispatch per caller Set.
-  stalls(runId, { unstick = false, submitted = new Set() } = {}) {
+  // Orca wake-up notice, or the operation spec), with no prompt on screen, at most once per Dispatch and draft (Run-scoped mark).
+  stalls(runId, { unstick = false } = {}) {
     const snapshot = this.run(runId);
     if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以檢查或解除卡住的派工');
     const targets = new Map();
@@ -1332,9 +1332,8 @@ export class Workflow {
         if (evidence.liveness !== 'live') refuse(`liveness=${evidence.liveness}；未送出`);
         else if (!draftMatches) refuse('輸入框內容不符合本 Dispatch 的派工提示，可能是人工輸入；只回報，未送出');
         else if (evidence.updatePrompt || evidence.menu || evidence.agentWait) refuse('畫面有更新、選單或待人工回應的提示；先由人工處理，未送出');
-        else if (submitted.has(target.dispatchId)) refuse('本程序已對此 Dispatch 送過一次 CR；不再送出');
+        else if (!this.claimMark(runId, `cr:${target.dispatchId}:${hash(evidence.draft)}`)) refuse('已對此 Dispatch 的同一派工提示送過一次 CR；不再送出');
         else {
-          submitted.add(target.dispatchId);
           try { row.unstick = nativeWithReceipt({ kind: 'draft', session: this.session, runId, memberId: target.memberId, dispatchId: target.dispatchId },
             () => this.runtime.submitDraft(runId, target.dispatchId, evidence.draft)); }
           catch (error) { row.unstick = { sent: false, error: error.message }; }
@@ -1389,6 +1388,21 @@ export class Workflow {
       ...(attention.length ? ['太子須處理：', ...attention.map(x => `- ${x.text}`)] : []),
       ...(reminders.length ? ['額外提醒：', ...reminders.map(x => `- ${x.text}`)] : [])].join('\n');
     return { at, objective, items, attention, findings, reminders, keys: attention.map(x => x.key), sequence: db.sequence, previous, body };
+  }
+  // Run-scoped once-only marks for relay side effects, so --once loops and restarts do not repeat a CR or an alert.
+  claimMark(runId, key) {
+    // Read first: a write bumps the state sequence, which the taijian reads as progress.
+    if (this.run(runId).relayMarks?.[key]) return false;
+    return this.mutate(runId, run => {
+      run.relayMarks ??= {};
+      if (run.relayMarks[key]) return false;
+      run.relayMarks[key] = new Date().toISOString(); return true;
+    }, { active: false });
+  }
+  // Sends one notice to the coordinator inbox. Delivery failure is returned, not retried.
+  alert(runId, body) {
+    try { return { delivered: true, body, ...this.runtime.remind(runId, body, randomUUID()) }; }
+    catch (error) { return { delivered: false, body, error: error.message, code: error.code ?? null }; }
   }
   // Sends the reminder to the coordinator and records the cadence. Delivery failures are reported, never retried.
   remind(runId, { interval = 30, force = false } = {}) {

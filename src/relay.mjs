@@ -11,7 +11,7 @@ const orcaUnavailable = error => error?.nativeFailure === true || UNREACHABLE_CO
 // Each round: settle natively ended operations, forward owner-required messages, check in-flight Dispatches for
 // stalls, then let the 太監 remind the root when its interval has elapsed. A round in which Orca cannot be reached (for example spawnSync orca ENOENT after an Orca restart) is logged
 // and polling continues, unless a forward was already attempted in that round: then the relay ends so nothing is resent.
-export async function runRelay(workflow, runId, { once = false, interval = 30, remindInterval = 30, log, unstick = false, output = row => console.log(JSON.stringify(row)), signal } = {}) {
+export async function runRelay(workflow, runId, { once = false, interval = 30, remindInterval = 30, log, unstick = true, output = row => console.log(JSON.stringify(row)), signal } = {}) {
   interval = Number(interval); remindInterval = Number(remindInterval);
   if (!Number.isFinite(interval) || interval <= 0 || interval * 1000 > 2147483647) throw new Error('--interval 必須是正數秒，且不超過 2147483.647');
   if (!Number.isFinite(remindInterval) || remindInterval < 0) throw new Error('--remind-interval 必須是 0（停用）或正數分鐘');
@@ -22,8 +22,7 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, r
   signal?.addEventListener('abort', stop, { once: true });
   if (signal?.aborted) stop();
   let fd, manualRequired = false, roundFailed = false;
-  // submittedDrafts limits --unstick to one CR per Dispatch for this relay process.
-  const reportedStallErrors = new Set(), submittedDrafts = new Set(), reportedForwards = new Set();
+  const reportedStallErrors = new Set(), reportedStalls = new Set(), reportedForwards = new Set();
   const emit = row => {
     const entry = { at: new Date().toISOString(), runId, ...row };
     if (fd !== undefined) fs.writeSync(fd, JSON.stringify(entry) + '\n');
@@ -31,13 +30,20 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, r
   };
   // A forward left for a human is re-read every round. The attempt and its first "skipped" row are logged; later
   // rounds with the same message, state and error are not, so new events are not buried under repeats.
+  // Something the coordinator must act on goes to its inbox once per Run (a log line alone goes unseen), even across
+  // --once invocations and restarts; the mark is stored before sending, so a failed send is not retried.
+  const alert = (kind, key, body) => {
+    if (workflow.claimMark(runId, `alert:${kind}:${key}`)) emit({ type: 'alert', kind, ...workflow.alert(runId, body) });
+  };
   const forwardResult = row => {
+    const key = `${row.messageId}\n${row.state}\n${row.error ?? ''}`;
     if (row.skipped) {
-      const key = `${row.messageId}\n${row.state}\n${row.error ?? ''}`;
       if (reportedForwards.has(key)) return;
       reportedForwards.add(key);
     }
     emit(row);
+    if (row.manualRequired) alert('forward', key,
+      `轉送需要人工處理：訊息 ${row.messageId} 狀態 ${row.state}${row.error ? `：${row.error}` : ''}。refused 依原因改送新成員或 team dismiss 結案；unknown 先由原發起者 recover。`);
   };
   const roundError = (phase, error) => {
     if (!orcaUnavailable(error)) throw error;
@@ -65,13 +71,27 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, r
       }
       if (controller.signal.aborted) break;
       try {
-        for (const row of workflow.stalls(runId, { unstick, submitted: submittedDrafts })) {
+        for (const row of workflow.stalls(runId, { unstick })) {
+          const who = `${row.role || ''} ${row.work || ''} Dispatch ${row.dispatchId}（終端 ${row.handle || '未知'}）`;
           if (row.error) {
             const key = `${row.dispatchId}\n${row.error}`;
             if (reportedStallErrors.has(key)) continue;
             reportedStallErrors.add(key);
-          } else if (!row.findings.length && !row.unstick) continue;
+            emit({ type: 'stall', ...row });
+            alert('stall-error', key, `無法檢查派工狀態：${who}：${row.error}。代理終端可能已關閉；執行 edict sync 核對。`);
+            continue;
+          }
+          if (!row.findings.length && !row.unstick) continue;
+          // An unchanged stall (same findings, draft and CR outcome) is logged once per process.
+          const outcome = row.unstick?.sent === true ? 'sent' : row.unstick?.reason || row.unstick?.error || '';
+          const seen = `${row.dispatchId}\n${row.findings.join(',')}\n${row.draft ?? ''}\n${outcome}`;
+          if (reportedStalls.has(seen)) continue;
+          reportedStalls.add(seen);
           emit({ type: 'stall', ...row });
+          if (!row.findings.length || row.unstick?.sent === true) continue;
+          const reason = row.unstick?.reason || row.unstick?.error || '需要人工處理畫面上的提示';
+          alert('stall', `${row.dispatchId}\n${row.findings.join(',')}\n${row.draft ?? ''}`,
+            `派工卡住：${who}：${row.findings.join('、')}。${reason}。請檢查該終端；派工提示停在輸入框時可執行 edict stalls --run ${runId} --session <ID> --unstick。`);
         }
       } catch (error) { roundError('stalls', error); }
       if (controller.signal.aborted) break;
