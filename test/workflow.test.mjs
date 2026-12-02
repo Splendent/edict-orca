@@ -497,22 +497,30 @@ test('relay logs a round that fails before any forward and delivers on the next 
   assert.equal(result, 1);
 });
 
-test('relay still stops when a round fails after a forward was attempted', async t => {
+test('relay keeps polling when a round fails after a forward was refused before any native send', async t => {
   const f = relayFixture(t);
-  let forwards = 0;
+  let forwards = 0, rounds = 0;
+  const signal = new AbortController();
+  // An admission refusal sends nothing, so retrying it is safe even when its marker could not be stored.
   f.w.forward = () => { forwards++; throw new Error('admission refused'); };
   f.w.mutate = () => { throw Object.assign(new Error('spawnSync orca ENOENT'), { code: 'ENOENT' }); };
-  await assert.rejects(runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, output: () => {} }), /ENOENT/);
-  assert.equal(forwards, 1);
+  await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, signal: signal.signal, output: row => { if (row.type === 'round-error' && row.phase === 'relay' && ++rounds === 2) signal.abort(); } });
+  assert.equal(forwards, 2);
 });
 
-test('relay ends on non-Orca errors and refuses an archived Run before polling', async t => {
+test('relay keeps polling after non-Orca errors and alerts once; it ends for lost ownership and refuses an archived Run', async t => {
   const f = relayFixture(t);
+  const alerts = [], errors = [], signal = new AbortController();
   f.w.settle = () => { throw new TypeError('programming error'); };
-  await assert.rejects(runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, output: () => {} }), TypeError);
-  const g = relayFixture(t);
-  g.w.relay = () => { throw new Error('只有原對話 owner 可以執行 relay'); };
-  await assert.rejects(runRelay(g.w, 'run-test', { remindInterval: 0, interval: 0.001, output: () => {} }), /owner/);
+  f.w.alert = (runId, body) => { alerts.push(body); return { delivered: true }; };
+  await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, signal: signal.signal, output: row => { if (row.type === 'round-error' && errors.push(row) === 3) signal.abort(); } });
+  assert.deepEqual(errors.map(x => x.phase), ['settle', 'settle', 'settle']);
+  assert.equal(alerts.filter(x => /programming error/.test(x)).length, 1);
+  const g = relayFixture(t), identity = g.w.runtime.identity.bind(g.w.runtime), rows = [];
+  let calls = 0;
+  g.w.runtime.identity = runId => ({ ...identity(runId), owner: ++calls === 1 });
+  await runRelay(g.w, 'run-test', { remindInterval: 0, interval: 0.001, output: row => rows.push(row) });
+  assert.equal(rows.at(-1).type, 'stopped');
   const h = relayFixture(t);
   h.w.run = runId => ({ ...Workflow.prototype.run.call(h.w, runId), archived: true });
   await assert.rejects(runRelay(h.w, 'run-test', { remindInterval: 0, interval: 0.001, output: () => {} }), /封存/);
@@ -1466,14 +1474,14 @@ test('amend widens reads and extraReads but never narrows them or changes writes
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, extraReads: [{ root: other, reads: ['src/a'] }], reason: 'narrow' }), /extraReads 只能擴大/);
   f.w.amend('run-test', 'W-001', { generation: 1, extraReads: [{ root: other, reads: ['src', 'public'] }], reason: 'wider' });
   f.as(f.zhongshu);
-  assert.throws(() => f.w.plan('run-test', 'W-001', { generation: 1, description: 'too wide', reads: ['src'], writes: ['src'], extraReads: [{ root: f.dir, reads: ['src'] }] }), /方案超出需求授權範圍/);
+  // Reads are declarations, never passed to the agent: a plan may declare more than the requirement; writes may not.
+  assert.throws(() => f.w.plan('run-test', 'W-001', { generation: 1, description: 'too wide', reads: ['src'], writes: ['src', 'api'] }), /方案超出需求授權範圍/);
   const plan = f.w.plan('run-test', 'W-001', { generation: 1, description: 'cross root', reads: ['src'], writes: ['src'], extraReads: [{ root: other, reads: ['src'] }] });
   assert.deepEqual(plan.extraReads[0].reads, ['src']);
   f.as(f.menxia); f.approve(plan.digest);
   f.as(f.bingbu);
-  // Reads are authorized by the requirement: a delegation may read any amended root, but nothing beyond it.
-  assert.throws(() => f.launch('W-001', { extraReads: [{ root: f.dir, reads: ['src'] }] }), /委派超出已核可範圍/);
-  assert.throws(() => f.launch('W-001', { reads: ['docs'] }), /委派超出已核可範圍/);
+  // A delegation may declare any reads; its writes stay within the approved plan.
+  assert.throws(() => f.launch('W-001', { reads: ['docs'], writes: ['api'] }), /委派超出已核可範圍/);
   assert.equal(f.launch('W-001', { reads: ['api'], writes: ['src/b.txt'], extraReads: [{ root: other, reads: ['public'] }] }).confirmed, true);
   assert.equal(f.launch('W-001', { reads: ['src'], writes: ['src/a.txt'] }).operation.extraReads[0].reads[0], 'src');
 });
@@ -2335,9 +2343,9 @@ test('stalls classify a hooks review, a tool approval and an Orca-failed Dispatc
   }
   const notices = alerts.filter(x => !/relay 沒有在執行/.test(x));
   assert.equal(notices.length, 3);
-  assert.match(notices[0], /需要你決定.*hooks 審查.*不代為選擇.*Orca 已判定此派工失敗.*停止未確認/s);
+  assert.match(notices[0], /需要你決定.*hooks 審查.*不代為選擇.*Orca 已判定此派工失敗.*停止它未確認/s);
   assert.match(notices[1], /需要你回應.*工具核准.*不代為核准/s);
-  assert.match(notices[2], /派工失敗：.*edict sync/s);
+  assert.match(notices[2], /派工失敗：.*結束代理或關閉終端.*自動恢復/s);
 });
 
 test('relay stops a Dispatch Orca already failed, so it settles and its supervisor can replace it', async t => {
