@@ -1,0 +1,1569 @@
+{
+ "source": "run_196d0722f532 workflow-copy.json (2026-12-02), IDs/paths replaced, message bodies and prompts removed",
+ "rule": "A send is delivered only with a message receipt or a dispatch_input effect state=accepted; a follow-up receipt without it is not delivered.",
+ "receipts": [
+  {
+   "id": "send|0|-|-||message|noinput",
+   "command": "send",
+   "orcaExit": 0,
+   "countInRun": 1126,
+   "orcaEnvelope": {
+    "ok": true,
+    "result": {
+     "message": {
+      "id": "msg-1",
+      "run_id": "run-fixture",
+      "delivery_contract": "current_delivery",
+      "type": "status",
+      "priority": "normal",
+      "thread_id": null,
+      "payload": null,
+      "created_at": "2026-11-08T15:58:49Z",
+      "delivered_at": null
+     },
+     "mutation": {
+      "requestId": "uuid-1",
+      "replayed": false
+     },
+     "messageId": "msg-1",
+     "runId": "run-fixture"
+    }
+   },
+   "expectedEdict": {
+    "message": "delivered",
+    "operation": "message-delivered",
+    "why": "current_delivery into an open Dispatch"
+   }
+  },
+  {
+   "id": "send|0|ready|input_accepted|reopened||input",
+   "command": "send",
+   "orcaExit": 0,
+   "countInRun": 537,
+   "orcaEnvelope": {
+    "ok": true,
+    "result": {
+     "state": "ready",
+     "runId": "run-fixture",
+     "taskId": "task-1",
+     "dispatchId": "ctx-1",
+     "stage": "input_accepted",
+     "turnStart": "observed",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-1"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-1",
+       "state": "accepted"
+      }
+     ],
+     "residualResources": [],
+     "next": "Orca wakes you when workers report; end your turn when you're done.",
+     "delivery": "reopened",
+     "followUpOf": "ctx-2",
+     "mutation": {
+      "requestId": "uuid-3",
+      "replayed": false
+     }
+    }
+   },
+   "expectedEdict": {
+    "message": "delivered",
+    "operation": "accepted",
+    "why": "follow-up Dispatch (reopened) with dispatch_input accepted"
+   }
+  },
+  {
+   "id": "send|fail|task_not_found|",
+   "command": "send",
+   "orcaExit": "nonzero",
+   "countInRun": 310,
+   "orcaEnvelope": {
+    "id": "uuid-4",
+    "ok": false,
+    "error": {
+     "code": "task_not_found",
+     "message": "Dispatch ctx-2 is not a helper of Dispatch ctx-3, so only the coordinator or the worker that started it can give it more work; to hand this to a helper, start new helper work with worker-start --spec. No effects were applied. Orchestration mutation request I<path> uuid-5.",
+     "data": {
+      "effectsApplied": false,
+      "orchestrationRequestId": "uuid-5"
+     }
+    },
+    "_meta": {
+     "runtimeId": "uuid-6"
+    }
+   },
+   "expectedEdict": {
+    "message": "owner-required",
+    "operation": "owner-required",
+    "why": "Orca refused a non-creator peer send, effectsApplied=false; root/relay forwards the same body"
+   }
+  },
+  {
+   "id": "worker-start|0|ready|input_accepted|||input",
+   "command": "worker-start",
+   "orcaExit": 0,
+   "countInRun": 231,
+   "orcaEnvelope": {
+    "ok": true,
+    "result": {
+     "state": "ready",
+     "runId": "run-fixture",
+     "taskId": "task-2",
+     "dispatchId": "ctx-3",
+     "stage": "input_accepted",
+     "turnStart": "observed",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-2",
+       "surface": "visible"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-2",
+       "state": "accepted"
+      }
+     ],
+     "residualResources": [],
+     "next": "Orca wakes you when workers report; end your turn when you're done.",
+     "mutation": {
+      "requestId": "uuid-7",
+      "replayed": false
+     }
+    }
+   },
+   "expectedEdict": {
+    "operation": "accepted"
+   }
+  },
+  {
+   "id": "send|0|ready|input_accepted|follow_up||input",
+   "command": "send",
+   "orcaExit": 0,
+   "countInRun": 104,
+   "orcaEnvelope": {
+    "ok": true,
+    "result": {
+     "state": "ready",
+     "runId": "run-fixture",
+     "taskId": "task-3",
+     "dispatchId": "ctx-4",
+     "stage": "input_accepted",
+     "turnStart": "observed",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": null,
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": null,
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "reused",
+       "id": "term-3"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-3",
+       "state": "accepted"
+      }
+     ],
+     "residualResources": [],
+     "next": "Orca wakes you when workers report; end your turn when you're done.",
+     "delivery": "follow_up",
+     "followUpOf": "ctx-5",
+     "mutation": {
+      "requestId": "uuid-8",
+      "replayed": false
+     }
+    }
+   },
+   "expectedEdict": {
+    "message": "delivered",
+    "operation": "accepted",
+    "why": "follow-up Dispatch (follow_up) with dispatch_input accepted"
+   }
+  },
+  {
+   "id": "worker-start|0|outcome_unknown|turn_start_unobserved|||input",
+   "command": "worker-start",
+   "orcaExit": 0,
+   "countInRun": 33,
+   "orcaEnvelope": {
+    "ok": true,
+    "result": {
+     "runId": "run-fixture",
+     "taskId": "task-4",
+     "dispatchId": "ctx-6",
+     "state": "outcome_unknown",
+     "stage": "turn_start_unobserved",
+     "turnStart": "unobserved",
+     "lastError": "Dispatch input (text and Enter) was written, but codex's turn start was not observed (waited up to 30s). The agent may still be starting, may be wedged (for example waiting on network), or may hold the prompt unsent in its composer: check with `terminal read` before resending. This is unverifiable, not proof the worker is dead. If the worker recovers and reports, this Dispatch settles normally.",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-4",
+       "surface": "visible"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-4",
+       "state": "accepted"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-4",
+       "state": "turn_unobserved"
+      }
+     ],
+     "residualResources": [
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-4",
+       "surface": "visible"
+      }
+     ],
+     "mutation": {
+      "requestId": "uuid-9",
+      "replayed": false
+     },
+     "startUnverified": true
+    }
+   },
+   "expectedEdict": {
+    "operation": "accepted",
+    "flag": "start-unverified",
+    "why": "input written, turn start unobserved; watch stalls (draft), do not restart"
+   }
+  },
+  {
+   "id": "send|nonzero|outcome_unknown|turn_start_unobserved|reopened||input",
+   "command": "send",
+   "orcaExit": "nonzero",
+   "countInRun": 6,
+   "orcaEnvelope": {
+    "id": "uuid-10",
+    "ok": true,
+    "result": {
+     "runId": "run-fixture",
+     "taskId": "task-5",
+     "dispatchId": "ctx-7",
+     "state": "outcome_unknown",
+     "stage": "turn_start_unobserved",
+     "turnStart": "unobserved",
+     "lastError": "Dispatch input (text and Enter) was written, but codex's turn start was not observed (waited up to 30s). The agent may still be starting, may be wedged (for example waiting on network), or may hold the prompt unsent in its composer: check with `terminal read` before resending. This is unverifiable, not proof the worker is dead. If the worker recovers and reports, this Dispatch settles normally.",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-5"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-5",
+       "state": "accepted"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-5",
+       "state": "turn_unobserved"
+      }
+     ],
+     "residualResources": [
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-5"
+      }
+     ],
+     "delivery": "reopened",
+     "followUpOf": "ctx-8",
+     "mutation": {
+      "requestId": "uuid-11",
+      "replayed": false
+     }
+    },
+    "_meta": {
+     "runtimeId": "uuid-12"
+    }
+   },
+   "expectedEdict": {
+    "message": "delivered-unverified",
+    "operation": "accepted",
+    "why": "dispatch_input accepted then turn_unobserved: input was written; check draft, never resend"
+   }
+  },
+  {
+   "id": "send|nonzero|outcome_unknown|turn_start_unobserved|follow_up||input",
+   "command": "send",
+   "orcaExit": "nonzero",
+   "countInRun": 5,
+   "orcaEnvelope": {
+    "id": "uuid-13",
+    "ok": true,
+    "result": {
+     "runId": "run-fixture",
+     "taskId": "task-6",
+     "dispatchId": "ctx-9",
+     "state": "outcome_unknown",
+     "stage": "turn_start_unobserved",
+     "turnStart": "unobserved",
+     "lastError": "Dispatch input (text and Enter) was written, but the agent's turn start was not observed (waited up to 30s). The agent may still be starting, may be wedged (for example waiting on network), or may hold the prompt unsent in its composer: check with `terminal read` before resending. This is unverifiable, not proof the worker is dead. If the worker recovers and reports, this Dispatch settles normally.",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": null,
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": null,
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "reused",
+       "id": "term-6"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-6",
+       "state": "accepted"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-6",
+       "state": "turn_unobserved"
+      }
+     ],
+     "residualResources": [],
+     "keepOpenByDefault": false,
+     "delivery": "follow_up",
+     "followUpOf": "ctx-10",
+     "mutation": {
+      "requestId": "uuid-14",
+      "replayed": false
+     }
+    },
+    "_meta": {
+     "runtimeId": "uuid-15"
+    }
+   },
+   "expectedEdict": {
+    "message": "delivered-unverified",
+    "operation": "accepted",
+    "why": "dispatch_input accepted then turn_unobserved: input was written; check draft, never resend"
+   }
+  },
+  {
+   "id": "send|fail|task_not_found|latest",
+   "command": "send",
+   "orcaExit": "nonzero",
+   "countInRun": 4,
+   "orcaEnvelope": {
+    "id": "uuid-16",
+    "ok": false,
+    "error": {
+     "code": "task_not_found",
+     "message": "Dispatch ctx-11's latest work, Dispatch ctx-12, is not a helper of Dispatch ctx-13, so only the coordinator or the worker that started it can give it more work; to hand this to a helper, start new helper work with worker-start --spec. No effects were applied. Orchestration mutation request I<path> uuid-17.",
+     "data": {
+      "effectsApplied": false,
+      "orchestrationRequestId": "uuid-17"
+     }
+    },
+    "_meta": {
+     "runtimeId": "uuid-18"
+    }
+   },
+   "expectedEdict": {
+    "message": "owner-required",
+    "operation": "owner-required",
+    "why": "Orca refused a non-creator peer send, effectsApplied=false; root/relay forwards the same body"
+   }
+  },
+  {
+   "id": "send|nonzero|failed|agent_readiness|reopened||noinput",
+   "command": "send",
+   "orcaExit": "nonzero",
+   "countInRun": 3,
+   "orcaEnvelope": {
+    "id": "uuid-19",
+    "ok": true,
+    "result": {
+     "runId": "run-fixture",
+     "taskId": "task-7",
+     "dispatchId": "ctx-14",
+     "state": "failed",
+     "stage": "agent_readiness",
+     "failedStage": "agent_readiness",
+     "lastError": "Agent startup blocked: agent-update-prompt",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-7"
+      }
+     ],
+     "residualResources": [
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-7"
+      }
+     ],
+     "recovery": "This start left a worker session open. Close it with: orca orchestration worker-release --dispatch ctx-14",
+     "delivery": "reopened",
+     "followUpOf": "ctx-15",
+     "mutation": {
+      "requestId": "uuid-20",
+      "replayed": false
+     }
+    },
+    "_meta": {
+     "runtimeId": "uuid-18"
+    }
+   },
+   "expectedEdict": {
+    "message": "not-sent",
+    "operation": "settled+interrupted (after stop)",
+    "original": "owner-required",
+    "why": "agent_readiness: terminal created but no dispatch_input effect; startup prompt blocked it (lastError names it)"
+   }
+  },
+  {
+   "id": "send|nonzero|starting|awaiting_agent|reopened||noinput",
+   "command": "send",
+   "orcaExit": "nonzero",
+   "countInRun": 3,
+   "orcaEnvelope": {
+    "id": "uuid-21",
+    "ok": true,
+    "result": {
+     "runId": "run-fixture",
+     "taskId": "task-8",
+     "dispatchId": "ctx-16",
+     "state": "starting",
+     "stage": "awaiting_agent",
+     "readyBy": "2026-12-01T16:43:53.823Z",
+     "blockedReason": "agent-hooks-review-prompt",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-8"
+      }
+     ],
+     "screen": "  Hooks need review\n  1 hook is new or changed.\n  Hooks can run outside the sandbox after you trust them.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n  enter confirm · esc skip",
+     "residualResources": [],
+     "next": "Worker term-8 (Dispatch ctx-16) is live, but its agent is waiting on a screen only a person can answer (agent-hooks-review-prompt); you'll get a separate message with that screen. Orca types the task in once the agent is ready, and fails the start if it isn't ready by 2026-12-01T16:43:53.823Z. Carry on with other work or end your turn; a new start would stop at the same screen.",
+     "keepOpenByDefault": false,
+     "delivery": "reopened",
+     "followUpOf": "ctx-17",
+     "mutation": {
+      "requestId": "uuid-22",
+      "replayed": false
+     }
+    },
+    "_meta": {
+     "runtimeId": "uuid-23"
+    }
+   },
+   "expectedEdict": {
+    "message": "pending (not delivered)",
+    "operation": "accepted",
+    "flag": "awaiting-human",
+    "why": "hooks review prompt; no dispatch_input effect; delivered only if a later read shows input accepted, else not-sent at readyBy"
+   }
+  },
+  {
+   "id": "worker-start|0|-|-|||noinput",
+   "command": "worker-start",
+   "orcaExit": 0,
+   "countInRun": 1,
+   "orcaEnvelope": {
+    "ok": true,
+    "result": {
+     "taskId": "task-9",
+     "dispatchId": "ctx-18",
+     "runId": "run-fixture"
+    }
+   },
+   "expectedEdict": {
+    "operation": "accepted"
+   }
+  },
+  {
+   "id": "send|fail|ENAMETOOLONG|",
+   "command": "send",
+   "orcaExit": "nonzero",
+   "countInRun": 1,
+   "orcaEnvelope": {
+    "ok": false,
+    "error": {
+     "code": "ENAMETOOLONG",
+     "data": {
+      "effectsApplied": false,
+      "proof": "legacy-spawn-error-and-argv-over-hard-limit"
+     }
+    }
+   },
+   "expectedEdict": {
+    "message": "refused",
+    "operation": "refused",
+    "why": "spawn failed before Orca ran; no effects"
+   }
+  },
+  {
+   "id": "send|0|ready|input_accepted|started_fresh||input",
+   "command": "send",
+   "orcaExit": 0,
+   "countInRun": 1,
+   "orcaEnvelope": {
+    "ok": true,
+    "result": {
+     "state": "ready",
+     "runId": "run-fixture",
+     "taskId": "task-10",
+     "dispatchId": "ctx-19",
+     "stage": "input_accepted",
+     "turnStart": "observed",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-9",
+       "surface": "visible"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-9",
+       "state": "accepted"
+      }
+     ],
+     "residualResources": [],
+     "next": "Orca wakes you when workers report; end your turn when you're done.",
+     "delivery": "started_fresh",
+     "followUpOf": "ctx-18",
+     "mutation": {
+      "requestId": "uuid-24",
+      "replayed": false
+     }
+    }
+   },
+   "expectedEdict": {
+    "message": "delivered",
+    "operation": "accepted",
+    "why": "follow-up Dispatch (started_fresh) with dispatch_input accepted"
+   }
+  },
+  {
+   "id": "send|fail|runtime_error|noworker",
+   "command": "send",
+   "orcaExit": "nonzero",
+   "countInRun": 1,
+   "orcaEnvelope": {
+    "id": "uuid-25",
+    "ok": false,
+    "error": {
+     "code": "runtime_error",
+     "message": "Dispatch ctx-13 has no worker Orca started that it can continue; start a new worker with worker-start. No effects were applied. Orchestration mutation request I<path> uuid-26.",
+     "data": {
+      "orchestrationRequestId": "uuid-26"
+     }
+    },
+    "_meta": {
+     "runtimeId": "uuid-27"
+    }
+   },
+   "expectedEdict": {
+    "message": "refused",
+    "operation": "refused",
+    "why": "\"No effects were applied.\" text; confirm request-show absent (recover)"
+   }
+  },
+  {
+   "id": "worker-start|0|starting|awaiting_agent|||noinput",
+   "command": "worker-start",
+   "orcaExit": 0,
+   "countInRun": 1,
+   "orcaEnvelope": {
+    "ok": true,
+    "result": {
+     "runId": "run-fixture",
+     "taskId": "task-11",
+     "dispatchId": "ctx-20",
+     "state": "starting",
+     "stage": "awaiting_agent",
+     "readyBy": "2026-11-29T02:11:15.758Z",
+     "blockedReason": "agent-hooks-review-prompt",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-10",
+       "surface": "visible"
+      }
+     ],
+     "screen": "  Hooks need review\n  1 hook is new or changed.\n  Hooks can run outside the sandbox after you trust them.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n  enter confirm · esc skip",
+     "residualResources": [],
+     "next": "Worker term-10 (Dispatch ctx-20) is live, but its agent is waiting on a screen only a person can answer (agent-hooks-review-prompt); you'll get a separate message with that screen. Orca types the task in once the agent is ready, and fails the start if it isn't ready by 2026-11-29T02:11:15.758Z. Carry on with other work or end your turn; a new start would stop at the same screen.",
+     "keepOpenByDefault": false,
+     "mutation": {
+      "requestId": "uuid-28",
+      "replayed": false
+     },
+     "startUnverified": true
+    }
+   },
+   "expectedEdict": {
+    "operation": "accepted",
+    "flag": "start-pending-human",
+    "why": "agent blocked on hooks review; no dispatch_input yet; notify human, do not replace while readyBy not passed"
+   }
+  },
+  {
+   "id": "send|0|ready|settled|follow_up||input",
+   "command": "send",
+   "orcaExit": 0,
+   "countInRun": 1,
+   "orcaEnvelope": {
+    "ok": true,
+    "result": {
+     "runId": "run-fixture",
+     "taskId": "task-12",
+     "dispatchId": "ctx-21",
+     "state": "ready",
+     "stage": "settled",
+     "workerOutcome": "succeeded",
+     "turnStart": "unobserved",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": null,
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": null,
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "reused",
+       "id": "term-11"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-11",
+       "state": "accepted"
+      }
+     ],
+     "residualResources": [],
+     "keepOpenByDefault": false,
+     "delivery": "follow_up",
+     "followUpOf": "ctx-22",
+     "mutation": {
+      "requestId": "uuid-29",
+      "replayed": false
+     }
+    }
+   },
+   "expectedEdict": {
+    "message": "delivered",
+    "operation": "settled",
+    "why": "follow-up Dispatch (follow_up) with dispatch_input accepted"
+   }
+  },
+  {
+   "id": "send|fail|runtime_unavailable|",
+   "command": "send",
+   "orcaExit": "nonzero",
+   "countInRun": 1,
+   "orcaEnvelope": {
+    "id": "local",
+    "ok": false,
+    "error": {
+     "code": "runtime_unavailable",
+     "message": "<redacted>",
+     "data": {
+      "nextSteps": [
+       "Run orca orchestration request-show --request uuid-30 --json before retrying.",
+       "<redacted>"
+      ],
+      "orchestrationRequestId": "uuid-30",
+      "recovery": {
+       "orchestrationRequestId": "uuid-30",
+       "queryCommand": [
+        "orca",
+        "orchestration",
+        "request-show",
+        "--request",
+        "uuid-30",
+        "--json"
+       ],
+       "recoveryBlocked": false,
+       "disposition": "outcome_unknown",
+       "workerDeathInferred": false
+      }
+     }
+    },
+    "_meta": {
+     "runtimeId": null
+    }
+   },
+   "expectedEdict": {
+    "message": "unknown",
+    "operation": "unknown",
+    "why": "connection closed; mutation may have applied; request-show then mailbox decide; never resend blindly"
+   }
+  },
+  {
+   "id": "send|nonzero|failed|terminal_create|reopened||noinput",
+   "command": "send",
+   "orcaExit": "nonzero",
+   "countInRun": 1,
+   "orcaEnvelope": {
+    "id": "uuid-31",
+    "ok": true,
+    "result": {
+     "runId": "run-fixture",
+     "taskId": "task-13",
+     "dispatchId": "ctx-23",
+     "state": "failed",
+     "stage": "terminal_create",
+     "failedStage": "terminal_create",
+     "lastError": "The worker's conversation is open somewhere Orca cannot reach; nothing was sent.",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "effects": [],
+     "residualResources": [],
+     "keepOpenByDefault": false,
+     "delivery": "reopened",
+     "followUpOf": "ctx-24",
+     "mutation": {
+      "requestId": "uuid-32",
+      "replayed": false
+     }
+    },
+    "_meta": {
+     "runtimeId": "uuid-33"
+    }
+   },
+   "expectedEdict": {
+    "message": "not-sent",
+    "operation": "settled+interrupted",
+    "original": "owner-required",
+    "why": "\"nothing was sent\", no effects; replace member, then forward again"
+   }
+  }
+ ],
+ "requestShow": [
+  {
+   "id": "request-show|completed|message",
+   "countInRun": 7,
+   "response": {
+    "requestId": "uuid-34",
+    "state": "completed",
+    "method": "orchestration.send",
+    "createdAt": "2026-11-08 17:18:47",
+    "updatedAt": "2026-11-08 17:18:47",
+    "receipt": {
+     "message": {
+      "id": "msg-2",
+      "run_id": "run-fixture",
+      "delivery_contract": "current_delivery",
+      "type": "status",
+      "priority": "normal",
+      "thread_id": null,
+      "payload": null,
+      "created_at": "2026-11-08T17:18:47Z",
+      "delivered_at": null
+     },
+     "mutation": {
+      "requestId": "uuid-34",
+      "replayed": false
+     }
+    }
+   }
+  },
+  {
+   "id": "request-show|completed|ready",
+   "countInRun": 10,
+   "response": {
+    "requestId": "uuid-35",
+    "state": "completed",
+    "method": "orchestration.send",
+    "createdAt": "2026-11-09 02:10:29",
+    "updatedAt": "2026-11-09 02:10:42",
+    "receipt": {
+     "state": "ready",
+     "runId": "run-fixture",
+     "taskId": "task-14",
+     "dispatchId": "ctx-8",
+     "stage": "input_accepted",
+     "turnStart": "observed",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-12"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-12",
+       "state": "accepted"
+      }
+     ],
+     "residualResources": [],
+     "next": "Orca wakes you when workers report; end your turn when you're done.",
+     "delivery": "reopened",
+     "followUpOf": "ctx-25",
+     "mutation": {
+      "requestId": "uuid-35",
+      "replayed": false
+     }
+    }
+   }
+  },
+  {
+   "id": "request-show|completed|outcome_unknown",
+   "countInRun": 12,
+   "response": {
+    "requestId": "uuid-36",
+    "state": "completed",
+    "method": "orchestration.workerStart",
+    "createdAt": "2026-11-09 02:43:18",
+    "updatedAt": "2026-11-09 02:44:10",
+    "receipt": {
+     "runId": "run-fixture",
+     "taskId": "task-9",
+     "dispatchId": "ctx-18",
+     "state": "outcome_unknown",
+     "stage": "turn_start_unobserved",
+     "turnStart": "unobserved",
+     "lastError": "Dispatch input (text and Enter) was written, but codex's turn start was not observed (waited up to 30s). The agent may still be starting, may be wedged (for example waiting on network), or may hold the prompt unsent in its composer: check with `terminal read` before resending. This is unverifiable, not proof the worker is dead. If the worker recovers and reports, this Dispatch settles normally.",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-13",
+       "surface": "visible"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-13",
+       "state": "accepted"
+      },
+      {
+       "kind": "dispatch_input",
+       "role": "agent",
+       "id": "term-13",
+       "state": "turn_unobserved"
+      }
+     ],
+     "residualResources": [
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-13",
+       "surface": "visible"
+      }
+     ],
+     "mutation": {
+      "requestId": "uuid-36",
+      "replayed": false
+     }
+    }
+   }
+  },
+  {
+   "id": "request-show|absent|-",
+   "countInRun": 2,
+   "response": {
+    "requestId": "uuid-37",
+    "state": "absent"
+   }
+  },
+  {
+   "id": "request-show|completed|failed",
+   "countInRun": 4,
+   "response": {
+    "requestId": "uuid-20",
+    "state": "completed",
+    "method": "orchestration.send",
+    "createdAt": "2026-11-11 03:02:37",
+    "updatedAt": "2026-11-11 03:02:39",
+    "receipt": {
+     "runId": "run-fixture",
+     "taskId": "task-7",
+     "dispatchId": "ctx-14",
+     "state": "failed",
+     "stage": "agent_readiness",
+     "failedStage": "agent_readiness",
+     "lastError": "Agent startup blocked: agent-update-prompt",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-7"
+      }
+     ],
+     "residualResources": [
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-7"
+      }
+     ],
+     "recovery": "This start left a worker session open. Close it with: orca orchestration worker-release --dispatch ctx-14",
+     "delivery": "reopened",
+     "followUpOf": "ctx-15",
+     "mutation": {
+      "requestId": "uuid-20",
+      "replayed": false
+     }
+    }
+   }
+  },
+  {
+   "id": "request-show|pending|-",
+   "countInRun": 1,
+   "response": {
+    "requestId": "uuid-30",
+    "state": "pending",
+    "method": "orchestration.send",
+    "createdAt": "2026-11-30 16:42:28",
+    "updatedAt": "2026-11-30 16:42:28"
+   }
+  },
+  {
+   "id": "request-show|completed|starting",
+   "countInRun": 3,
+   "response": {
+    "requestId": "uuid-22",
+    "state": "completed",
+    "method": "orchestration.send",
+    "createdAt": "2026-12-01 16:33:53",
+    "updatedAt": "2026-12-01 16:33:55",
+    "receipt": {
+     "runId": "run-fixture",
+     "taskId": "task-8",
+     "dispatchId": "ctx-16",
+     "state": "starting",
+     "stage": "awaiting_agent",
+     "readyBy": "2026-12-01T16:43:53.823Z",
+     "blockedReason": "agent-hooks-review-prompt",
+     "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+     },
+     "launch": {
+      "requested": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      },
+      "effective": {
+       "agent": "codex",
+       "model": null,
+       "effort": null
+      }
+     },
+     "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+     },
+     "timeoutMs": 60000,
+     "effects": [
+      {
+       "kind": "worktree",
+       "action": "reused",
+       "id": "uuid-2::<path>"
+      },
+      {
+       "kind": "setup",
+       "action": "not_applicable",
+       "state": "not_applicable"
+      },
+      {
+       "kind": "terminal",
+       "role": "agent",
+       "action": "created",
+       "id": "term-8"
+      }
+     ],
+     "screen": "  Hooks need review\n  1 hook is new or changed.\n  Hooks can run outside the sandbox after you trust them.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n  enter confirm · esc skip",
+     "residualResources": [],
+     "next": "Worker term-8 (Dispatch ctx-16) is live, but its agent is waiting on a screen only a person can answer (agent-hooks-review-prompt); you'll get a separate message with that screen. Orca types the task in once the agent is ready, and fails the start if it isn't ready by 2026-12-01T16:43:53.823Z. Carry on with other work or end your turn; a new start would stop at the same screen.",
+     "keepOpenByDefault": false,
+     "delivery": "reopened",
+     "followUpOf": "ctx-17",
+     "mutation": {
+      "requestId": "uuid-22",
+      "replayed": false
+     }
+    }
+   }
+  }
+ ]
+}

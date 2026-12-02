@@ -384,9 +384,13 @@ function dispatchDraft(draft, specs) {
     return text.includes(body.slice(0, 80)) || text.length >= 20 && body.startsWith(text);
   });
 }
+const THREE_HEADS = ['zhongshu', 'menxia', 'shangshu'];
 function getRun(db, session, runId) {
   const run = db.runs[runId];
   if (!run || run.session !== session) fail('Run 不屬於本對話');
+  // The 三省 heads act on every item; what they may do is already bounded by role, plan, approval and generation
+  // checks. Their per-item grant only cost a turn whenever someone forgot it, so Runs saved with one are widened.
+  for (const member of Object.values(run.members || {})) if (member.position === 'head' && THREE_HEADS.includes(member.role) && !member.scopes?.includes('*')) member.scopes = ['*'];
   return run;
 }
 // Orca lets only a Run's coordinator or a Dispatch's creator reopen a settled Dispatch. A peer head's send is then
@@ -445,6 +449,13 @@ function interruptedMembers(run) {
     return [{ member, operation: last, wakeFailed }];
   });
 }
+// Direct messages Orca never put into this member (a forward instead goes back to the relay queue). The revive notice
+// carries their text, since the sender's turn may have ended and nobody else would send them again.
+function undelivered(run, member) {
+  // A message already carried by a revive notice counts as delivered unless that notice was itself not sent.
+  const carried = x => { const op = run.operations[x.notSent.carriedBy]; return op && !op.interrupted && !run.messages.find(m => m.id === op.id)?.notSent; };
+  return run.messages.filter(x => x.notSent && !x.forwardOf && !carried(x) && (x.to === member.id || currentHolder(run, x.to)?.id === member.id));
+}
 function reviveNotice(run, member, op, replacing) {
   const cut = `Dispatch ${op.dispatchId} 的上一回合沒有完成就結束了（Orca 狀態 ${op.interrupted.state}${op.interrupted.stage ? `／${op.interrupted.stage}` : ''}，常見原因是 Orca 重啟），當時進行中的動作可能沒有做完`;
   const own = Object.values(run.operations).filter(x => x.actorId === member.id).sort((a, b) => a.sequence - b.sequence).slice(-5)
@@ -453,7 +464,8 @@ function reviveNotice(run, member, op, replacing) {
     ? '先執行 edict sync 與 edict work show 核對負責的工作做到哪；已送出的派工、訊息與外部工作（例如已送出的產圖、建置或上傳）先核對結果，不要重送；確認沒有完成的部分再依角色指引繼續。'
     : '先核對工作目錄中已完成的部分（例如 git status 與已寫入的檔案），以及已送出的外部工作，不要重做或重送已完成的部分；再完成原委派並依原規則回報。';
   return [replacing ? `恢復通知：原成員 ${member.id}（${member.title || member.role}）在 ${cut}；叫回原成員失敗，由你接手。` : `恢復通知：你在 ${cut}。`,
-    check, ...(own.length ? [`${replacing ? '原成員' : '你'}最後記錄的動作：`, ...own] : [])].join('\n');
+    check, ...(own.length ? [`${replacing ? '原成員' : '你'}最後記錄的動作：`, ...own] : []),
+    ...undelivered(run, member).flatMap(x => [`以下訊息由 ${run.members[x.from]?.role || x.from} 發給${replacing ? '原成員' : '你'}${x.work ? `（${x.work}）` : ''}，Orca 沒有送出（${x.notSent.stage || '未知階段'}），請照常處理：`, x.body])].join('\n');
 }
 function approval(run, item) {
   const decision = run.decisions.findLast(x => x.kind === 'plan-approval' && x.work === item.id && x.generation === item.generation && x.digest === item.plan?.digest);
@@ -483,7 +495,7 @@ function outstanding(run, item) {
 // Orca's run-use keeps only the Run it names, so a handoff can move one open Run; every other Run of the session
 // must already be finished and quiet, and is archived when the handoff completes.
 function runSettled(run) {
-  return !outstanding(run).length && !run.messages.some(x => ['submitted', 'unknown', 'forwarding', 'owner-required'].includes(x.state)) &&
+  return !outstanding(run).length && !run.messages.some(x => ['submitted', 'unknown', 'forwarding', 'owner-required', 'awaiting-start'].includes(x.state)) &&
     Object.values(run.items).every(item => item.done || item.cancelled);
 }
 function otherOpenRuns(db, session, runId) {
@@ -624,6 +636,54 @@ function deliveryComplete(run, item) {
   return required.length > 0 && required.every(x => x.result && x.state === 'settled' && ['succeeded', 'completed'].includes(x.native?.state || x.native?.status));
 }
 
+// A Dispatch that was starting when a message was sent to it: 'delivered' once Orca shows the agent past startup,
+// 'not-sent' when Orca failed or abandoned it first, otherwise null (still starting).
+function misrecorded(message, op) {
+  return message.state === 'delivered' && op?.state === 'accepted' && message.receipt && inputOutcome(message.receipt) !== 'delivered';
+}
+function startResolved(row) {
+  const state = row.workerState || row.state || row.status, stage = row.stage || row.projection?.stage?.detail;
+  if (row.turnStart === 'observed' || stage === 'input_accepted' || hasInput(row.effects) || state === 'ready') return 'delivered';
+  if (['failed', 'abandoned', 'stopped', 'cancelled'].includes(state)) return 'not-sent';
+  if (['completed', 'succeeded'].includes(state) || row.workerOutcome === 'succeeded') return 'delivered';
+  return null;
+}
+const hasInput = effects => Array.isArray(effects) && effects.some(e => e?.kind === 'dispatch_input' && e.state === 'accepted');
+// Orca put a send's or start's text into the agent only when its receipt lists a dispatch_input effect accepted (a
+// plain message receipt into an open Dispatch is delivered as is). Real receipts (run_196d0722f532) show follow-up
+// Dispatches that failed at terminal_create or agent_readiness, or still wait at awaiting_agent (a hooks prompt),
+// with valid Task/Dispatch IDs but no such effect: nothing was sent. Receipts without effects keep the older rule.
+export function inputOutcome(receipt) {
+  if (!receipt || typeof receipt !== 'object' || !(receipt.dispatchId || receipt.taskId)) return 'delivered';
+  const stage = receipt.failedStage || receipt.stage;
+  if (!Array.isArray(receipt.effects)) return receipt.state === 'failed' && stage === 'terminal_create' && !validId(receipt.agentTerminalHandle) ? 'not-sent' : 'delivered';
+  if (hasInput(receipt.effects)) return 'delivered';
+  return ['failed', 'abandoned'].includes(receipt.state) ? 'not-sent' : 'awaiting-start';
+}
+// Records what happened to a message: delivered, not sent (a forward goes back to the relay queue for the member's
+// revived self or replacement; a direct message is carried in that member's revive notice), or waiting for its
+// recipient to start (settle resolves it from the Dispatch's later state).
+function applyDelivery(run, message, outcome, receipt) {
+  message.receipt = receipt;
+  const original = message.forwardOf && run.messages.find(x => x.id === message.forwardOf);
+  if (outcome === 'awaiting-start') { message.state = 'awaiting-start'; return; }
+  if (outcome === 'not-sent') {
+    message.state = 'refused'; message.notSent = { stage: receipt.failedStage || receipt.stage || null, error: receipt.lastError || null };
+    if (original && (original.state === 'forwarding' || original.forwardedBy === message.id)) {
+      original.state = 'owner-required'; delete original.forwardedBy;
+      if (original.relayAttempt) (original.relayHistory ??= []).push(original.relayAttempt);
+      delete original.relayAttempt;
+      const originalOp = run.operations[original.id];
+      if (originalOp?.state === 'forwarded' && originalOp.supersededBy === message.id) { originalOp.state = 'owner-required'; delete originalOp.supersededBy; }
+    }
+    return;
+  }
+  message.state = 'delivered'; delete message.notSent;
+  if (original) {
+    original.state = 'delivered'; original.forwardedBy = message.id;
+    if (run.operations[original.id]) { run.operations[original.id].state = 'forwarded'; run.operations[original.id].supersededBy = message.id; }
+  }
+}
 function finalizeReceipt(run, operationId, receipt) {
   const op = run.operations[operationId];
   if (!op) fail('未知操作');
@@ -675,14 +735,13 @@ function finalizeReceipt(run, operationId, receipt) {
       if (item && item.generation === op.generation && item.revision === op.revision && op.phase === 'implementation') item.result = null;
     }
   }
-  if (message) {
-    message.state = 'delivered'; message.receipt = receipt;
-    if (message.forwardOf) {
-      const original = run.messages.find(x => x.id === message.forwardOf);
-      if (original) { original.state = 'delivered'; original.forwardedBy = message.id; }
-      if (run.operations[message.forwardOf]) { run.operations[message.forwardOf].state = 'forwarded'; run.operations[message.forwardOf].supersededBy = op.id; }
-    }
+  const outcome = validPair ? inputOutcome(receipt) : 'delivered';
+  // Orca opened the Dispatch but failed it before any input reached the agent (terminal_create, agent_readiness):
+  // nothing was sent and nothing runs, so the operation ends here as interrupted and revive wakes or replaces it.
+  if (outcome === 'not-sent' && op.state !== 'settled') {
+    op.state = 'settled'; op.interrupted ??= { state: 'failed', stage: receipt.failedStage || receipt.stage || null, at: new Date().toISOString() };
   }
+  if (message) applyDelivery(run, message, outcome, receipt);
   if (op.replaces && run.operations[op.replaces]) run.operations[op.replaces].supersededBy = op.id;
   const cancelPending = op.position === 'executor' && !!(run.cancelled || run.items[op.work]?.cancelled);
   if (cancelPending && op.state !== 'settled') op.stopRequested = true;
@@ -867,7 +926,8 @@ export class Workflow {
       const plan = { description: text(data.description, 'description'), reads: safeRanges(data.reads || item.reads, 'reads'),
         extraReads: data.extraReads === undefined ? item.extraReads || [] : extraReadList(data.extraReads), writes: safeRanges(data.writes || [], 'writes'),
         resources: resourceList(data.resources || [], 'resources'), acceptance: list(data.acceptance || item.acceptance, 'acceptance'), dependencies: list(data.dependencies || [], 'dependencies'), author: actor.id };
-      if (!subset(plan.reads, item.reads) || !extraSubset(plan.extraReads, item.extraReads || []) || !subset(plan.writes, item.writes) || !resourceSubset(plan.resources, item.resources)) fail('方案超出需求授權範圍');
+      // reads and extraReads are declarations, never passed to Orca or the agent; only writes and resources are bounded.
+      if (!subset(plan.writes, item.writes) || !resourceSubset(plan.resources, item.resources)) fail('方案超出需求授權範圍（writes 或 resources）');
       for (const dep of plan.dependencies) if (!run.items[dep] || dep === item.id) fail('工作相依無效');
       const visiting = new Set(), visited = new Set();
       function visit(id) {
@@ -931,7 +991,7 @@ export class Workflow {
       if (item && actor.scopes[0] !== '*' && !actor.scopes.includes(work)) fail('頭領沒有此工作項目的委派');
       if (position === 'head') {
         const existing = Object.values(run.members).find(x => x.role === role && x.position === 'head' && !x.retired);
-        if (existing) { if (work && !existing.scopes.includes(work)) existing.scopes.push(work); return { existing }; }
+        if (existing) { if (work && !existing.scopes.includes('*') && !existing.scopes.includes(work)) existing.scopes.push(work); return { existing }; }
         if (['menxia', 'shangshu'].includes(role) && !bootstrap) fail('原協調者須先建立無工作授權的三省頭領；以原生 ask 請原協調者處理，不自行增加巢狀深度');
       }
       const phase = position === 'head' ? 'coordination' : data.phase || (role === 'zhongshu' ? 'planning' : role === 'menxia' ? 'plan-review' : role === 'shangshu' ? 'coordination' : role === 'xingbu' ? 'verification' : 'implementation');
@@ -944,8 +1004,8 @@ export class Workflow {
       // Resources are exclusive claims, so a delegation holds only the ones it names; omission no longer inherits the plan's.
       const resources = position === 'head' ? [] : resourceList(data.resources || [], 'resources');
       if (!item && extraReads.length) fail('extraReads 只能用於已授權的工作項目');
-      // Reads are authorized once, by the requirement; writes and resources stay within the approved plan.
-      if (item && (!subset(writes, item.plan?.writes || item.writes) || !subset(reads, item.reads) || !extraSubset(extraReads, item.extraReads || []) || !resourceSubset(resources, item.plan?.resources || item.resources))) fail('委派超出已核可範圍');
+      // Writes and resources stay within the approved plan; reads are declarations used only for verification conflicts.
+      if (item && (!subset(writes, item.plan?.writes || item.writes) || !resourceSubset(resources, item.plan?.resources || item.resources))) fail('委派超出已核可範圍（writes 或 resources）');
       const replaces = data.replaces ? run.operations[data.replaces] : null;
       if (data.replaces && (!replaces || replaces.state !== 'refused' || replaces.rawReceipt?.error?.data?.effectsApplied !== false || replaces.actorId !== actor.id || replaces.work !== work || replaces.generation !== item?.generation || replaces.revision !== item?.revision || replaces.role !== role || replaces.position !== position || replaces.phase !== phase || !subset(replaces.writes, writes) || !subset(writes, replaces.writes) || !subset(replaces.reads, reads) || !subset(reads, replaces.reads) || !subset(replaces.resources, resources) || !subset(resources, replaces.resources) || JSON.stringify(replaces.extraReads || []) !== JSON.stringify(extraReads))) fail('只能明確取代自己同階段、同範圍、同世代且原生已證明無副作用的拒絕操作');
       const deps = item?.plan?.dependencies || [];
@@ -956,7 +1016,7 @@ export class Workflow {
       const shape = operationShape({ root, reads, extraReads, writes });
       claim(db, { runId, position, phase, reads, extraReads, writes, resources, ...shape }, undefined, evidence);
       const member = { id: randomUUID(), role, position, title: position === 'head' ? ROLES[role].head : ROLES[role].executor,
-        supervisor: actor.id, scopes: role === 'zhongshu' && position === 'head' ? ['*'] : work ? [work] : [], dispatches: [], dispatchId: null, generation: 1 };
+        supervisor: actor.id, scopes: THREE_HEADS.includes(role) && position === 'head' ? ['*'] : work ? [work] : [], dispatches: [], dispatchId: null, generation: 1 };
       const session = requireActive(this.session), settings = resolveSettings(session.config, role, position);
       const op = { id: randomUUID(), requestId: randomUUID(), memberId: member.id, actorId: actor.id, role, position, runId, work: work || null, generation: item?.generation || 0,
         revision: item?.revision || 0, writes, reads, extraReads, resources, worktree, root, ...shape, settings, state: 'submitted', sequence: ++db.sequence,
@@ -1073,6 +1133,9 @@ export class Workflow {
     });
     if (result.cancelPending) result.stops = this.drainStops(runId);
     if (result.confirmed && result.member) result.presentation = this.present(runId, result.member.id);
+    // Orca tells the caller that one of its own workers asked it something it has not answered; Edict's caller must
+    // see it, or the worker waits with no one replying.
+    if (receipt?.openQuestion) result.openQuestion = receipt.openQuestion;
     return result;
   }
   present(runId, memberId) {
@@ -1126,7 +1189,7 @@ export class Workflow {
       else if (action === 'cancel') target.cancelled = true;
       else if (action === 'restart') {
         if (!item || !item.cancelled) fail('重新授權必須指定已取消項目');
-        if (outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding'].includes(x.state))) fail('原世代仍有在途工作或未知副作用');
+        if (outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding', 'awaiting-start'].includes(x.state))) fail('原世代仍有在途工作或未知副作用');
         item.generation++; item.cancelled = false; item.paused = false; item.plan = null; item.result = null; item.done = false; item.authors = [];
       } else fail('未知控制操作');
       run.controlRevision++; run.history.push({ action, work, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
@@ -1225,7 +1288,12 @@ export class Workflow {
     const relayNotice = this.watchRelay(runId);
     // Orca reopened the target as a follow-up but did not see its agent start; stalls and relay follow that Dispatch.
     const unverified = finalized.confirmed && receipt?.sendUnverified;
-    return { ...finalized.message, confirmed: finalized.confirmed, state: finalized.confirmed ? 'delivered' : 'unknown',
+    const openQuestion = receipt?.openQuestion ? { openQuestion: receipt.openQuestion } : {};
+    if (finalized.message?.notSent) return { ...finalized.message, ...openQuestion, confirmed: true, state: 'not-sent',
+      next: `Orca 沒有送出這則訊息（${finalized.message.notSent.error || finalized.message.notSent.stage || '未知原因'}）；收件成員會被判定派工中斷並由 relay 恢復${forwardId ? '，原訊息回到待轉送，恢復後由 relay 重新轉送' : '，恢復通知會附上這則訊息的內容'}。不要重送` };
+    if (finalized.message?.state === 'awaiting-start') return { ...finalized.message, ...openQuestion, confirmed: true, state: 'awaiting-start',
+      next: `收件成員的新 Dispatch 仍在啟動（${receipt.blockedReason || receipt.stage || '未知'}），訊息還沒送進去；啟動後即送達，啟動失敗時${forwardId ? '回到待轉送' : '由恢復通知帶上內容'}；relay 會通知需要人處理的提示。不要重送` };
+    return { ...finalized.message, ...openQuestion, confirmed: finalized.confirmed, state: finalized.confirmed ? 'delivered' : 'unknown',
       ...(unverified ? { startUnverified: { state: receipt.state ?? null, stage: receipt.stage ?? null }, next: `訊息已交給 Orca，但收件代理的新 Dispatch 啟動未確認（${receipt.state ?? '未知'}）；relay 會檢查它，卡住或失敗時通知原對話。不要重送` } : {}),
       ...(relayNotice ? { relayNotice } : {}) };
   }
@@ -1251,7 +1319,12 @@ export class Workflow {
       const original = this.run(runId).messages.find(x => x.id === messageId);
       if (original.state !== 'owner-required' && !(original.relayAttempt && original.state === 'forwarding')) continue;
       let error;
+      // A recipient whose last Dispatch was cut off (or never got the message) is revived first; the forward waits
+      // for the woken member or its replacement instead of reopening the failed one again.
       if (!original.relayAttempt && original.state === 'owner-required') {
+        const current = this.run(runId), holder = currentHolder(current, original.to);
+        const last = holder && Object.values(current.operations).filter(x => x.memberId === holder.id && x.dispatchId).sort((a, b) => a.sequence - b.sequence).at(-1);
+        if (holder && (current.messages.find(x => x.id === last?.id)?.notSent || interruptedMembers(current).some(x => x.member.id === holder.id))) continue;
         attempted = true;
         try { this.forward(runId, messageId, true); }
         catch (failure) {
@@ -1266,12 +1339,12 @@ export class Workflow {
       }
       const run = this.run(runId), saved = run.messages.find(x => x.id === messageId);
       const forwarded = run.messages.find(x => x.id === saved.relayAttempt?.forwardedMessageId);
-      const state = forwarded?.state === 'submitted' ? 'unknown' : forwarded?.state || 'refused';
+      const state = forwarded?.notSent ? 'not-sent' : forwarded?.state === 'submitted' ? 'unknown' : forwarded?.state || 'refused';
       const row = { messageId, forwardedMessageId: forwarded?.id || null,
         nativeMessageId: forwarded?.receipt?.messageId || forwarded?.receipt?.message?.id || null,
-        state, originalState: saved.state, manualRequired: state !== 'delivered',
+        state, originalState: saved.state, manualRequired: !['delivered', 'not-sent', 'awaiting-start'].includes(state),
         skipped: !!original.relayAttempt, error: forwarded?.error || saved.relayAttempt?.error || error || null,
-        note: state === 'delivered' ? `已由 relay 轉送 ${forwarded.id}` : 'relay 不重送；交由人工核對或 recover' };
+        note: state === 'delivered' ? `已由 relay 轉送 ${forwarded.id}` : state === 'not-sent' ? `Orca 沒有送出（${forwarded.notSent.stage || '未知階段'}）；收件成員恢復後由 relay 重新轉送` : state === 'awaiting-start' ? '收件成員仍在啟動（例如停在啟動提示）；啟動後即送達，啟動失敗時回到待轉送' : 'relay 不重送；交由人工核對或 recover' };
       results.push(row); onResult(row);
     }
     } catch (error) {
@@ -1423,7 +1496,8 @@ export class Workflow {
     const ends = row => executionSettled(row) || followUps.has(row.dispatchId || row.id);
     if (onlyChanges) {
       const operations = Object.values(this.run(runId).operations);
-      if (!rows.some(row => ends(row) && operations.some(op => op.dispatchId === (row.dispatchId || row.id) && op.state !== 'settled'))) return [];
+      const waiting = new Set(this.run(runId).messages.filter(x => x.state === 'awaiting-start' || misrecorded(x, this.run(runId).operations[x.id])).map(x => x.id));
+      if (!rows.some(row => operations.some(op => op.dispatchId === (row.dispatchId || row.id) && (ends(row) && op.state !== 'settled' || waiting.has(op.id) && startResolved(row))))) return [];
     }
     return this.mutate(runId, run => {
       const settled = [];
@@ -1432,6 +1506,30 @@ export class Workflow {
         for (const op of Object.values(run.operations).filter(x => x.dispatchId === id)) {
           op.native = row;
           op.observedAt = new Date().toISOString();
+          // A message whose recipient was still starting (for example on a hooks prompt) is delivered once Orca shows
+          // the agent running, and was never sent if Orca failed that start.
+          // Versions before 0.4.0-beta.17 recorded a message delivered whenever Orca returned a Task/Dispatch pair; an
+          // operation still in flight is judged again by what Orca actually did with the input.
+          const stale = run.messages.find(x => x.id === op.id && misrecorded(x, op));
+          if (stale) {
+            const outcome = inputOutcome(stale.receipt);
+            if (outcome === 'not-sent') {
+              applyDelivery(run, stale, 'not-sent', stale.receipt);
+              settled.push({ operationId: op.id, dispatchId: id, memberId: op.memberId, role: op.role, position: op.position, previousState: op.state, nativeState: 'failed' });
+              op.state = 'settled'; op.interrupted ??= { state: 'failed', stage: stale.notSent.stage, at: new Date().toISOString() };
+              continue;
+            }
+            stale.state = 'awaiting-start';
+          }
+          const waiting = run.messages.find(x => x.id === op.id && x.state === 'awaiting-start');
+          const resolved = waiting && startResolved(row);
+          if (resolved === 'not-sent') {
+            applyDelivery(run, waiting, 'not-sent', { ...waiting.receipt, state: row.workerState || row.state || row.status, stage: row.stage || row.projection?.stage?.detail || null, lastError: row.lastError || null });
+            if (op.state !== 'settled') settled.push({ operationId: op.id, dispatchId: id, memberId: op.memberId, role: op.role, position: op.position, previousState: op.state, nativeState: 'failed' });
+            op.state = 'settled'; op.interrupted ??= { state: 'failed', stage: waiting.notSent.stage, at: new Date().toISOString() };
+            continue;
+          }
+          if (resolved === 'delivered') applyDelivery(run, waiting, 'delivered', waiting.receipt);
           if (ends(row)) {
             const nativeState = row.workerState || row.state || row.status || null;
             if (op.state !== 'settled') settled.push({ operationId: op.id, dispatchId: id, memberId: op.memberId, role: op.role, position: op.position, previousState: op.state, nativeState });
@@ -1609,7 +1707,8 @@ export class Workflow {
   }
   // Orca already failed this Dispatch (for example at agent_readiness while a launch prompt waited), yet Edict counts
   // it as running, so neither sync nor replace can move on. Stop it natively; a confirmed stop settles it, and the
-  // supervisor can then replace or re-delegate without two workers on the same assignment. Once per Dispatch.
+  // relay can then revive the member without two workers on the same assignment. Once per Dispatch; when the stop is
+  // not confirmed the relay asks a human to end the agent, after which Orca reports it ended and settle picks it up.
   stopFailed(runId, dispatchId, { state = 'failed', stage = null } = {}) {
     if (!this.claimMark(runId, `stop-failed:${dispatchId}`)) return null;
     const marked = this.mutate(runId, run => {
@@ -1618,7 +1717,17 @@ export class Workflow {
       return ops.map(op => op.id);
     }, { active: false });
     const stops = marked.length ? this.drainStops(runId).filter(x => marked.includes(x.operationId)) : [];
-    return { dispatchId, operations: marked, stops, settled: stops.length > 0 && stops.every(x => x.executionSettled) };
+    // Orca refusing to stop a Dispatch it already failed because it is not active means nothing runs there: settle it
+    // so the member counts as interrupted, instead of leaving it "running" with no way on.
+    const inactive = stops.filter(x => !x.executionSettled && x.stop?.code === 'dispatch_inactive').map(x => x.operationId);
+    if (inactive.length) this.mutate(runId, run => { for (const id of inactive) { run.operations[id].state = 'settled'; run.operations[id].stopRequested = false; } }, { active: false });
+    return { dispatchId, operations: marked, stops, settled: stops.length > 0 && stops.every(x => x.executionSettled || inactive.includes(x.operationId)) };
+  }
+  // Messages whose recipient Orca still reports as starting after the readyBy it promised: nobody else looks again.
+  overdueStarts(runId, now = Date.now()) {
+    const run = this.run(runId);
+    return run.messages.filter(x => x.state === 'awaiting-start' && Date.parse(x.receipt?.readyBy) < now).map(x => ({ messageId: x.id, to: x.to,
+      role: run.members[x.to]?.role || null, work: x.work, dispatchId: x.receipt?.dispatchId || null, blockedReason: x.receipt?.blockedReason || null, readyBy: x.receipt.readyBy }));
   }
   interrupted(runId) {
     return interruptedMembers(this.run(runId)).map(({ member, operation, wakeFailed }) => ({ memberId: member.id, role: member.role, position: member.position,
@@ -1645,16 +1754,22 @@ export class Workflow {
         nativeState: operation.interrupted.state, stage: operation.interrupted.stage };
       const replace = () => {
         const started = this.replace(runId, member.id, { spec: reviveNotice(this.run(runId), member, operation, true), generation: item?.generation }, { revive: true });
-        return { ...row, action: 'replace', state: started.confirmed === false ? 'unknown' : 'started', replacement: started.member?.id || null };
+        return { ...row, action: 'replace', state: started.confirmed === false ? 'unknown' : 'started', replacement: started.member?.id || null, carrier: started.operation?.id || null };
+      };
+      const carried = undelivered(run, member).map(x => x.id);
+      // The carrying operation is recorded; whether the text arrived is read from it later (see undelivered).
+      const markCarried = ({ carrier, ...result }) => {
+        if (carried.length && carrier) this.mutate(runId, saved => { for (const x of saved.messages) if (carried.includes(x.id)) x.notSent.carriedBy = carrier; }, { active: false });
+        return result;
       };
       try {
-        if (wakeFailed) return replace();
+        if (wakeFailed) return markCarried(replace());
         const sent = this.message(runId, member.id, operation.work || undefined, reviveNotice(run, member, operation, false), undefined, item?.generation, 'revive');
-        return { ...row, action: 'wake', state: sent.state, ...(sent.startUnverified ? { startUnverified: sent.startUnverified } : {}) };
+        return markCarried({ ...row, action: 'wake', state: sent.state, carrier: sent.id || null, ...(sent.startUnverified ? { startUnverified: sent.startUnverified } : {}) });
       } catch (error) {
         // Orca refused the wake-up with no effect: the same member cannot be reopened, so hand its duty to a new one now.
         const refused = !wakeFailed && Object.values(this.run(runId).operations).some(op => op.revive && op.memberId === member.id && op.state === 'refused' && op.sequence > operation.sequence);
-        if (refused) { try { return { ...replace(), wakeError: error.message }; } catch (failure) { return { ...row, action: 'replace', state: 'failed', error: failure.message, wakeError: error.message }; } }
+        if (refused) { try { return markCarried({ ...replace(), wakeError: error.message }); } catch (failure) { return { ...row, action: 'replace', state: 'failed', error: failure.message, wakeError: error.message }; } }
         return { ...row, action: wakeFailed ? 'replace' : 'wake', state: 'failed', error: error.message };
       }
     });

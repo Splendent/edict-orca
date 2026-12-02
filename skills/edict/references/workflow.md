@@ -44,9 +44,9 @@ edict work add --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --spec-file /
 }
 ```
 
-新項目自動從 generation 1 開始。reads／writes 是專案相對檔案或目錄，可用單獨 `*`，不接受 glob 或越出專案的路徑。resources 是明確互斥資源名稱；所有後續範圍必須是需求授權的子集。
+新項目自動從 generation 1 開始。reads／writes 是專案相對檔案或目錄，可用單獨 `*`，不接受 glob 或越出專案的路徑。resources 是明確互斥資源名稱；方案與委派的 writes 和 resources 必須是需求授權的子集。
 
-需求的 reads／extraReads 是唯一的讀取授權：方案與委派的 reads 只要在需求授權內即可，委派不受方案列出的較窄 reads 限制。一般讀取不占用檔案，不阻擋其他代理寫入；只有 `verification` 委派的 reads 在執行期間占用，確保驗證時輸入不被改寫。writes 是寫入占用：同一實體檔案同時只能有一位寫入者。resources 是互斥占用，委派只占用它明確列出的資源；省略時為空，不沿用方案。
+reads／extraReads 是宣告，不會傳給 Orca 或代理，也不檢查是否在需求範圍內；方案與委派可依實際需要宣告。一般讀取不占用檔案，不阻擋其他代理寫入；只有 `verification` 委派的 reads 在執行期間占用，確保驗證時輸入不被改寫。writes 是寫入占用：同一實體檔案同時只能有一位寫入者。resources 是互斥占用，委派只占用它明確列出的資源；省略時為空，不沿用方案。
 
 ### 讀取其他工作樹（extraReads）
 
@@ -56,7 +56,7 @@ edict work add --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --spec-file /
 {"extraReads":[{"root":"C:/Users/USER/orca/workspaces/vampire-web/poe-gems-batch1","reads":["src","public"]}]}
 ```
 
-root 必須是既有目錄的絕對路徑（Windows 須含磁碟代號或 UNC）；工具以實際路徑保存；同一目錄的多筆項目合併，比對子集時以實體目錄識別，因此 UNC（例如 `\\localhost\C$\...`）與磁碟代號寫法指向同一目錄時視為相同根目錄。reads 相對該根目錄，規則與專案 reads 相同，不接受 `..`、絕對路徑或 glob。方案的 extraReads 省略時沿用需求，委派省略時沿用方案；方案與委派的每個根目錄及其 reads 都必須在需求授權內。`verification` 委派的 extraReads 與專案 reads 一起計入讀取占用，以實體路徑比對：其他操作正在寫入該工作樹（例如以 `path:` 派工到該目錄）的重疊路徑時拒絕派工，範圍不重疊時可並行；其他階段的 extraReads 不占用。extraReads 只授權讀取；writes 仍只限該委派的單一工作樹（current、new-child 或 `path:`）。
+root 必須是既有目錄的絕對路徑（Windows 須含磁碟代號或 UNC）；工具以實際路徑保存；同一目錄的多筆項目合併，比對子集時以實體目錄識別，因此 UNC（例如 `\\localhost\C$\...`）與磁碟代號寫法指向同一目錄時視為相同根目錄。reads 相對該根目錄，規則與專案 reads 相同，不接受 `..`、絕對路徑或 glob。方案的 extraReads 省略時沿用需求，委派省略時沿用方案。`verification` 委派的 extraReads 與專案 reads 一起計入讀取占用，以實體路徑比對：其他操作正在寫入該工作樹（例如以 `path:` 派工到該目錄）的重疊路徑時拒絕派工，範圍不重疊時可並行；其他階段的 extraReads 不占用。extraReads 只授權讀取；writes 仍只限該委派的單一工作樹（current、new-child 或 `path:`）。
 
 ### git 中繼資料資源（git:）
 
@@ -86,7 +86,7 @@ edict work amend --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-00
 
 JSON 只接受 generation、resources、reads、extraReads、reason，三個範圍欄位至少提供一項，省略的欄位不變。resources 為修訂後的完整清單，可任意取代。reads 與 extraReads 也是修訂後的完整清單，但只能擴大：新的 reads 必須涵蓋目前每個 reads，extraReads 必須保留目前每個根目錄並涵蓋其 reads，縮小一律拒絕。JSON 帶 writes 時拒絕；需要新的寫入範圍時建立新工作項目（`control restart` 保留原 writes，不能用來改寫入範圍）。以下情況拒絕且不改資料：呼叫者不是原對話、generation 與目前世代不符、項目已 Done 或已取消、Run 已取消或停用。內容與目前需求相同的欄位視為未修訂；全部相同時回傳 `amendment: null`，不變更需求、方案或核可，也不寫入 history。暫停中的項目或 Run 仍可修訂。
 
-修訂後目前方案仍在授權內時（擴大 reads／extraReads，或新的 resources 仍包含方案使用的每個資源），方案、門下核可、revision、在途 executor 與已交付成果全部保留，委派可立即使用擴大後的讀取授權。新的 resources 不再包含方案使用的資源時，修訂會清除目前方案並遞增 revision，原有門下核可隨之失效；舊方案的 executor 之後提交的成果只封存，不計入交付，中書須依修訂後的需求重新 `work plan`，門下重新審查後才能派工。這種會清除方案的修訂，在本世代仍有在途或結果未確認的 executor 操作，或已有交付成果（已提交 work result 的 implementation，含已結束者）時拒絕；此時保留方案使用的資源，或以 `control cancel`／`restart` 重新授權。修訂內容（`changes` 內各欄位的原值與新值、原因、被清除的方案 digest，未清除時為 null）記錄在 `work show` 的 `history`。v0.4.0-beta.7 寫入的修訂紀錄格式為 `{field, from, to}`（只有 resources），v0.4.0-beta.8 起為 `{changes}`；既有資料可能同時含兩種格式，讀取時兩者都要處理。
+修訂後目前方案仍在授權內時（擴大 reads／extraReads，或新的 resources 仍包含方案使用的每個資源），方案、門下核可、revision、在途 executor 與已交付成果全部保留，擴大後的 reads 只改變宣告。新的 resources 不再包含方案使用的資源時，修訂會清除目前方案並遞增 revision，原有門下核可隨之失效；舊方案的 executor 之後提交的成果只封存，不計入交付，中書須依修訂後的需求重新 `work plan`，門下重新審查後才能派工。這種會清除方案的修訂，在本世代仍有在途或結果未確認的 executor 操作，或已有交付成果（已提交 work result 的 implementation，含已結束者）時拒絕；此時保留方案使用的資源，或以 `control cancel`／`restart` 重新授權。修訂內容（`changes` 內各欄位的原值與新值、原因、被清除的方案 digest，未清除時為 null）記錄在 `work show` 的 `history`。v0.4.0-beta.7 寫入的修訂紀錄格式為 `{field, from, to}`（只有 resources），v0.4.0-beta.8 起為 `{changes}`；既有資料可能同時含兩種格式，讀取時兩者都要處理。
 
 root 以無 work 的三次 ensure 建立平行頭領：
 
@@ -99,10 +99,10 @@ edict team ensure shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" -
 `/tmp/edict-head-empty.json`：
 
 ```json
-{"spec":"依本角色指引讀取 work show。尚未授予工作 scope 時只等待合法業務交接，不審查、不派實作，不自行建立另一位三省頭領。"}
+{"spec":"依本角色指引讀取 work show。收到合法業務交接前只等待，不審查、不派實作，不自行建立另一位三省頭領。"}
 ```
 
-保存三次回應的 `member.id`、`member.dispatchId` 及 `operation.id`。中書 scope 為 `*`，門下與尚書為 `[]`；root 啟動不替它們授予具體業務。後續中書／門下只 grant 既有頭領，不改其原生 creator。若尚未有空頭領，透過原生 ask 請 root 建立，不由中書再巢狀建立，避免增加原生深度。
+保存三次回應的 `member.id`、`member.dispatchId` 及 `operation.id`。三省頭領的 scope 都是 `*`，不需要逐項授予；業務以 team send 交接。若尚未有空頭領，透過原生 ask 請 root 建立，不由中書再巢狀建立，避免增加原生深度。
 
 ## 中書方案與門下放行
 
@@ -146,14 +146,9 @@ edict work plan --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001
 - 需要合併多份輸出時，另列一個整合子工作，相依所有被合併的子工作。
 - 目前共用 EDICT_HOME 同時最多 3 位 executor；超過時分工表標示批次順序，不因名額而合併成單一作者。
 
-中書用 `/tmp/edict-head-work.json` 授予既有門下 scope；該檔也供核可後授予尚書使用：
-
-```json
-{"generation":1,"spec":"處理 W-001 的目前核定階段；讀取完整需求、方案及證據，不擴大授權。"}
-```
+中書以 team send 把方案交給既有門下審查：
 
 ```sh
-edict team ensure menxia --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-head-work.json
 edict team send "$EDICT_MENXIA_MEMBER_ID" --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-review-message.json
 ```
 
@@ -188,10 +183,9 @@ edict review record --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W
 
 ## 尚書與各部派工
 
-核可後由中書或門下授予既有尚書工作，再用 team send 送出交接：
+核可後由中書或門下用 team send 交接給既有尚書：
 
 ```sh
-edict team ensure shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-head-work.json
 edict team send "$EDICT_SHANGSHU_MEMBER_ID" --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-execution-message.json
 ```
 
@@ -201,7 +195,11 @@ edict team send "$EDICT_SHANGSHU_MEMBER_ID" --session "$EDICT_SESSION_ID" --run 
 {"generation":1,"kind":"handoff","body":"W-001 的目前方案已經門下核可。請按 work show 的有效決策管理實作、刑部驗收與必要整合，最後送門下確認結案。"}
 ```
 
-尚書建立必要部門頭領，不預開所有六部：
+尚書建立必要部門頭領，不預開所有六部。`/tmp/edict-head-work.json`：
+
+```json
+{"generation":1,"spec":"處理 W-001 的目前核定階段；讀取完整需求、方案及證據，不擴大授權。"}
+```
 
 ```sh
 edict team ensure bingbu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-head-work.json

@@ -266,7 +266,8 @@ export class NativeRuntime {
     try { data = this.call(sendArgs(runId, dispatchId, body, requestId)); }
     catch (error) {
       // Like start(): a send that reopened the Dispatch as a follow-up can exit non-zero (turn start unobserved,
-      // agent still starting) while returning ok:true with the new Task/Dispatch pair. The message was delivered.
+      // agent still starting, or failed before the input) while returning ok:true with the new Task/Dispatch pair.
+      // The receipt is kept as is; workflow's inputOutcome decides from its effects whether the text reached the agent.
       const result = error.receipt?.ok === true ? error.receipt.result : null;
       if (!result || !validId(result.dispatchId) || !validId(result.taskId) || result.runId !== runId) throw error;
       data = { ...result, sendUnverified: true };

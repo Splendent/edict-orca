@@ -4,7 +4,7 @@
 
 ## 啟動與資源
 
-root 先用 run open 建立 Run，再以無 work 的 team ensure 建立中書、門下、尚書三個平行頭領。門下與尚書先沒有業務 scope；中書保存 plan 後 grant 門下，門下核可後 grant 尚書。grant 既有頭領不另開原生 helper；另以 team send 交接。缺少原 root 空頭領時應 ask root，不由中書巢狀建立尚書。
+root 先用 run open 建立 Run，再以無 work 的 team ensure 建立中書、門下、尚書三個平行頭領。三省頭領的 scope 都是 `*`，不需要逐項授予；中書保存 plan 後以 team send 交給門下，門下核可後交給尚書。六部頭領由尚書以 `team ensure <部門> --work` 指派工作項目。缺少原 root 空頭領時應 ask root，不由中書巢狀建立尚書。
 
 原生深度至少 3：root 到三省頭領為第 1 層，尚書到部尚書為第 2 層，部尚書到郎中為第 3 層。使用者在 Settings → Orchestration → Nested worker depth 確認。Edict 不自行修改 App 設定；深度不足、額度不足或能力不支援時，保留真實錯誤與操作，不增加深度、重開 Run 或換供應商繞過。
 
@@ -73,6 +73,15 @@ edict relay --run "$EDICT_RUN_ID" --session "$EDICT_SESSION_ID" --once --log /ab
 
 每則自動嘗試最多一次，嘗試紀錄與 forward 准入在同一交易保存，因此多個 relay 或程序重啟不重複送達。stdout 與可選的 JSONL 紀錄包含 messageId（原訊息）、forwardedMessageId（Edict 新訊息）、nativeMessageId（收據若有）、state、originalState、manualRequired 與錯誤。成功記錄「已由 relay 轉送 <新 id>」，不額外通知或喚醒寄件頭領。拒絕或結果未知時保留 forward 既有狀態與證據，不自動重試；manualRequired=true 交人工核對。明確拒絕後原訊息保留 owner-required；未知結果保留 forwarding 及未知操作，先由原發起身分 recover 核對，禁止直接重送。准入檢查失敗也保存一次嘗試，原訊息狀態不變。已嘗試過的訊息在同一個 relay 程序內只記錄嘗試結果與一次 skipped 列；狀態或錯誤改變時才再記錄，manualRequired 與結束碼不受影響。
 
+訊息是否送達依 Orca 收據的 effects 判定：有 `dispatch_input` 且 state 為 accepted（或是送進仍開啟 Dispatch 的純訊息收據）才算送達。收據帶有 Task／Dispatch 但沒有這一項時：
+
+- Orca 已判定失敗（例如 terminal_create「nothing was sent」、agent_readiness「agent-update-prompt」）：訊息記為 refused 並以 notSent 保存階段與原因，回傳 state `not-sent`（不算需要人工處理）。收件成員的這個 Dispatch 立即結算為派工中斷，由 relay 自動恢復（terminal_create 直接換新成員，其他階段先叫回）。轉送的原訊息回到 owner-required 並清除嘗試紀錄，成員恢復後由 relay 再轉送給接手成員；直接發出的訊息由恢復通知附上全文，不需重送。
+- 收件 Dispatch 仍在啟動（starting／awaiting_agent，例如停在 hooks 審查提示）：訊息記為 `awaiting-start`，轉送的原訊息維持 forwarding，不算需要人工處理。之後 relay 的 settle 依 Orca 的 Dispatch 狀態改為送達（代理已開始）或未送出（失敗、放棄或停止）；超過收據的 readyBy 仍在啟動時通知太子。
+
+team send、delegate、team ensure 或 replace 的回應帶 `openQuestion` 時，表示呼叫者自己的某位下屬以 Orca ask 提問、尚未得到回覆；先用 `orca orchestration check` 讀收件匣並回覆，該下屬才會繼續。
+
+先前版本依 Task／Dispatch 就記為送達的訊息，操作仍在執行時由 relay 每輪依 effects 重新判定；操作已結束的，由原發起者對該操作執行 recover 改正。
+
 無法再轉送的訊息（例如內容已由人工轉達）由原對話結案；目標成員已換手的訊息由 relay 或 team forward 改送接手成員，不需結案：
 
 ```sh
@@ -85,7 +94,7 @@ relay 每輪結束時在 EDICT_HOME/relay 寫入心跳（程序 ID、時間、�
 
 1. settle：讀取原生 worker 清單，把原生已結束（與 `sync` 相同的判定）但 Edict 尚未 settled 的操作標記為 settled，釋放 executor 名額。沒有操作需要改變時不寫入狀態檔。`sync` 另外處理停止請求與分頁顯示，relay 不做這兩項。已知風險：頭領的續辦若沿用同一個 dispatchId，可能依上一輪的原生 completed 狀態被標記為 settled；executor 不受影響，因為 executor 續辦一律取得新的 dispatchId。
 2. 轉送 owner-required 訊息，規則如上。
-3. 檢查在途 Dispatch 是否卡住：讀取代理終端的輸出與目前畫面，回報 `draft`（派工提示停在輸入框未送出）、`update-prompt`（Codex 的 Update available 提示）、`hooks-review`（Codex 的 hooks 審查提示 Review hooks；信任 hooks 是安全決定，relay 通知太子請使用者決定，不代為選擇）、`approval`（代理等待工具核准或人工回答；不代為核准）、`menu-prompt`（其他選單或確認提示，或 Orca 回報的待人工回應）、`native-failed`（Orca 已判定此 Dispatch 失敗或放棄，例如停在啟動提示的 agent_readiness 失敗，Edict 仍記為執行中並占用名額；relay 對同一 Dispatch 只執行一次原生停止，停止確認後該操作 settled 並記為中斷，由第 4 步的中斷通知指名 `edict revive`；停止未確認時保留占用並請原對話 sync 核對）與 `idle`（代理存活、Orca 回報閒置、終端超過 10 分鐘沒有輸出、沒有上述提示，且沒有它發出仍在進行的派工；常見於代理在等一個已結束的指令；只回報、不送出）。relay 預設解除派工提示停在輸入框的情況，條件與 `--unstick` 相同：只在 liveness=live、輸入框內容屬於本 Dispatch 的派工提示（Orca 派工前言或喚醒訊息、Edict 工作說明開頭或該成員的 spec）、畫面沒有更新、選單或待人工回應提示時，於送出前重新讀取終端並送一個 CR；同一 Dispatch 的同一派工提示最多送一次；此紀錄保存在 Run，relay 重啟或 `--once` 反覆呼叫都不會再送。其他情況（含已送過 CR 仍停住、更新或選單提示、閒置，以及讀不到代理終端）除了寫入紀錄，也發一則提醒到太子收件匣。`stalls` 指令預設只讀，加 `--unstick` 才送出。單次檢查可用 `edict stalls --run <RunID> --session <ID> [--unstick]`。
+3. 檢查在途 Dispatch 是否卡住：讀取代理終端的輸出與目前畫面，回報 `draft`（派工提示停在輸入框未送出）、`update-prompt`（Codex 的 Update available 提示）、`hooks-review`（Codex 的 hooks 審查提示 Review hooks；信任 hooks 是安全決定，relay 通知太子請使用者決定，不代為選擇）、`approval`（代理等待工具核准或人工回答；不代為核准）、`menu-prompt`（其他選單或確認提示，或 Orca 回報的待人工回應）、`native-failed`（Orca 已判定此 Dispatch 失敗或放棄，例如停在啟動提示的 agent_readiness 失敗，Edict 仍記為執行中並占用名額；relay 對同一 Dispatch 只執行一次原生停止，停止確認、或 Orca 回覆 dispatch_inactive（已不在執行）時，該操作 settled 並記為中斷，由第 4 步自動恢復；其他停止未確認時保留占用，通知太子請人結束該終端的代理，Orca 回報結束後即結算並自動恢復）與 `idle`（代理存活、Orca 回報閒置、終端超過 10 分鐘沒有輸出、沒有上述提示，且沒有它發出仍在進行的派工；常見於代理在等一個已結束的指令；只回報、不送出）。relay 預設解除派工提示停在輸入框的情況，條件與 `--unstick` 相同：只在 liveness=live、輸入框內容屬於本 Dispatch 的派工提示（Orca 派工前言或喚醒訊息、Edict 工作說明開頭或該成員的 spec）、畫面沒有更新、選單或待人工回應提示時，於送出前重新讀取終端並送一個 CR；同一 Dispatch 的同一派工提示最多送一次；此紀錄保存在 Run，relay 重啟或 `--once` 反覆呼叫都不會再送。其他情況（含已送過 CR 仍停住、更新或選單提示、閒置，以及讀不到代理終端）除了寫入紀錄，也發一則提醒到太子收件匣。`stalls` 指令預設只讀，加 `--unstick` 才送出。單次檢查可用 `edict stalls --run <RunID> --session <ID> [--unstick]`。
 4. 自動恢復與中斷通知：relay 對回合沒有完成就結束的成員（見下方「派工中斷與 revive」）自動執行 revive，並通知太子已恢復哪些成員。每位原成員最多自動叫回 1 次、自動替換 1 次，替換出的新成員沿用剩下的次數，因此 Orca 持續失敗時不會無限開新成員；停在 hooks 審查提示的派工需要使用者決定，不自動恢復。自動恢復用完、需要人決定或自動恢復失敗的成員，每個 Dispatch 在整個 Run 只通知一次，請原對話處理原因後執行 `edict revive`。
 5. 太監提醒：距上次提醒已超過 `--remind-interval <分鐘>`（預設 30，0 停用）時，以 Orca `orchestration send --to run:<RunID>` 把提醒送到原對話收件匣，並把本次時間、待處理事項鍵值與狀態序號記錄在 Run 的 `taijian` 欄位，因此程序重啟或 `--once` 都沿用同一節奏。提醒內容：Run 目標（`run open --objective`）與各工作項目狀態，供太子核對主軸；等待太子核可或驗收（Review）、需要轉送（owner-required）或需要 recover（unknown）的事項；自上次提醒後仍未處理的事項與「狀態序號沒有變化」的警示；沒有執行中的 executor 也沒有待處理事項但仍有未完成項目時提示推進；以及 `edict remind add --text` 加入的額外提醒。太監只讀取狀態，不派工、不轉送、不決策；送達失敗只記錄，不重試。`edict remind show` 可預覽內容而不送出，`remind list` 列出額外提醒與上次提醒紀錄，`remind remove --id` 移除。
 
@@ -97,7 +106,7 @@ JSONL 每列都有 `at` 與 `runId`。轉送結果列沒有 `type` 欄位，欄�
 - `interrupted`：members 列出本輪新發現、不再自動恢復的中斷成員（memberId、role、position、title、work、dispatchId、nativeState、stage、wakeFailed）。
 - `alert`：kind（`stall`、`stall-error`、`forward`、`revived` 或 `interrupted`）、delivered、body（送到太子收件匣的提醒原文），送達失敗另有 error 與 code。relay 對需要人工處理的轉送（refused 或 unknown）、無法自動解除的卡住及讀不到的代理終端，各發一則提醒；同一事項（同一訊息的同一狀態與錯誤，或同一 Dispatch 的同一組發現；閒置以閒置起點區分，代理有新輸出後再次閒置會另發一則）在整個 Run 只提醒一次，紀錄保存在 Run 的 `relayMarks`，因此不受 `--remind-interval 0`、relay 重啟或 `--once` 影響。送達失敗只記錄、不重試。
 - `reminder`：at、objective、items（id、title、status）、attention（key、text）、findings、reminders、keys、sequence、body（送出的全文）與 delivery（`{delivered:true, messageId}` 或 `{delivered:false, error, code}`）。
-- `round-error`：phase（settle、relay、stalls、interrupted、remind 或 heartbeat）、error、code。只有無法連線 Orca 的錯誤（Orca 啟動失敗，例如重啟期間的 `spawnSync orca ENOENT`；回應無法解析；連線被拒或無法使用的錯誤碼）會記錄後於下一輪繼續；Orca 回傳的語意錯誤（例如 Run 已在 Orca 結束）、本輪已嘗試轉送後才發生的錯誤、Run 已封存、非 owner 與程式錯誤直接結束 relay。
+- `round-error`：phase（settle、relay、stalls、interrupted、remind 或 heartbeat）、error、code。任何錯誤都只結束該輪，下一輪依間隔重試；已嘗試過的轉送保留嘗試紀錄，不會重送。無法連線 Orca 以外的錯誤另外通知太子一次。relay 只在 Run 已封存或本對話不再是 owner 時結束，並記一列 `stopped`。有 round-error 的一輪不更新心跳，所以 Orca 連不上時，送訊者會看到 relay 不在執行並直接通知太子。發給太子的通知在收件匣確認收到後才記為已發，送出失敗的下一輪重送。
 
 結束碼：有 manualRequired 的轉送結果或任何 round-error 時為 1，其餘為 0。stall 發現不影響結束碼。
 

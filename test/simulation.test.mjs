@@ -179,10 +179,8 @@ test('a member whose wake-up fails again is replaced by the root on the next rev
   const { bingbu } = midTurnRestart(s, { executor: false });
   orca.faults.followUpReadiness = true;
   const first = w.revive(runId);
-  assert.equal(first.members[0].action, 'wake');
-  assert.ok(first.members[0].startUnverified, 'the wake-up start was not confirmed');
-  // The relay stops the failed wake-up, which leaves bingbu interrupted again.
-  await s.relayRound();
+  // Orca failed the reopened Dispatch at agent_readiness before the notice went in: nothing was sent.
+  assert.deepEqual([first.members[0].action, first.members[0].state], ['wake', 'not-sent']);
   assert.deepEqual(w.interrupted(runId).map(x => [x.memberId, x.wakeFailed]), [[bingbu, true]]);
   const second = w.revive(runId);
   assert.deepEqual(second.members.map(x => [x.memberId, x.action, x.state]), [[bingbu, 'replace', 'started']]);
@@ -206,12 +204,49 @@ test('a forward whose follow-up Orca fails at terminal_create stops blocking: th
   assert.equal(sent.state, 'owner-required');
   orca.faults.followUpTerminalCreate = true;
   await s.relayRound();
-  await s.relayRound();
-  // The forward was accepted, but its Dispatch never got a terminal: it settles as interrupted instead of running forever.
-  // Reopening the same conversation would fail the same way, so the relay replaces the member without a wake-up.
+  // Orca returned the follow-up pair but "nothing was sent": the forward is not delivered and the message waits again.
+  // The failed Dispatch ends as interrupted at once; reopening the same conversation would fail the same way, so the
+  // same round's revive replaces the member without a wake-up.
+  let run = w.run(runId);
+  const first = run.messages.find(x => x.forwardOf === sent.messageId);
+  assert.deepEqual([first.state, first.notSent.stage, run.messages.find(x => x.id === sent.messageId).state], ['refused', 'terminal_create', 'owner-required']);
   assert.deepEqual(w.interrupted(runId), []);
-  assert.ok(w.run(runId).members[menxia].replacedBy);
+  assert.ok(run.members[menxia].replacedBy);
+  assert.equal(run.messages.filter(x => x.forwardOf === sent.messageId).length, 1);
   assert.ok(orca.inbox.some(x => /已自動恢復.*menxia.*terminal_create.*由新成員接手/s.test(x.body)));
+  await s.relayRound();
+  run = w.run(runId);
+  const second = run.messages.filter(x => x.forwardOf === sent.messageId).at(-1);
+  assert.deepEqual([second.state, second.to, run.messages.find(x => x.id === sent.messageId).state], ['delivered', run.members[menxia].replacedBy, 'delivered']);
+});
+
+test('recover corrects a forward that an earlier version recorded as delivered although Orca sent nothing', async t => {
+  const s = world(t), { w, runId, root, as, done, orca } = s;
+  root();
+  w.add(runId, { id: 'W-001', title: 'feature', requirement: 'Implement', reads: ['src'], writes: ['src'], acceptance: ['works'] });
+  const zhongshu = w.launch(runId, 'zhongshu', 'head', undefined, { spec: 'Plan' }).member.id;
+  const menxia = w.launch(runId, 'menxia', 'head', undefined, { spec: 'Review' }).member.id;
+  done(zhongshu); done(menxia);
+  as(zhongshu);
+  w.plan(runId, 'W-001', { generation: 1, description: 'Write src/out.txt', reads: ['src'], writes: ['src'], acceptance: ['works'] });
+  w.launch(runId, 'menxia', 'head', 'W-001', { spec: 'Review W-001', generation: 1 });
+  const sent = w.message(runId, menxia, 'W-001', 'Please review', undefined, 1);
+  orca.faults.followUpTerminalCreate = true;
+  await s.relayRound();
+  // What run_196d0722f532 stored: the forward and its original marked delivered, the receipt saying nothing was sent.
+  const forward = w.run(runId).messages.find(x => x.forwardOf === sent.messageId);
+  w.mutate(runId, run => {
+    const message = run.messages.find(x => x.id === forward.id), original = run.messages.find(x => x.id === sent.messageId);
+    delete message.notSent; message.state = 'delivered';
+    Object.assign(original, { state: 'delivered', forwardedBy: forward.id });
+    Object.assign(run.operations[sent.messageId], { state: 'forwarded', supersededBy: forward.id });
+  });
+  orca.request = () => ({ state: 'completed', receipt: forward.receipt });
+  root(); w.recover(runId, forward.id);
+  const run = w.run(runId);
+  assert.equal(run.messages.find(x => x.id === forward.id).state, 'refused');
+  assert.equal(run.messages.find(x => x.id === sent.messageId).state, 'owner-required');
+  assert.equal(run.operations[sent.messageId].state, 'owner-required');
 });
 
 test('only the root can wake an interrupted member, and only an interrupted one', t => {
@@ -223,7 +258,7 @@ test('only the root can wake an interrupted member, and only an interrupted one'
   assert.throws(() => w.message(runId, finished[0], undefined, 'wake', undefined, undefined, 'revive'), /只有原對話可以叫回/);
 });
 
-test('a reopened Dispatch that Orca fails on the hooks prompt is stopped, the human is asked, and the Run still closes', async t => {
+test('a forward whose recipient waits on the hooks prompt is not delivered until the agent starts, and the human is asked', async t => {
   const s = world(t), { w, runId, root, as, done, orca, proof } = s;
   root();
   w.add(runId, { id: 'W-001', title: 'feature', requirement: 'Implement', reads: ['src'], writes: ['src'], acceptance: ['works'] });
@@ -232,23 +267,84 @@ test('a reopened Dispatch that Orca fails on the hooks prompt is stopped, the hu
   done(zhongshu); done(menxia);
   as(zhongshu);
   const plan = w.plan(runId, 'W-001', { generation: 1, description: 'Write src/out.txt', reads: ['src'], writes: ['src'], acceptance: ['works'] });
-  w.launch(runId, 'menxia', 'head', 'W-001', { spec: 'Review W-001', generation: 1 });
   const sent = w.message(runId, menxia, 'W-001', 'Please review', undefined, 1);
   assert.equal(sent.state, 'owner-required');
-  // The coordinator's forward reopens menxia, whose new agent stops on the hooks review prompt.
+  // The coordinator's forward reopens menxia, whose new agent stops on the hooks review prompt (starting/awaiting_agent).
+  orca.faults.followUpHooks = true;
+  await s.relayRound();
+  let run = w.run(runId);
+  const forward = run.messages.find(x => x.forwardOf === sent.messageId);
+  assert.deepEqual([forward.state, run.messages.find(x => x.id === sent.messageId).state], ['awaiting-start', 'forwarding']);
+  assert.ok(orca.inbox.some(x => /需要你決定.*hooks 審查/s.test(x.body)), 'the human is asked about the hooks review');
+  assert.ok(!orca.inbox.some(x => /轉送需要人工處理/.test(x.body)), 'a forward waiting for its recipient to start is not a manual case');
+  // The human trusts the hooks; the agent starts and Orca puts the message in.
+  orca.startReady(forward.receipt.dispatchId);
+  await s.relayRound();
+  run = w.run(runId);
+  assert.deepEqual([run.messages.find(x => x.id === forward.id).state, run.messages.find(x => x.id === sent.messageId).state], ['delivered', 'delivered']);
+  assert.equal(run.messages.filter(x => x.forwardOf === sent.messageId).length, 1);
+  as(menxia); const review = w.review(runId, 'W-001', { generation: 1, kind: 'plan-approval', digest: plan.digest, verdict: 'approved', evidence: [proof] });
+  assert.equal(review.verdict, 'approved');
+});
+
+test('a forward Orca fails at agent_readiness wakes the member, then reaches it', async t => {
+  const s = world(t), { w, runId, root, as, done, orca } = s;
+  root();
+  w.add(runId, { id: 'W-001', title: 'feature', requirement: 'Implement', reads: ['src'], writes: ['src'], acceptance: ['works'] });
+  const zhongshu = w.launch(runId, 'zhongshu', 'head', undefined, { spec: 'Plan' }).member.id;
+  const menxia = w.launch(runId, 'menxia', 'head', undefined, { spec: 'Review' }).member.id;
+  done(zhongshu); done(menxia);
+  as(zhongshu);
+  w.plan(runId, 'W-001', { generation: 1, description: 'Write src/out.txt', reads: ['src'], writes: ['src'], acceptance: ['works'] });
+  const sent = w.message(runId, menxia, 'W-001', 'Please review', undefined, 1);
   orca.faults.followUpReadiness = true;
   await s.relayRound();
+  let run = w.run(runId);
+  assert.equal(run.messages.find(x => x.forwardOf === sent.messageId).notSent.stage, 'agent_readiness');
+  assert.ok(!run.members[menxia].replacedBy, 'agent_readiness is woken first, not replaced');
+  assert.ok(orca.inbox.some(x => /已自動恢復.*menxia.*agent_readiness.*叫回原成員/s.test(x.body)));
   await s.relayRound();
-  const asked = orca.inbox.find(x => /需要你決定.*hooks 審查/s.test(x.body));
-  assert.ok(asked, 'the human is asked about the hooks review');
-  assert.match(asked.body, /已停止.*edict revive/s);
-  assert.ok(orca.inbox.some(x => /派工中斷：menxia/.test(x.body)), 'the stopped member is reported as interrupted');
-  // The failed Dispatch was stopped and settled, so the root (menxia's supervisor) can replace it.
-  root(); const fresh = w.replace(runId, menxia, { spec: 'Take over the review' }).member.id;
-  // zhongshu resends to the member it knows; it reaches the replacement, which is still running.
-  as(zhongshu); const again = w.message(runId, menxia, 'W-001', 'Please review', undefined, 1);
-  assert.equal(again.state, 'delivered');
-  assert.equal(again.to, fresh);
-  as(fresh); const review = w.review(runId, 'W-001', { generation: 1, kind: 'plan-approval', digest: plan.digest, verdict: 'approved', evidence: [proof] });
-  assert.equal(review.verdict, 'approved');
+  run = w.run(runId);
+  assert.deepEqual([run.messages.filter(x => x.forwardOf === sent.messageId).at(-1).state, run.messages.find(x => x.id === sent.messageId).state], ['delivered', 'delivered']);
+});
+
+test('a direct message Orca never sent is carried in the replacement start notice', async t => {
+  const s = world(t), { w, runId, root, as, done, orca, proof } = s;
+  root();
+  w.add(runId, { id: 'W-001', title: 'feature', requirement: 'Implement', reads: ['src'], writes: ['src'], acceptance: ['works'] });
+  const zhongshu = w.launch(runId, 'zhongshu', 'head', undefined, { spec: 'Plan' }).member.id;
+  const menxia = w.launch(runId, 'menxia', 'head', undefined, { spec: 'Review' }).member.id;
+  const shangshu = w.launch(runId, 'shangshu', 'head', undefined, { spec: 'Dispatch' }).member.id;
+  for (const id of [zhongshu, menxia, shangshu]) done(id);
+  as(zhongshu); const plan = w.plan(runId, 'W-001', { generation: 1, description: 'Write src/out.txt', reads: ['src'], writes: ['src'], acceptance: ['works'] });
+  as(menxia); w.review(runId, 'W-001', { generation: 1, kind: 'plan-approval', digest: plan.digest, verdict: 'approved', evidence: [proof] });
+  as(shangshu); const bingbu = w.launch(runId, 'bingbu', 'head', 'W-001', { spec: 'Implement', generation: 1 }).member.id;
+  as(bingbu); const worker = w.launch(runId, 'bingbu', 'executor', 'W-001', { spec: 'Write src/out.txt', generation: 1 }).member.id;
+  done(worker);
+  orca.faults.followUpTerminalCreate = true;
+  as(bingbu); const sent = w.message(runId, worker, 'W-001', 'Also handle the empty input case', undefined, 1);
+  assert.equal(sent.state, 'not-sent');
+  await s.relayRound();
+  assert.ok(w.run(runId).members[worker].replacedBy, 'terminal_create replaces the executor');
+  const start = orca.log.findLast(x => x.kind === 'start');
+  assert.match(start.spec, /Orca 沒有送出（terminal_create）[\s\S]*Also handle the empty input case/);
+  assert.ok(w.run(runId).messages.find(x => x.id === sent.id).notSent.carriedBy, 'the replacement start carried it');
+  assert.deepEqual(w.interrupted(runId), []);
+});
+
+
+test('an interrupted notice that Orca fails to deliver is sent again next round', async t => {
+  const s = world(t), { w, runId, orca } = s;
+  const { bingbu } = midTurnRestart(s, { executor: false });
+  // The one automatic wake-up and replacement are already used, so the root must be told.
+  for (const key of ['wake', 'replace']) w.claimMark(runId, `revive:${key}:${bingbu}`);
+  const remind = orca.remind.bind(orca);
+  orca.remind = () => { throw Object.assign(new Error('spawnSync orca ENOENT'), { code: 'ENOENT' }); };
+  await s.relayRound();
+  assert.ok(!orca.inbox.some(x => /派工中斷：/.test(x.body)));
+  orca.remind = remind;
+  await s.relayRound();
+  assert.equal(orca.inbox.filter(x => /派工中斷：bingbu/.test(x.body)).length, 1);
+  await s.relayRound();
+  assert.equal(orca.inbox.filter(x => /派工中斷：bingbu/.test(x.body)).length, 1);
 });
