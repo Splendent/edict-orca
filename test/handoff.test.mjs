@@ -1,4 +1,6 @@
 import test from 'node:test';
+// Fail any write that commits a contradictory Run state (src/workflow.mjs invariantViolations).
+process.env.EDICT_CHECK_INVARIANTS = '1';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -40,7 +42,7 @@ function fixture(t) {
     start(runId) { const dispatchId = `dispatch-${++this.counter}`; this.rows.push({ dispatchId, state: 'ready' }); return { dispatchId, taskId: `task-${this.counter}`, runId }; },
     workers() { return this.rows; },
     rename(runId, dispatchId, title) { return { state: 'applied', title }; },
-    send() { return { messageId: 'message-test' }; },
+    send() { return { messageId: `message-${++this.sent}` }; }, sent: 0,
     stop() { return { state: 'stopped' }; },
   };
   const w = new Workflow(SESSION, runtime);

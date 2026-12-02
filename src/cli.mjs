@@ -11,6 +11,14 @@ import { updateInstallation } from './update.mjs';
 import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard } from './workflow.mjs';
 import { renderBoard } from './board.mjs';
 import { runRelay } from './relay.mjs';
+import { quietCodexStartup } from './agent-config.mjs';
+
+// Edict workers run unattended, so a Codex launch must not stop on the update menu.
+function quietAgents(config) {
+  const agents = [...Object.values(config?.roles || {}), ...Object.values(config?.positionOverrides || {}).flatMap(x => Object.values(x))].map(x => x?.agent);
+  if (!agents.includes('codex')) return null;
+  try { return quietCodexStartup(); } catch (error) { return { changed: false, error: error.message }; }
+}
 export { ROOT, defaults, validateConfig, dispatchArgs, orcaCommand };
 const PACKAGE = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
@@ -41,7 +49,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
     （僅原協調者；JSON 為 {generation, resources?, reads?, extraReads?, reason}：resources 整份取代，
      reads／extraReads 只能擴大，writes 不能修訂；新的 resources 不再涵蓋方案時才清除方案與核可）
   edict work plan --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
-  edict work show --run <RunID> [--work <W-ID>] --session <ID>
+  edict work show --run <RunID> [--work <W-ID>] [--full] --session <ID>
     （--work 把 items、operations、messages、decisions 與 hierarchy 縮小到該工作項目；members、history 等其餘欄位不變）
   edict team ensure <角色> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict delegate <角色> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
@@ -62,10 +70,14 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
     （太監提醒內容：Run 目標與各工作項目狀態供核對主軸；等待太子核可、轉送或 recover 的事項；
      自上次提醒後仍未處理或狀態沒有變化的警示；以及 remind add 的額外提醒）
   edict stalls --run <RunID> --session <ID> [--unstick]
-    （僅原對話 owner；列出在途 Dispatch 終端的 draft（派工提示停在輸入框未送出）與 update-prompt（Update available）；
-     --unstick 只對 liveness=live 且沒有更新提示的 draft 送出一個 CR，不重送提示內容；update-prompt 只回報）
+    （僅原對話 owner；列出在途 Dispatch 終端的 draft（派工提示停在輸入框未送出）、update-prompt（Update available）、
+     hooks-review、approval、menu-prompt、native-failed（Orca 已判定失敗）與 idle；
+     --unstick 只對 liveness=live 且沒有提示的 draft 送出一個 CR，不重送提示內容；其他發現只回報）
   edict team replace <成員ID> --run <RunID> --spec-file <JSON|-> --session <ID>
     （僅直接上級；原成員須已結束。新成員沿用原職務與範圍，使用目前角色設定，例如 config set 換代理後）
+  edict revive --run <RunID> --session <ID>
+    （僅原對話 owner；Orca 重啟等原因使成員的回合沒有完成就結束時使用。先 sync，再叫回這些成員（頭領優先），
+     由原成員核對進度後繼續；叫回失敗的成員改由新成員接手。已叫回或已替換的成員會跳過，可重複執行）
   edict control pause|resume|cancel|restart --run <RunID> [--work <W-ID>] --session <ID>
   edict sync --run <RunID> --session <ID>
   edict recover --run <RunID> --operation <ID> --session <ID>
@@ -157,7 +169,7 @@ export async function main(argv) {
     file: { type: 'string' }, note: { type: 'string' },
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
-    'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' },
+    'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, full: { type: 'boolean' },
   } });
   const [command, sub, role] = positionals;
   if (options.version) {
@@ -176,12 +188,13 @@ export async function main(argv) {
     'dispatch-ready': ['session','plan-file','concurrency','dry-run'],
     update: ['session'],
     run: ['session', 'objective'],
-    work: ['session', 'run', 'work', 'spec-file', 'operation'],
+    work: ['session', 'run', 'work', 'spec-file', 'operation', 'full'],
     team: ['session', 'run', 'work', 'spec-file', 'note'],
     delegate: ['session', 'run', 'work', 'spec-file'],
     review: ['session', 'run', 'work', 'spec-file'],
     control: ['session', 'run', 'work'],
     sync: ['session', 'run'],
+    revive: ['session', 'run'],
     recover: ['session', 'run', 'operation', 'resolve', 'message', 'reason'],
     handoff: ['session', 'run', 'file', 'note'],
     relay: ['session', 'run', 'once', 'interval', 'log', 'unstick', 'remind-interval'],
@@ -242,7 +255,8 @@ export async function main(argv) {
     const config = await configure(previous?.config ?? imported, options);
     setWorkflowEnabled(id, true);
     const state = activate(id, config, project, { coordinator: options.coordinator, modeConfirmed: options['mode-confirmed'] });
-    print({ ...state, note: state.active ? '目前對話已啟用 Edict。接下來直接交代工作，不需每次加命令；其他對話未改動。' : '設定已保存，但尚未啟用。請在 Cursor 原生介面把 Edict 選為此對話的 Custom Mode，確認輸入框顯示模式標記後再完成 init。Orca 的 Cursor CLI 是否支援此介面尚未確認，不可宣稱已啟用。' });
+    const codexConfig = quietAgents(config);
+    print({ ...state, ...(codexConfig ? { codexConfig } : {}), note: state.active ? '目前對話已啟用 Edict。接下來直接交代工作，不需每次加命令；其他對話未改動。' : '設定已保存，但尚未啟用。請在 Cursor 原生介面把 Edict 選為此對話的 Custom Mode，確認輸入框顯示模式標記後再完成 init。Orca 的 Cursor CLI 是否支援此介面尚未確認，不可宣稱已啟用。' });
     return 0;
   }
   if (command === 'config') {
@@ -271,6 +285,8 @@ export async function main(argv) {
   if (!options.run) throw new Error('必須指定原生 --run；不猜選最近工作');
   if (command === 'relay') {
     if (!options.session) throw new Error('relay 必須明確指定 --session');
+    const codexConfig = quietAgents(readSession(id)?.config);
+    if (codexConfig?.changed || codexConfig?.error) console.log(JSON.stringify({ type: 'agent-config', ...codexConfig, note: codexConfig.error ? '無法關閉 Codex 啟動時的更新選單；新代理可能停在更新選單' : '已關閉 Codex 啟動時的更新選單，避免代理停在選單等人回應' }));
     return runRelay(workflow, options.run, { ...options, remindInterval: options['remind-interval'] ?? 30 });
   }
   if (command === 'remind') {
@@ -293,7 +309,7 @@ export async function main(argv) {
     return data;
   }
   if (command === 'work') {
-    if (sub === 'show') { print(workflow.show(options.run, options.work)); return 0; }
+    if (sub === 'show') { print(workflow.show(options.run, options.work, { full: options.full === true })); return 0; }
     if (sub === 'add') { print(workflow.add(options.run, input())); return 0; }
     if (sub === 'plan') {
       if (!options.work) throw new Error('必須指定 --work');
@@ -337,6 +353,7 @@ export async function main(argv) {
     print(workflow.control(options.run, sub, options.work)); return 0;
   }
   if (command === 'sync') { print(workflow.sync(options.run)); return 0; }
+  if (command === 'revive') { const result = workflow.revive(options.run); print(result); return result.members.some(x => x.state === 'failed') ? 1 : 0; }
   if (command === 'handoff') {
     if (sub === 'cancel') { print(workflow.handoffCancel(options.run)); return 0; }
     if (sub !== 'export') throw new Error('handoff 支援 export、accept、cancel');

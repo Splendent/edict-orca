@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
+import { beat } from './relay-heartbeat.mjs';
 
 const message = error => String(error?.message ?? error);
 const UNREACHABLE_CODES = ['ENOENT', 'EACCES', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE'];
@@ -93,17 +94,64 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, r
             alert('stall', episode, `派工閒置：${who} 自 ${row.idleSince} 起沒有輸出，派工未結束，也沒有它發出且仍在進行的下屬派工。常見原因是它在等一個已結束的指令；請讀該終端，必要時請它重新執行該指令或回報。`);
             continue;
           }
+          // A Dispatch Orca already failed is stopped so it settles and its supervisor can replace or re-delegate it.
+          const stopped = row.findings.includes('native-failed') ? workflow.stopFailed(runId, row.dispatchId) : null;
+          if (stopped) emit({ type: 'stop-failed', ...stopped });
+          const after = stopped?.settled ? `Edict 已停止這個 Orca 判定失敗（${row.stage || '未知階段'}）的派工並結算；處理後在原對話執行 edict revive --run ${runId} --session <ID> 叫回或替換此成員。`
+            : row.findings.includes('native-failed') ? `Orca 已判定此派工失敗（${row.stage || '未知階段'}），停止未確認；執行 edict sync 核對後，再執行 edict revive --run ${runId} --session <ID> 叫回或替換此成員。` : '';
+          if (row.findings.includes('hooks-review')) {
+            // Every new Codex agent stops on this prompt until a human decides, so reviving automatically cannot help.
+            workflow.claimMark(runId, `revive:human:${row.dispatchId}`);
+            alert('stall', episode, `需要你決定：${who} 停在 Codex 的 hooks 審查提示（Review hooks）。信任 hooks 是安全決定，Edict 不代為選擇。請到該終端或任一 Codex 執行 /hooks 檢視後選擇信任或停用；未處理前，新啟動的 Codex 代理都會停在這個提示。${after}`);
+            continue;
+          }
+          if (row.findings.includes('approval')) {
+            alert('stall', episode, `需要你回應：${who} 停在工具核准或提問畫面，等待人工選擇。Edict 不代為核准。請到該終端處理。`);
+            continue;
+          }
+          if (row.findings.includes('native-failed')) {
+            // A settled stop makes the member interrupted; the interrupted notice below names it with the next step.
+            if (!stopped?.settled) alert('stall', episode, `派工失敗：${who}。${after}`);
+            continue;
+          }
           const reason = row.unstick?.reason || row.unstick?.error || '需要人工處理畫面上的提示';
           alert('stall', episode,
             `派工卡住：${who}：${row.findings.join('、')}。${reason}。請檢查該終端；派工提示停在輸入框時可執行 edict stalls --run ${runId} --session <ID> --unstick。`);
         }
       } catch (error) { roundError('stalls', error); }
       if (controller.signal.aborted) break;
+      // Members cut off mid-turn (typically everyone at once after an Orca restart): nobody else wakes them, so the
+      // relay revives them itself. Each original member gets one automatic wake-up and one automatic replacement (a
+      // replacement inherits what is left, so a Dispatch Orca keeps failing cannot spawn members without end); a member
+      // whose Dispatch waits for a human decision is never revived automatically. The rest are left to the root.
+      try {
+        const marks = () => workflow.run(runId).relayMarks || {};
+        const action = x => x.wakeFailed ? 'replace' : 'wake';
+        const auto = workflow.interrupted(runId).filter(x => !marks()[`revive:human:${x.dispatchId}`] && !marks()[`revive:${action(x)}:${x.memberId}`]);
+        if (auto.length) {
+          for (const x of auto) workflow.claimMark(runId, `revive:${action(x)}:${x.memberId}`);
+          const result = workflow.revive(runId, { only: auto.map(x => x.memberId) });
+          for (const row of result.members) if (row.replacement) {
+            for (const key of ['wake', 'replace']) workflow.claimMark(runId, `revive:${key}:${row.replacement}`);
+          }
+          emit({ type: 'revive', automatic: true, ...result });
+          const done = result.members.filter(x => x.state !== 'failed');
+          if (done.length) emit({ type: 'alert', kind: 'revived', ...workflow.alert(runId, `已自動恢復派工中斷的成員：${done.map(x => `${x.role}${x.work ? ` ${x.work}` : ''}（Dispatch ${x.dispatchId}，Orca ${x.nativeState}${x.stage ? `／${x.stage}` : ''}）${x.action === 'wake' ? '叫回原成員' : '由新成員接手'}`).join('、')}。成員會先核對現況再繼續；同一成員再次中斷時不再自動恢復，會改為通知你。`) });
+        }
+        const fresh = workflow.interrupted(runId).filter(x => workflow.claimMark(runId, `alert:interrupted:${x.dispatchId}`));
+        if (fresh.length) {
+          emit({ type: 'interrupted', members: fresh });
+          emit({ type: 'alert', kind: 'interrupted', ...workflow.alert(runId, `派工中斷：${fresh.map(x => `${x.role}${x.work ? ` ${x.work}` : ''}（Dispatch ${x.dispatchId}，Orca ${x.nativeState}${x.stage ? `／${x.stage}` : ''}）`).join('、')}。這些成員的回合沒有完成就結束了，自動恢復已用過或需要人決定，沒有人會再叫醒他們。處理原因後請在原對話執行 edict revive --run ${runId} --session <ID>：先叫回原成員，叫回失敗的改由新成員接手。`) });
+        }
+      } catch (error) { roundError('interrupted', error); }
+      if (controller.signal.aborted) break;
       // 太監: remind the root on its own cadence; the last reminder is stored in the Run, so restarts and --once keep it.
       if (remindInterval > 0) {
         try { const reminder = workflow.remind(runId, { interval: remindInterval }); if (reminder) emit({ type: 'reminder', ...reminder }); }
         catch (error) { roundError('remind', error); }
       }
+      // Heartbeat after a full round, so senders can tell whether owner-required messages will be forwarded.
+      try { beat(runId, interval, { once }); } catch (error) { emit({ type: 'round-error', phase: 'heartbeat', error: message(error), code: error?.code ?? null }); }
       if (once || controller.signal.aborted) break;
       try { await setTimeout(interval * 1000, undefined, { signal: controller.signal }); }
       catch (error) { if (error.name !== 'AbortError') throw error; }

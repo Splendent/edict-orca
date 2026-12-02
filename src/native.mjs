@@ -174,6 +174,13 @@ export class NativeRuntime {
   stallEvidence(runId, dispatchId) {
     const data = this.call(['orchestration', 'worker-show', '--dispatch', dispatchId]);
     const d = data?.dispatch, w = data?.worker;
+    // Orca failed the Dispatch before it had a terminal (for example terminal_create: "the worker's conversation is
+    // open somewhere Orca cannot reach; nothing was sent"). There is no screen to read; report the failure itself.
+    if (d?.id === dispatchId && d.runId === runId && w?.dispatchId === d.id && !validId(d.assigneeHandle) && !validId(w.agentTerminalHandle) &&
+        ['failed', 'abandoned'].includes(w.state)) {
+      return { handle: null, state: w.state, stage: w.stage ?? null, liveness: data.projection?.liveness?.verdict ?? null, activity: null, lastOutputAt: null,
+        agentWait: null, terminalStatus: null, screenSource: null, draft: null, updatePrompt: false, menu: null, lastError: w.lastError ?? null };
+    }
     if (d?.id !== dispatchId || d.runId !== runId || !validId(d.assigneeHandle) || w?.dispatchId !== d.id || w.agentTerminalHandle !== d.assigneeHandle) {
       throw new Error('原生 Dispatch、Run 或代理終端身分未確認；未讀取終端');
     }
@@ -255,7 +262,15 @@ export class NativeRuntime {
     return { state: 'applied', target: shared ? 'pane' : 'tab', ...renamed, reveal, restoreWarning };
   }
   send(runId, dispatchId, body, requestId) {
-    const data = this.call(sendArgs(runId, dispatchId, body, requestId));
+    let data;
+    try { data = this.call(sendArgs(runId, dispatchId, body, requestId)); }
+    catch (error) {
+      // Like start(): a send that reopened the Dispatch as a follow-up can exit non-zero (turn start unobserved,
+      // agent still starting) while returning ok:true with the new Task/Dispatch pair. The message was delivered.
+      const result = error.receipt?.ok === true ? error.receipt.result : null;
+      if (!result || !validId(result.dispatchId) || !validId(result.taskId) || result.runId !== runId) throw error;
+      data = { ...result, sendUnverified: true };
+    }
     const normalized = { ...data };
     if (!Object.hasOwn(data, 'messageId') && data.message?.id) normalized.messageId = data.message.id;
     if (!Object.hasOwn(data, 'runId') && data.message?.run_id) normalized.runId = data.message.run_id;
