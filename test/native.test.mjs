@@ -43,6 +43,19 @@ console.log(JSON.stringify({ok:true,result:{runId:"run-example",taskId:"task-x",
   assert.equal(receipt.dispatchId, 'ctx-x'); assert.equal(receipt.taskId, 'task-x'); assert.equal(receipt.startUnverified, true);
   assert.throws(() => native.call(['orchestration', 'worker-show']), /失敗或未確認/);
 });
+test('a send that reopened the Dispatch keeps its follow-up pair although Orca exited non-zero', () => {
+  // Shape recorded from a live Run: the follow-up started but its turn start was not observed within 30s.
+  const unverified = Object.assign(new Error('Orca orchestration send 失敗或未確認'), { receipt: { ok: true, result: {
+    runId, taskId: 'task-follow', dispatchId: 'ctx-follow', followUpOf: 'ctx-old', state: 'outcome_unknown', stage: 'turn_start_unobserved' } } });
+  const { native } = runtime(unverified);
+  const receipt = native.send(runId, 'ctx-old', 'body', 'req-1');
+  assert.equal(receipt.dispatchId, 'ctx-follow'); assert.equal(receipt.taskId, 'task-follow'); assert.equal(receipt.sendUnverified, true);
+  // A refusal, or ok:true without a pair from this Run, still throws.
+  for (const receipt of [{ ok: false, error: { code: 'task_not_found' } }, { ok: true, result: { runId: 'other', taskId: 't', dispatchId: 'd' } }]) {
+    const { native } = runtime(Object.assign(new Error('refused'), { receipt }));
+    assert.throws(() => native.send(runId, 'ctx-old', 'body', 'req-2'), /refused/);
+  }
+});
 
 function worker(id, state = 'succeeded') {
   return { dispatchId: id, taskId: `task-${id}`, runId, workerState: state,
@@ -215,6 +228,20 @@ test('stallEvidence never reads a terminal whose Dispatch, Run or handle is unve
   }
   assert.throws(() => runtime(detail, { terminal: { handle: 'term_other', tail: [] } }).native.stallEvidence(runId, 'ctx-example'), /handle/);
   assert.throws(() => runtime(detail, stream([]), { terminal: { handle: 'term_other', tail: [] } }).native.stallEvidence(runId, 'ctx-example'), /handle/);
+});
+
+test('stallEvidence reports a Dispatch Orca failed before it had a terminal instead of an identity error', () => {
+  // Live Run run_196d0722f532: a follow-up to xingbu failed at terminal_create and every relay round reported
+  // "身分未確認", so the Dispatch was never recognised as failed and blocked the member.
+  const lastError = "The worker's conversation is open somewhere Orca cannot reach; nothing was sent.";
+  const detail = stallDetail({ dispatch: dispatch({ assigneeHandle: null }), worker: { dispatchId: 'ctx-example', agentTerminalHandle: null, state: 'failed', stage: 'terminal_create', lastError },
+    projection: { liveness: { verdict: 'unverifiable' } } });
+  const { native, calls } = runtime(detail);
+  const evidence = native.stallEvidence(runId, 'ctx-example');
+  assert.deepEqual([evidence.handle, evidence.state, evidence.stage, evidence.lastError], [null, 'failed', 'terminal_create', lastError]);
+  assert.equal(calls.length, 1, 'no terminal is read');
+  // Without a terminal, a Dispatch that has not failed is still unverified.
+  assert.throws(() => runtime({ ...detail, worker: { ...detail.worker, state: 'start_unknown' } }).native.stallEvidence(runId, 'ctx-example'), /身分未確認/);
 });
 
 test('submitDraft re-reads the terminal and sends only a bare carriage return for the same held draft', () => {

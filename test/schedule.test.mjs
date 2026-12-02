@@ -1,4 +1,6 @@
 import test from 'node:test';
+// Fail any write that commits a contradictory Run state (src/workflow.mjs invariantViolations).
+process.env.EDICT_CHECK_INVARIANTS = '1';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

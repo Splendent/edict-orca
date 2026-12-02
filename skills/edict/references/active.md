@@ -26,7 +26,7 @@ root 建立三省是控制啟動，不代替送審或核可。三省的原生 cr
 
 同一工作項目的每份 plan、review、帶 work 的 ensure／delegate／team send 都明確帶目前 `generation`。新增項目從 1 開始；取消後明確重做才產生新代，不把 revision 當 generation。`work result` 以原 operation ID 綁定其世代，JSON 可附 generation 供交付說明，但不能用它改變原委派。
 
-六部跨部門問題交尚書轉送，不能直接命令其他部門。執行代理只向自己的頭領回報／提問，不再開下層。正式訊息用 `team send <目標memberId>`；目標原生身分已 settled 且回應 owner-required 時，原對話可用 `edict relay --run <RunID> --session <ID>` 自動原樣代送，或人工 `team forward <messageId>`，不重寫決策。完整規則見 [執行與恢復](scheduling.md)。
+六部跨部門問題交尚書轉送，不能直接命令其他部門。執行代理只向自己的頭領回報／提問，不再開下層。正式訊息用 `team send <目標memberId>`；目標原生身分已 settled 且回應 owner-required 時（Orca 只允許協調者或該 Dispatch 的建立者喚醒已結束的 Dispatch），原對話可用 `edict relay --run <RunID> --session <ID>` 自動原樣代送，或人工 `team forward <messageId>`，不重寫決策。完整規則見 [執行與恢復](scheduling.md)。
 
 team send 的 JSON 預設 kind=handoff，代表受控制及授權限制的業務交接。完成或停止結果用 `{"generation":1,"kind":"report","body":"W-001 已完成門下結案，成果與驗收摘要見目前 work show。"}`。report 只許頭領間沿既有合法路由及共同 scope 回報，仍核對身分與世代；可在 Done、pause、cancel 或 off 後保存及轉達唯讀結果，但不授權實作、不改核可、不送 executor，也不藉通知要求對方恢復派工。
 

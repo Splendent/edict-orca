@@ -1,4 +1,6 @@
 import test from 'node:test';
+// Fail any write that commits a contradictory Run state (src/workflow.mjs invariantViolations).
+process.env.EDICT_CHECK_INVARIANTS = '1';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,6 +14,7 @@ import { defaults } from '../src/config.mjs';
 import { spawnFailure } from '../src/orca.mjs';
 import { runRelay } from '../src/relay.mjs';
 import { saveNativeReceipt, nativeReceipts } from '../src/workflow-receipts.mjs';
+import { beat } from '../src/relay-heartbeat.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-workflow-'));
@@ -37,7 +40,8 @@ function fixture(t) {
     submitDraft() { assert.fail('unexpected draft submission'); },
     rename(runId, dispatchId, title) { return { state: 'applied', handle: `term_${dispatchId}`, title }; },
     stop(dispatchId) { this.rows.find(x => x.dispatchId === dispatchId).state = 'stopped'; return { dispatchId, state: 'stopped' }; },
-    send(runId, dispatchId, body, requestId) { this.calls.push({ dispatchId, body, requestId }); return { messageId: 'message-test' }; },
+    send(runId, dispatchId, body, requestId) { this.calls.push({ dispatchId, body, requestId }); // Orca gives every delivered message its own ID.
+      return { messageId: `message-${this.calls.length}` }; },
     remind(runId, body, requestId) { this.calls.push({ remind: body, requestId }); return { messageId: 'reminder-test' }; },
     mailbox: [], mailboxComplete: true,
     inbox() { return { messages: this.mailbox, complete: this.mailboxComplete }; },
@@ -580,7 +584,8 @@ test('relay clears a matching draft by default and alerts the root once for a st
   // A later --once run neither resends the CR nor repeats the alert.
   await runRelay(f.w, 'run-test', { remindInterval: 0, once: true, output: () => {} });
   assert.deepEqual(sent, [started.member.dispatchId]);
-  assert.equal(f.runtime.calls.filter(call => call.remind).length, 1);
+  // The other inbox notice is the launch noticing that no relay had run yet.
+  assert.equal(f.runtime.calls.filter(call => call.remind && !/relay 沒有在執行/.test(call.remind)).length, 1);
 });
 
 test('stalls reports a live agent idle past the threshold with no in-flight work it launched, and relay alerts once', async t => {
@@ -935,7 +940,11 @@ test('a text-proven refused continuation does not become an executor delivery ob
   assert.throws(() => f.w.message('run-test', started.member.id, 'W-001', 'Repair', undefined, 1), /native refusal/);
   const continuation = Object.values(f.w.run('run-test').operations).at(-1);
   f.runtime.request = () => ({ state: 'absent' });
+  const delivered = f.w.run('run-test').items['W-001'].result;
   assert.equal(f.w.recover('run-test', continuation.id).state, 'refused');
+  // The refused continuation owes nothing, so the result its admission cleared is back without a resubmission.
+  assert.equal(f.w.run('run-test').items['W-001'].result.contributions[0].operationId, started.operation.id);
+  assert.equal(delivered, null);
   f.as(started.member);
   const result = f.w.result('run-test', started.operation.id, { files: [file] }).result;
   assert.equal(result.contributions.length, 1);
@@ -1661,8 +1670,10 @@ test('a verification continuation keeps the delivered result, sync restores a cl
   assert.equal(sent.state, 'delivered');
   assert.equal(f.w.run('run-test').items['W-001'].result.digest, delivered.digest);
   // An item cleared by an earlier release is rebuilt from the intact contributions on sync, once.
-  f.root(); f.w.mutate('run-test', run => { run.items['W-001'].result = null; }, { active: false });
-  const synced = f.w.sync('run-test');
+  // Write the file directly: committing this state through Edict would trip the invariant check.
+  const stateFile = path.join(process.env.EDICT_HOME, 'workflow.json'), db = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  db.runs['run-test'].items['W-001'].result = null; fs.writeFileSync(stateFile, JSON.stringify(db));
+  f.root(); const synced = f.w.sync('run-test');
   assert.deepEqual(synced.restored, [{ work: 'W-001', files: 1, digest: delivered.digest }]);
   assert.equal(f.w.run('run-test').items['W-001'].result.digest, delivered.digest);
   assert.equal(f.w.sync('run-test').restored, undefined);
@@ -1875,6 +1886,14 @@ test('a peer send refused as not-a-helper of a settled dispatch becomes owner-re
   const first = f.w.message('run-test', started.member.id, 'W-001', 'Repair', undefined, 1);
   assert.equal(first.state, 'owner-required');
   assert.equal(f.w.run('run-test').operations[first.messageId].rawReceipt.error.code, 'task_not_found');
+  // No relay has run, so the coordinator is told directly; with a live relay heartbeat nobody is notified.
+  assert.equal(first.relay.alive, false);
+  assert.equal(first.notice.delivered, true);
+  assert.match(f.runtime.calls.at(-1).remind, new RegExp(`頭領訊息待轉送.*${first.messageId}.*edict relay`, 's'));
+  beat('run-test', 30);
+  const second = f.w.message('run-test', started.member.id, 'W-001', 'Repair again', undefined, 1);
+  assert.equal(second.relay.alive, true);
+  assert.equal(second.notice, undefined);
   f.runtime.send = () => ({ dispatchId: 'owner-new', taskId: 'owner-task', runId: 'run-test' });
   f.root(); const forwarded = f.w.forward('run-test', first.messageId);
   assert.equal(forwarded.state, 'delivered');
@@ -2157,6 +2176,37 @@ test('status board renders stored state for the session without any native call'
   assert.deepEqual(workflowBoard('codex:other'), []);
 });
 
+test('work show prints receipts as IDs and each message body once; --full prints the stored records', t => {
+  // run_196d0722f532: the stored receipts repeated every message body and work show reached 67 MB.
+  const f = fixture(t), started = f.launch();
+  const file = path.join(f.project, 'src', 'result.txt'); fs.writeFileSync(file, 'done');
+  f.as(started.member); f.w.result('run-test', started.operation.id, { files: [file] });
+  f.as(f.zhongshu); f.w.message('run-test', f.menxia.id, 'W-001', 'about W-001', undefined, 1);
+  f.root();
+  // What real Orca receipts carry: the message echo with its body, earlier receipts and the raw worker row.
+  f.w.mutate('run-test', run => {
+    const op = run.operations[started.operation.id];
+    Object.assign(op, { receipt: { ...op.receipt, dispatchId: 'ctx-1', taskId: 'task-1', message: { id: 'm-1', body: 'x'.repeat(1000) }, launch: {} },
+      receiptHistory: [{ body: 'x'.repeat(1000) }], rawReceipt: 'raw', native: { workerState: 'ready', projection: { stage: { detail: 'running' } }, raw: {} } });
+  });
+  const stored = f.w.run('run-test');
+  for (const view of [f.w.show('run-test'), f.w.show('run-test', 'W-001')]) {
+    for (const op of Object.values(view.operations)) {
+      assert.ok(!('receiptHistory' in op) && !('rawReceipt' in op));
+      if (op.receipt) assert.ok(Object.keys(op.receipt).every(k => ['messageId', 'dispatchId', 'taskId', 'error'].includes(k)));
+      if (op.native) assert.deepEqual(Object.keys(op.native), ['state', 'stage']);
+    }
+    const sent = view.messages.find(x => x.body === 'about W-001');
+    assert.equal(view.operations[sent.id]?.specInMessage, true);
+    assert.equal(view.operations[sent.id]?.spec, undefined);
+  }
+  const compact = f.w.show('run-test').operations[started.operation.id];
+  assert.deepEqual([compact.native, compact.receipt.dispatchId, compact.receipt.messageId], [{ state: 'ready', stage: 'running' }, 'ctx-1', 'm-1']);
+  assert.equal(compact.result.files, 1);
+  assert.deepEqual(f.w.show('run-test', 'W-001').operations[started.operation.id].result.files, stored.operations[started.operation.id].result.files);
+  assert.deepEqual(f.w.show('run-test', undefined, { full: true }).operations, stored.operations);
+});
+
 test('work show --work narrows the view to one item and never widens a member scope', t => {
   const f = fixture(t);
   f.as(f.zhongshu);
@@ -2257,3 +2307,70 @@ test('a continuation for an executor cannot be dismissed because its item result
   assert.throws(() => f.w.dismiss('run-test', sent.messageId, '不需要續辦'), /對執行代理的續辦/);
   assert.equal(f.w.run('run-test').messages.find(x => x.id === sent.messageId).state, 'owner-required');
 });
+
+test('stalls classify a hooks review, a tool approval and an Orca-failed Dispatch, and relay alerts each once with its own next step', async t => {
+  const f = fixture(t), started = f.launch();
+  f.root();
+  // Evidence shapes recorded from a live Run (relay log of run_196d0722f532).
+  const cases = {
+    hooks: { handle: 'term_h', state: 'failed', stage: 'agent_readiness', liveness: 'unverifiable', agentWait: { source: 'prompt-text', reason: 'agent-hooks-review-prompt' }, menu: '› 1. Review hooks', draft: null, updatePrompt: false },
+    approval: { handle: 'term_a', state: 'ready', stage: 'running', liveness: 'live', agentWait: null, menu: '  › 1. Allow                   Run the tool and continue', draft: null, updatePrompt: false },
+    failed: { handle: 'term_f', state: 'failed', stage: 'agent_readiness', liveness: 'unverifiable', agentWait: null, menu: null, draft: null, updatePrompt: false },
+    update: { handle: 'term_u', state: 'ready', stage: 'running', liveness: 'live', agentWait: { source: 'prompt-text', reason: 'agent-update-prompt' }, menu: null, draft: null, updatePrompt: false },
+  };
+  const expected = { hooks: ['hooks-review', 'native-failed'], approval: ['approval'], failed: ['native-failed'], update: ['update-prompt'] };
+  for (const [name, evidence] of Object.entries(cases)) {
+    f.runtime.stallEvidence = () => evidence;
+    const row = f.w.stalls('run-test').find(x => x.dispatchId === started.member.dispatchId);
+    assert.deepEqual(row.findings, expected[name], name);
+  }
+  const fixtureEvidence = { handle: 'term_test', state: 'ready', stage: 'running', liveness: 'live', agentWait: null, draft: null, updatePrompt: false, menu: null };
+  const alerts = [];
+  f.runtime.remind = (runId, body) => { alerts.push(body); return { messageId: `alert-${alerts.length}` }; };
+  // Keep the Dispatch in flight for every case: the stop of a failed Dispatch is not confirmed here.
+  f.runtime.stop = () => { throw Object.assign(new Error('stop unconfirmed'), { code: 'timeout' }); };
+  for (const name of ['hooks', 'approval', 'failed', 'hooks']) {
+    f.runtime.stallEvidence = (runId, dispatchId) => dispatchId === started.member.dispatchId ? cases[name] : fixtureEvidence;
+    await runRelay(f.w, 'run-test', { once: true, remindInterval: 0, output: () => {} });
+  }
+  const notices = alerts.filter(x => !/relay 沒有在執行/.test(x));
+  assert.equal(notices.length, 3);
+  assert.match(notices[0], /需要你決定.*hooks 審查.*不代為選擇.*Orca 已判定此派工失敗.*停止未確認/s);
+  assert.match(notices[1], /需要你回應.*工具核准.*不代為核准/s);
+  assert.match(notices[2], /派工失敗：.*edict sync/s);
+});
+
+test('relay stops a Dispatch Orca already failed, so it settles and its supervisor can replace it', async t => {
+  const f = fixture(t), started = f.launch();
+  f.root();
+  const failed = { handle: 'term_h', state: 'failed', stage: 'agent_readiness', liveness: 'unverifiable', agentWait: { source: 'prompt-text', reason: 'agent-hooks-review-prompt' }, menu: '› 1. Review hooks', draft: null, updatePrompt: false };
+  const clean = { handle: 'term_test', state: 'ready', stage: 'running', liveness: 'live', agentWait: null, draft: null, updatePrompt: false, menu: null };
+  f.runtime.stallEvidence = (runId, dispatchId) => dispatchId === started.member.dispatchId ? failed : clean;
+  const output = [];
+  await runRelay(f.w, 'run-test', { once: true, remindInterval: 0, output: row => output.push(row) });
+  const stop = output.find(x => x.type === 'stop-failed');
+  assert.equal(stop.dispatchId, started.member.dispatchId);
+  assert.equal(stop.settled, true);
+  assert.equal(f.w.run('run-test').operations[started.operation.id].state, 'settled');
+  assert.match(output.find(x => x.type === 'alert' && /hooks/.test(x.body)).body, /已停止.*edict revive/s);
+  f.as(f.bingbu);
+  const replaced = f.w.replace('run-test', started.member.id, { spec: 'Continue', generation: 1 });
+  assert.equal(replaced.confirmed, true);
+  // A second round neither stops again nor repeats the alert.
+  f.root();
+  await runRelay(f.w, 'run-test', { once: true, remindInterval: 0, output: row => output.push(row) });
+  assert.equal(output.filter(x => x.type === 'stop-failed').length, 1);
+});
+
+test('taijian names the next step of a Review item and, once repeated, how to drop an item no longer needed', t => {
+  const f = fixture(t), started = f.launch();
+  const file = path.join(f.project, 'src', 'result.txt'); fs.writeFileSync(file, 'done');
+  f.as(started.member); f.w.result('run-test', started.operation.id, { files: [file] });
+  f.root();
+  const first = f.w.remind('run-test', { force: true });
+  const line = first.attention.find(x => x.key === 'review:W-001').text;
+  assert.match(line, /等待刑部驗收成果$/);
+  const again = f.w.taijian('run-test').attention.find(x => x.key === 'review:W-001').text;
+  assert.match(again, /上次提醒後仍未推進.*edict control cancel --work W-001/);
+});
+

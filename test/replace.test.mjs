@@ -1,4 +1,6 @@
 import test from 'node:test';
+// Fail any write that commits a contradictory Run state (src/workflow.mjs invariantViolations).
+process.env.EDICT_CHECK_INVARIANTS = '1';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,7 +34,8 @@ function fixture(t) {
     workers() { return this.rows; },
     rename(runId, dispatchId, title) { return { state: 'applied', handle: `term_${dispatchId}`, title }; },
     stop(dispatchId) { this.rows.find(x => x.dispatchId === dispatchId).state = 'stopped'; return { dispatchId, state: 'stopped' }; },
-    send(runId, dispatchId, body, requestId) { this.calls.push({ dispatchId, body, requestId }); return { messageId: 'message-test' }; },
+    send(runId, dispatchId, body, requestId) { this.calls.push({ dispatchId, body, requestId }); // Orca gives every delivered message its own ID.
+      return { messageId: `message-${this.calls.length}` }; },
   };
   const w = new Workflow('codex:workflow', runtime); w.open('Test independent work');
   const root = () => { runtime.actor = { owner: true }; };
@@ -173,9 +176,17 @@ test('a supervisor replaces a settled executor with the current settings and the
   // The retired member can no longer act, and messages must go to the new member.
   f.as(started.member);
   assert.throws(() => f.w.show('run-test'), /沒有有效團隊成員綁定/);
-  f.as(f.bingbu);
-  assert.throws(() => f.w.message('run-test', started.member.id, 'W-001', 'Fix', undefined, 1), /已換手給/);
   assert.ok(run.history.some(x => x.action === 'replace' && x.member === old.id));
+  // A message addressed to the retired member goes to the member now holding its duties.
+  settle(f, replaced.operation.dispatchId);
+  // Orca reopens an ended executor Dispatch for its creator as a follow-up Dispatch.
+  f.runtime.send = (runId, dispatchId, body, requestId) => { f.runtime.calls.push({ dispatchId, body, requestId }); f.runtime.rows.push({ dispatchId: 'dispatch-follow', state: 'ready' }); return { dispatchId: 'dispatch-follow', taskId: 'task-follow', runId }; };
+  f.as(f.bingbu);
+  const sent = f.w.message('run-test', started.member.id, 'W-001', 'Fix', undefined, 1);
+  assert.equal(sent.state, 'delivered');
+  assert.equal(sent.to, fresh.id);
+  assert.equal(sent.retargetedFrom, old.id);
+  assert.equal(f.runtime.calls.at(-1).dispatchId, fresh.dispatchId);
 });
 
 test('replacing a settled head re-parents its subordinates and keeps later ensures on the new head', t => {

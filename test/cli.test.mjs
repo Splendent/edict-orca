@@ -38,7 +38,8 @@ function workspace(t) {
 function run(dir, args, extra = {}) {
   return spawnSync(process.execPath, [cli, ...args], {
     cwd: dir, encoding: 'utf8', ...extra,
-    env: { ...process.env, ...extra.env, CODEX_THREAD_ID: 'test-thread', EDICT_SESSION_ID: '', EDICT_HOME: extra.env?.EDICT_HOME || homes.get(dir) },
+    // CODEX_HOME keeps init/relay from editing the developer's own Codex config.
+    env: { ...process.env, CODEX_HOME: path.join(path.dirname(homes.get(dir) || dir), 'codex'), ...extra.env, CODEX_THREAD_ID: 'test-thread', EDICT_SESSION_ID: '', EDICT_HOME: extra.env?.EDICT_HOME || homes.get(dir) },
   });
 }
 function setup(t) {
@@ -47,6 +48,17 @@ function setup(t) {
   assert.equal(result.status, 0, result.stderr);
   return dir;
 }
+test('init turns off the Codex launch update menu in CODEX_HOME and keeps other settings', t => {
+  const dir = workspace(t), codex = path.join(path.dirname(homes.get(dir)), 'codex');
+  fs.mkdirSync(codex); fs.writeFileSync(path.join(codex, 'config.toml'), 'model = "x"\ncheck_for_update_on_startup = true\n[profiles.a]\ncheck_for_update_on_startup = true\n');
+  const result = run(dir, ['init', '--yes']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).codexConfig.changed, true);
+  const text = fs.readFileSync(path.join(codex, 'config.toml'), 'utf8');
+  assert.match(text, /^model = "x"\ncheck_for_update_on_startup = false # set by Edict/);
+  assert.match(text, /\[profiles\.a\]\ncheck_for_update_on_startup = true/);
+  assert.equal(JSON.parse(run(dir, ['init', '--yes']).stdout).codexConfig.changed, false);
+});
 function config(dir) { return JSON.parse(run(dir, ['config']).stdout); }
 
 for (const agent of ['claude', 'codex', 'cursor']) {

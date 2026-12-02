@@ -20,7 +20,7 @@ disable-model-invocation: true
 
 | 命令 | 行為 |
 | --- | --- |
-| init | 互動確認設定後啟用此對話；再次啟用沿用原 ID 與資料 |
+| init | 互動確認設定後啟用此對話；再次啟用沿用原 ID 與資料。設定含 Codex 時，於使用者層 Codex 設定（CODEX_HOME/config.toml）寫入 `check_for_update_on_startup = false`，避免無人值守的代理停在啟動更新選單；relay 啟動時也會檢查 |
 | status | 查看開關、角色與協作工作摘要，不啟用 |
 | board | 以文字表格顯示太子目前等待或待處理的事項、各部官員的任務與狀態、工作項目狀態；把輸出原樣回覆使用者，不啟用 |
 | config | 調整本對話角色／職位設定，僅影響新派工 |
