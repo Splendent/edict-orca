@@ -14,7 +14,7 @@ import { defaults } from '../src/config.mjs';
 import { spawnFailure } from '../src/orca.mjs';
 import { runRelay } from '../src/relay.mjs';
 import { saveNativeReceipt, nativeReceipts } from '../src/workflow-receipts.mjs';
-import { beat, relayStatus } from '../src/relay-heartbeat.mjs';
+import { beat, relayBlocks, relayStatus } from '../src/relay-heartbeat.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-workflow-'));
@@ -524,6 +524,31 @@ test('relay keeps polling after non-Orca errors and alerts once; it ends for los
   const h = relayFixture(t);
   h.w.run = runId => ({ ...Workflow.prototype.run.call(h.w, runId), archived: true });
   await assert.rejects(runRelay(h.w, 'run-test', { remindInterval: 0, interval: 0.001, output: () => {} }), /封存/);
+});
+
+test('a relay whose conversation Orca no longer places in the Run stops without alerts and leaves the relay record alone', async t => {
+  const f = relayFixture(t), identity = f.w.runtime.identity.bind(f.w.runtime), rows = [], alerts = [];
+  let calls = 0;
+  f.w.runtime.identity = runId => {
+    if (++calls > 2) throw Object.assign(new Error('Orca 未確認目前呼叫者屬於此 Run'), { code: 'EDICT_NOT_RUN_CALLER' });
+    return identity(runId);
+  };
+  f.w.alert = (runId, body) => { alerts.push(body); return { delivered: true }; };
+  beat('run-test', 30, { session: 'claude:new-coordinator' });
+  await runRelay(f.w, 'run-test', { interval: 0.001, output: row => rows.push(row) });
+  assert.equal(rows.at(-1).type, 'stopped');
+  assert.equal(rows.filter(x => x.type === 'round-error').length, 0);
+  assert.deepEqual(alerts, []);
+  assert.equal(relayStatus('run-test').session, 'claude:new-coordinator');
+});
+
+test('a running relay of another conversation does not block the new coordinator from starting its own', t => {
+  fixture(t);
+  beat('run-test', 30, { session: 'claude:previous' });
+  assert.equal(relayBlocks(relayStatus('run-test'), 'claude:previous'), true);
+  assert.equal(relayBlocks(relayStatus('run-test'), 'claude:next'), false);
+  beat('run-test', 30);
+  assert.equal(relayBlocks(relayStatus('run-test'), 'claude:next'), true, 'a record without a session predates the field and still blocks');
 });
 
 test('stalls sends one CR only for a live draft of this Dispatch with no prompt on screen, once per caller set', t => {

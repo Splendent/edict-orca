@@ -70,7 +70,7 @@ export class NativeRuntime {
       if (target?.coordinator_handle === current.coordinator_handle && !target.legacy) return { owner: true };
     }
     const data = this.call(['orchestration', 'check', '--peek']);
-    if (data.runId !== runId || !data.dispatchId) throw new Error('Orca 未確認目前呼叫者屬於此 Run；不接受自行指定角色或成員身分');
+    if (data.runId !== runId || !data.dispatchId) throw Object.assign(new Error('Orca 未確認目前呼叫者屬於此 Run；不接受自行指定角色或成員身分'), { code: 'EDICT_NOT_RUN_CALLER' });
     const detail = this.call(['orchestration', 'worker-show', '--dispatch', data.dispatchId]);
     const dispatch = detail.dispatch;
     if (!dispatch || dispatch.id !== data.dispatchId || dispatch.runId !== runId || dispatch.capabilityRevokedAt || !['pending', 'dispatched'].includes(dispatch.status)) {
