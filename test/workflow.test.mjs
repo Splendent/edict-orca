@@ -14,7 +14,7 @@ import { defaults } from '../src/config.mjs';
 import { spawnFailure } from '../src/orca.mjs';
 import { runRelay } from '../src/relay.mjs';
 import { saveNativeReceipt, nativeReceipts } from '../src/workflow-receipts.mjs';
-import { beat, relayStatus } from '../src/relay-heartbeat.mjs';
+import { beat, relayBlocks, relayStatus } from '../src/relay-heartbeat.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-workflow-'));
@@ -524,6 +524,31 @@ test('relay keeps polling after non-Orca errors and alerts once; it ends for los
   const h = relayFixture(t);
   h.w.run = runId => ({ ...Workflow.prototype.run.call(h.w, runId), archived: true });
   await assert.rejects(runRelay(h.w, 'run-test', { remindInterval: 0, interval: 0.001, output: () => {} }), /封存/);
+});
+
+test('a relay whose conversation Orca no longer places in the Run stops without alerts and leaves the relay record alone', async t => {
+  const f = relayFixture(t), identity = f.w.runtime.identity.bind(f.w.runtime), rows = [], alerts = [];
+  let calls = 0;
+  f.w.runtime.identity = runId => {
+    if (++calls > 2) throw Object.assign(new Error('Orca 未確認目前呼叫者屬於此 Run'), { code: 'EDICT_NOT_RUN_CALLER' });
+    return identity(runId);
+  };
+  f.w.alert = (runId, body) => { alerts.push(body); return { delivered: true }; };
+  beat('run-test', 30, { session: 'claude:new-coordinator' });
+  await runRelay(f.w, 'run-test', { interval: 0.001, output: row => rows.push(row) });
+  assert.equal(rows.at(-1).type, 'stopped');
+  assert.equal(rows.filter(x => x.type === 'round-error').length, 0);
+  assert.deepEqual(alerts, []);
+  assert.equal(relayStatus('run-test').session, 'claude:new-coordinator');
+});
+
+test('a running relay of another conversation does not block the new coordinator from starting its own', t => {
+  fixture(t);
+  beat('run-test', 30, { session: 'claude:previous' });
+  assert.equal(relayBlocks(relayStatus('run-test'), 'claude:previous'), true);
+  assert.equal(relayBlocks(relayStatus('run-test'), 'claude:next'), false);
+  beat('run-test', 30);
+  assert.equal(relayBlocks(relayStatus('run-test'), 'claude:next'), true, 'a record without a session predates the field and still blocks');
 });
 
 test('stalls sends one CR only for a live draft of this Dispatch with no prompt on screen, once per caller set', t => {
@@ -2312,10 +2337,16 @@ test('relay logs a forward left for a human once per process instead of every ro
   assert.equal(output.filter(row => row.type === 'alert' && row.kind === 'forward').length, 1);
 });
 
-test('a full capacity refusal names the owner sync that settles ended members', t => {
+test('a full capacity refusal names every holding operation and the owner sync that settles ended members', t => {
   const f = fixture(t);
   for (const name of ['one', 'two', 'three']) f.launch('W-001', { reads: [`src/${name}`], writes: [`src/${name}`] });
-  assert.throws(() => f.launch('W-001', { reads: ['src/four'], writes: ['src/four'] }), /派工資源已滿.*edict sync --run run-test/);
+  const held = Object.values(f.w.run('run-test').operations).filter(x => x.position === 'executor').map(x => x.id);
+  assert.equal(held.length, 3);
+  assert.throws(() => f.launch('W-001', { reads: ['src/four'], writes: ['src/four'] }), error => {
+    assert.match(error.message, /派工資源已滿（本機執行者上限 3）.*占用中：.*edict sync --run <RunID>/);
+    for (const id of held) assert.ok(error.message.includes(`操作 ${id}（accepted）`), id);
+    return true;
+  });
 });
 
 test('a dismissed message stays dismissed when an older refused forward is recovered or reported late', t => {
@@ -2412,3 +2443,36 @@ test('taijian names the next step of a Review item and, once repeated, how to dr
   assert.match(again, /上次提醒後仍未推進.*edict control cancel --work W-001/);
 });
 
+
+test('a worker send goes as a question, and one Orca kept as a passive note is refused and frees the recipient', t => {
+  const f = fixture(t), types = [];
+  const note = { recorded: { taskId: 'task-1', dispatchId: 'dispatch-1', progressNote: 'note' }, messages: [], recipients: 0, next: 'Recorded as passive progress note' };
+  let reply = note;
+  f.runtime.send = (runId, dispatchId, body, requestId, type) => { types.push(type); return reply === note ? note : { messageId: `message-${types.length}` }; };
+  f.as(f.zhongshu);
+  const kept = f.w.message('run-test', f.menxia.id, 'W-001', 'Review the plan', undefined, 1);
+  assert.equal(kept.state, 'not-delivered');
+  const op = f.w.run('run-test').operations[kept.messageId];
+  assert.equal(op.state, 'refused'); assert.equal(op.effectsApplied, false); assert.equal(op.passiveNote, true);
+  // Nothing is left unconfirmed, so the next send to the same recipient is admitted.
+  reply = { messageId: 'message-worker' };
+  assert.equal(f.w.message('run-test', f.menxia.id, 'W-001', 'Review the plan', undefined, 1).state, 'delivered');
+  f.root();
+  f.w.message('run-test', f.zhongshu.id, undefined, 'Continue planning');
+  assert.deepEqual(types, ['question', 'question', undefined]);
+});
+
+test('recover settles an unknown send whose completed request was kept as a passive note', t => {
+  const f = fixture(t);
+  f.as(f.zhongshu);
+  f.runtime.send = () => { throw new Error('send outcome lost'); };
+  assert.throws(() => f.w.message('run-test', f.menxia.id, 'W-001', 'Review the plan', undefined, 1), /send outcome lost/);
+  const id = f.w.run('run-test').messages.at(-1).id;
+  assert.equal(f.w.run('run-test').operations[id].state, 'unknown');
+  const note = { recorded: { taskId: 'task-1', dispatchId: 'dispatch-1', progressNote: 'note' }, messages: [], recipients: 0 };
+  f.runtime.request = () => ({ state: 'completed', receipt: note });
+  f.w.recover('run-test', id);
+  const op = f.w.run('run-test').operations[id];
+  assert.equal(op.state, 'refused'); assert.equal(op.passiveNote, true);
+  assert.equal(f.w.run('run-test').messages.find(x => x.id === id).state, 'refused');
+});

@@ -12,8 +12,10 @@ const hasHandle = (value, handle) => value && typeof value === 'object' &&
   (value.handle === handle || Object.values(value).some(child => hasHandle(child, handle)));
 
 export const HANDOFF_SUBJECT = 'Edict 工作交接';
-export function sendArgs(runId, dispatchId, body, requestId) {
-  return ['orchestration', 'send', '--run', runId, '--to', `dispatch:${dispatchId}`, '--subject', HANDOFF_SUBJECT, '--body', body, '--retry-request', requestId];
+// type is omitted (Orca's default, status) for the coordinator's sends. Orca keeps a worker's status mail to its own
+// creator as a progress note and delivers nothing, so a worker's send goes as a question, which Orca always delivers.
+export function sendArgs(runId, dispatchId, body, requestId, type) {
+  return ['orchestration', 'send', '--run', runId, '--to', `dispatch:${dispatchId}`, '--subject', HANDOFF_SUBJECT, ...(type ? ['--type', type] : []), '--body', body, '--retry-request', requestId];
 }
 // A reminder goes to the Run's coordinator inbox (run:<id>), not to a Dispatch.
 export function remindArgs(runId, body, requestId) {
@@ -70,7 +72,7 @@ export class NativeRuntime {
       if (target?.coordinator_handle === current.coordinator_handle && !target.legacy) return { owner: true };
     }
     const data = this.call(['orchestration', 'check', '--peek']);
-    if (data.runId !== runId || !data.dispatchId) throw new Error('Orca 未確認目前呼叫者屬於此 Run；不接受自行指定角色或成員身分');
+    if (data.runId !== runId || !data.dispatchId) throw Object.assign(new Error('Orca 未確認目前呼叫者屬於此 Run；不接受自行指定角色或成員身分'), { code: 'EDICT_NOT_RUN_CALLER' });
     const detail = this.call(['orchestration', 'worker-show', '--dispatch', data.dispatchId]);
     const dispatch = detail.dispatch;
     if (!dispatch || dispatch.id !== data.dispatchId || dispatch.runId !== runId || dispatch.capabilityRevokedAt || !['pending', 'dispatched'].includes(dispatch.status)) {
@@ -261,9 +263,9 @@ export class NativeRuntime {
     if (renamed?.handle !== handle || renamed.title !== title || renamed.tabId !== terminal.tabId || shared && renamed.leafId !== terminal.leafId) throw new Error('分頁改名結果未確認；未重新派工');
     return { state: 'applied', target: shared ? 'pane' : 'tab', ...renamed, reveal, restoreWarning };
   }
-  send(runId, dispatchId, body, requestId) {
+  send(runId, dispatchId, body, requestId, type) {
     let data;
-    try { data = this.call(sendArgs(runId, dispatchId, body, requestId)); }
+    try { data = this.call(sendArgs(runId, dispatchId, body, requestId, type)); }
     catch (error) {
       // Like start(): a send that reopened the Dispatch as a follow-up can exit non-zero (turn start unobserved,
       // agent still starting, or failed before the input) while returning ok:true with the new Task/Dispatch pair.

@@ -58,7 +58,15 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, r
   // Any failure ends only this round: a relay that exits stops forwarding, stall checks, revive and reminders at once,
   // and nobody notices. Already attempted forwards keep their durable relayAttempt, so later rounds never resend them.
   // A failure that is not an Orca outage is also sent to the root once, since retrying may not fix it.
+  // After a handoff Orca no longer recognizes this conversation in the Run; the new coordinator runs its own relay.
+  const lostRun = error => {
+    if (error?.code !== 'EDICT_NOT_RUN_CALLER') return false;
+    if (!controller.signal.aborted) emit({ type: 'stopped', note: '本對話已不屬於此 Run（多半已交棒）；relay 結束' });
+    stop();
+    return true;
+  };
   const roundError = (phase, error) => {
+    if (lostRun(error)) return;
     roundFailed = true; roundBroken ||= orcaUnavailable(error);
     emit({ type: 'round-error', phase, error: message(error), code: error?.code ?? null, note: '本輪未完成；下一輪依間隔重試，不重送已嘗試的轉送' });
     if (!orcaUnavailable(error)) {
@@ -76,7 +84,7 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       if (controller.signal.aborted) break;
       try {
         if (workflow.run(runId).archived || !workflow.runtime.identity(runId).owner) { emit({ type: 'stopped', note: 'Run 已封存或本對話不再是 owner；relay 結束' }); break; }
-      } catch (error) { if (!orcaUnavailable(error)) throw error; }
+      } catch (error) { if (lostRun(error)) break; if (!orcaUnavailable(error)) throw error; }
       try {
         const settled = workflow.settle(runId, { onlyChanges: true });
         if (settled.length) emit({ type: 'settle', settled, note: '原生已結束的操作已標記 settled，釋放派工占用' });
@@ -177,7 +185,8 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       }
       // Heartbeat after a full round, so senders can tell whether owner-required messages will be forwarded.
       // A round that could not reach Orca does not count, so senders are told when the relay cannot forward anything.
-      if (!roundBroken) try { beat(runId, interval, { once }); } catch (error) { emit({ type: 'round-error', phase: 'heartbeat', error: message(error), code: error?.code ?? null }); }
+      // A relay that just lost the Run must not overwrite the new coordinator's record.
+      if (!roundBroken && !controller.signal.aborted) try { beat(runId, interval, { once, session: workflow.session }); } catch (error) { emit({ type: 'round-error', phase: 'heartbeat', error: message(error), code: error?.code ?? null }); }
       if (once || controller.signal.aborted) break;
       try { await setTimeout(interval * 1000, undefined, { signal: controller.signal }); }
       catch (error) { if (error.name !== 'AbortError') throw error; }

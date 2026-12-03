@@ -12,13 +12,13 @@ import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, work
 import { renderBoard } from './board.mjs';
 import { runRelay } from './relay.mjs';
 import { quietCodexStartup } from './agent-config.mjs';
-import { relayStatus, startRelay } from './relay-heartbeat.mjs';
+import { relayBlocks, relayStatus, startRelay } from './relay-heartbeat.mjs';
 
 // The owner's commands start the relay when no relay process runs for the Run; a member's command never does,
 // since only the owner may run it. Failures never block the command itself.
 function autoRelay(workflow, runId, session) {
   try {
-    if (relayStatus(runId).running) return null;
+    if (relayBlocks(relayStatus(runId), session)) return null;
     if (workflow.run(runId).archived || !workflow.runtime.identity(runId).owner) return null;
     return startRelay(runId, session);
   } catch (error) { return { started: false, error: error.message }; }
@@ -242,13 +242,14 @@ export async function main(argv) {
     const target = sessionId(packet?.session);
     if (options.session && options.session !== target) throw new Error('--session 與交棒檔的 Edict 對話身分不同；不改用其他身分');
     if (path.resolve(home()) !== packet.edictHome) throw new Error(`交棒檔屬於 EDICT_HOME=${packet.edictHome}；請以同一 EDICT_HOME 執行，不另建狀態`);
-    const result = new Workflow(target).handoffAccept(packet);
-    print({ ...result, roleCard: TAIZI_DUTY,
+    const workflow = new Workflow(target);
+    const result = workflow.handoffAccept(packet);
+    print({ ...result, relay: autoRelay(workflow, result.runId, target), roleCard: TAIZI_DUTY,
       next: [`此對話之後每次 CLI 都帶 --session ${target}，並沿用 EDICT_HOME=${packet.edictHome}`,
         `先讀 context 與 active.md，再 sync --run ${result.runId} 核對原生狀態`,
         `以 orca orchestration inbox --terminal run:${result.runId} --limit 50 查看交棒前已處理的郵件`,
         '逐項處理 pending.ownerRequired（team forward）與 pending.unknown（由原發起者 recover）；不重送',
-        `原對話的 relay 與定期檢查不隨交棒移轉；此對話執行 sync 時會在背景自動啟動新的 relay，原 relay 發現不再是 owner 後自行結束`] });
+        `接手時已在背景啟動此對話的 relay（見 relay 欄位）；原對話的 relay 在下一輪發現不再是 owner 後自行結束`] });
     return 0;
   }
   const id = sessionId(options.session || (command === 'init' && !process.env.EDICT_SESSION_ID && !process.env.CODEX_THREAD_ID ? `conversation:${randomUUID()}` : undefined));
@@ -308,7 +309,7 @@ export async function main(argv) {
     if (!options.session) throw new Error('relay 必須明確指定 --session');
     const current = relayStatus(options.run);
     // An auto-started relay finds its own pid in the record written by the command that spawned it.
-    if (!options.once && current.running && current.pid !== process.pid) throw new Error(`此 Run 的 relay 已在執行（程序 ${current.pid ?? '未知'}）；不另開第二個`);
+    if (!options.once && relayBlocks(current, id) && current.pid !== process.pid) throw new Error(`此 Run 的 relay 已在執行（程序 ${current.pid ?? '未知'}）；不另開第二個`);
     const codexConfig = quietAgents(readSession(id)?.config);
     if (codexConfig?.changed || codexConfig?.error) console.log(JSON.stringify({ type: 'agent-config', ...codexConfig, note: codexConfig.error ? '無法關閉 Codex 啟動時的更新選單；新代理可能停在更新選單' : '已關閉 Codex 啟動時的更新選單，避免代理停在選單等人回應' }));
     return runRelay(workflow, options.run, { ...options, remindInterval: options['remind-interval'] ?? 30 });
@@ -386,7 +387,7 @@ export async function main(argv) {
     const file = path.join(home(), 'handoffs', `${packet.id}.json`);
     atomicJSON(file, packet);
     const { token, ...summary } = packet;
-    print({ ...summary, file, next: `請使用者開啟另一個 Orca 對話（尚未協調任何 Run），在該對話執行 edict handoff accept --file ${JSON.stringify(file)}。接手後本對話對此 Run 的命令會被 Orca 拒絕；交棒前先處理完已收到的喚醒訊息。本對話的 relay 不隨交棒移轉：接手完成後它發現不再是 owner 會自行結束，接手對話執行 sync 時會在背景自動啟動新的 relay。` });
+    print({ ...summary, file, next: `請使用者開啟另一個 Orca 對話（尚未協調任何 Run），在該對話執行 edict handoff accept --file ${JSON.stringify(file)}。接手後本對話對此 Run 的命令會被 Orca 拒絕；交棒前先處理完已收到的喚醒訊息。本對話的 relay 不隨交棒移轉：接手對話完成接手時會在背景啟動自己的 relay，本對話的 relay 在下一輪發現不再是 owner 後自行結束。` });
     return 0;
   }
   if (command === 'recover') {
