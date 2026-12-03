@@ -1496,8 +1496,9 @@ export class Workflow {
     const followUps = followUpSettlements(rows, this.runtime, runId);
     const ends = row => executionSettled(row) || followUps.has(row.dispatchId || row.id);
     if (onlyChanges) {
-      const operations = Object.values(this.run(runId).operations);
-      const waiting = new Set(this.run(runId).messages.filter(x => x.state === 'awaiting-start' || misrecorded(x, this.run(runId).operations[x.id])).map(x => x.id));
+      // One read: each this.run() parses the whole state file, so reading it per message made a relay round take minutes.
+      const snapshot = this.run(runId), operations = Object.values(snapshot.operations);
+      const waiting = new Set(snapshot.messages.filter(x => x.state === 'awaiting-start' || misrecorded(x, snapshot.operations[x.id])).map(x => x.id));
       if (!rows.some(row => operations.some(op => op.dispatchId === (row.dispatchId || row.id) && (ends(row) && op.state !== 'settled' || waiting.has(op.id) && startResolved(row))))) return [];
     }
     return this.mutate(runId, run => {
