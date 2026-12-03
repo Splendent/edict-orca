@@ -2337,10 +2337,16 @@ test('relay logs a forward left for a human once per process instead of every ro
   assert.equal(output.filter(row => row.type === 'alert' && row.kind === 'forward').length, 1);
 });
 
-test('a full capacity refusal names the owner sync that settles ended members', t => {
+test('a full capacity refusal names every holding operation and the owner sync that settles ended members', t => {
   const f = fixture(t);
   for (const name of ['one', 'two', 'three']) f.launch('W-001', { reads: [`src/${name}`], writes: [`src/${name}`] });
-  assert.throws(() => f.launch('W-001', { reads: ['src/four'], writes: ['src/four'] }), /派工資源已滿.*edict sync --run run-test/);
+  const held = Object.values(f.w.run('run-test').operations).filter(x => x.position === 'executor').map(x => x.id);
+  assert.equal(held.length, 3);
+  assert.throws(() => f.launch('W-001', { reads: ['src/four'], writes: ['src/four'] }), error => {
+    assert.match(error.message, /派工資源已滿（本機執行者上限 3）.*占用中：.*edict sync --run <RunID>/);
+    for (const id of held) assert.ok(error.message.includes(`操作 ${id}（accepted）`), id);
+    return true;
+  });
 });
 
 test('a dismissed message stays dismissed when an older refused forward is recovered or reported late', t => {

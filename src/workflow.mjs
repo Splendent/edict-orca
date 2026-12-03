@@ -570,7 +570,9 @@ function claim(db, candidate, ignoreMember, evidence) {
   const active = capacityOperations(db, candidate.runId, evidence).active.filter(x => x.memberId !== ignoreMember);
   const executors = new Set(active.filter(x => x.position === 'executor').map(x => x.memberId));
   // Only the owner's sync or relay settles this Run's natively ended operations, so name that step in the refusal.
-  if (candidate.position === 'executor' && executors.size >= 3 || new Set(active.map(x => x.memberId)).size >= 16) fail(`目前派工資源已滿；沒有建立新代理。若有成員已在 Orca 結束但仍占用名額，由原對話執行 edict sync --run ${candidate.runId}（同時會自動啟動 relay）結算後再試`);
+  const full = candidate.position === 'executor' && executors.size >= 3 ? active.filter(x => x.position === 'executor') : new Set(active.map(x => x.memberId)).size >= 16 ? active : null;
+  // Capacity spans every Run on this machine, so name each holder; `work show` of one Run cannot find the others.
+  if (full) fail(`目前派工資源已滿（${candidate.position === 'executor' && executors.size >= 3 ? '本機執行者上限 3' : '本機成員上限 16'}）；沒有建立新代理。占用中：${full.map(x => `${x.runId === candidate.runId ? '' : `Run ${x.runId} `}${x.work || '無工作'} ${x.role || ''} 成員 ${x.memberId} 操作 ${x.id}（${x.state}）`).join('；')}。成員已在 Orca 結束時，relay 每輪會自動結算；relay 沒有執行時，由該 Run 的原對話執行 edict sync --run <RunID>（同時會自動啟動 relay）結算後再試`);
   // Only verification needs inputs that stay unchanged while it runs; other reads are lookups and claim nothing.
   const stable = x => x.phase === 'verification' ? x : { ...x, physicalReads: { ranges: [], unknown: false } };
   const mine = stable(candidate);
@@ -1236,7 +1238,8 @@ export class Workflow {
       if (!previous) fail('沒有目標原委派');
       if (target.position === 'executor' && (previous.work !== work || previous.generation !== item.generation || previous.revision !== item.revision)) fail('續辦不能跨工作、世代或已變更方案；須建立新的明確委派');
       if (target.position === 'executor' && previous.state !== 'settled') fail('實作代理仍在執行；先處理其原生回報並 sync，再續辦有界修正');
-      if (Object.values(run.operations).some(x => x.memberId === target.id && ['unknown', 'submitted'].includes(x.state))) fail('目標仍有未確認操作，不能再次傳送');
+      const unsettled = Object.values(run.operations).find(x => x.memberId === target.id && ['unknown', 'submitted'].includes(x.state));
+      if (unsettled) fail(`目標仍有未確認操作 ${unsettled.id}（${unsettled.state}，${unsettled.operationKind || '委派'}，發起者 ${unsettled.actorId || '未記錄'}${unsettled.work ? `，工作 ${unsettled.work}` : ''}），不能再次傳送。由發起者執行 edict recover --run ${runId} --operation ${unsettled.id} --session <ID> 核對；發起者已不在時由 root 處理`);
       const claims = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], root: run.project };
       const shape = operationShape(claims);
       claim(db, { runId, position: target.position, phase: previous.phase, reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, ...shape }, target.id, evidence);
