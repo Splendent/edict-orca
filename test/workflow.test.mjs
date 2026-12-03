@@ -1166,6 +1166,11 @@ test('native-bound head hierarchy completes plan, independent acceptance and Men
   f.as(f.xingbu); f.w.review('run-test', 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: result.digest, verdict: 'approved', evidence: [f.proof] });
   f.as(f.shangshu);
   assert.throws(() => f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'approved', evidence: [f.proof] }), /職權/);
+  const step = () => f.w.taijian('run-test').attention.find(x => x.key === 'review:W-001').text;
+  f.root(); assert.match(step(), /等待門下結案確認$/);
+  // A rejected closure names 尚書 as the next actor instead of leaving the item waiting on 門下.
+  f.as(f.menxia); f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'rejected', evidence: [f.proof], reason: 'missing integration note' });
+  f.root(); assert.match(step(), /等待尚書依門下退回意見修正/);
   f.as(f.menxia); f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'approved', evidence: [f.proof] });
   assert.equal(f.w.show('run-test').items[0].status, 'Done');
   const notification = f.w.message('run-test', f.shangshu.id, 'W-001', 'Closure confirmed', undefined, 1, 'report');
@@ -1456,10 +1461,10 @@ function otherRoot(f) {
   return other;
 }
 
-test('amend widens reads and extraReads but never narrows them or changes writes', t => {
+test('amend replaces the read declarations in either direction but never changes writes', t => {
   const f = fixture(t), other = otherRoot(f);
   f.root();
-  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, reads: ['src/a'], reason: 'narrow' }), /reads 只能擴大/);
+  assert.deepEqual(f.w.amend('run-test', 'W-001', { generation: 1, reads: ['src/a'], reason: 'narrow' }).amendment.changes.reads.to, ['src/a']);
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, writes: ['src', 'api'], reason: 'more writes' }), /writes 不能修訂/);
   const widened = f.w.amend('run-test', 'W-001', { generation: 1, reads: ['src', 'api', 'vite.config.ts'], extraReads: [{ root: other, reads: ['src'] }], reason: 'needs api and the other worktree' });
   const item = f.w.run('run-test').items['W-001'];
@@ -1470,20 +1475,22 @@ test('amend widens reads and extraReads but never narrows them or changes writes
   assert.equal(item.plan.digest, f.proposal.digest);
   assert.equal(widened.amendment.clearedPlan, null);
   assert.deepEqual(Object.keys(widened.amendment.changes), ['reads', 'extraReads']);
-  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, extraReads: [], reason: 'narrow' }), /extraReads 只能擴大/);
-  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, extraReads: [{ root: other, reads: ['src/a'] }], reason: 'narrow' }), /extraReads 只能擴大/);
+  assert.equal(f.w.amend('run-test', 'W-001', { generation: 1, extraReads: [{ root: other, reads: ['src/a'] }], reason: 'narrow' }).amendment.clearedPlan, null);
   f.w.amend('run-test', 'W-001', { generation: 1, extraReads: [{ root: other, reads: ['src', 'public'] }], reason: 'wider' });
   f.as(f.zhongshu);
   // Reads are declarations, never passed to the agent: a plan may declare more than the requirement; writes may not.
   assert.throws(() => f.w.plan('run-test', 'W-001', { generation: 1, description: 'too wide', reads: ['src'], writes: ['src', 'api'] }), /方案超出需求授權範圍/);
   const plan = f.w.plan('run-test', 'W-001', { generation: 1, description: 'cross root', reads: ['src'], writes: ['src'], extraReads: [{ root: other, reads: ['src'] }] });
   assert.deepEqual(plan.extraReads[0].reads, ['src']);
+  // Declaring other reads on the same plan keeps its revision and digest, so 門下 does not review it again.
+  const redeclared = f.w.plan('run-test', 'W-001', { generation: 1, description: 'cross root', reads: ['src', 'docs'], writes: ['src'], extraReads: [{ root: other, reads: ['public'] }] });
+  assert.deepEqual([redeclared.digest, redeclared.revision, redeclared.reads], [plan.digest, plan.revision, ['src', 'docs']]);
   f.as(f.menxia); f.approve(plan.digest);
   f.as(f.bingbu);
   // A delegation may declare any reads; its writes stay within the approved plan.
   assert.throws(() => f.launch('W-001', { reads: ['docs'], writes: ['api'] }), /委派超出已核可範圍/);
   assert.equal(f.launch('W-001', { reads: ['api'], writes: ['src/b.txt'], extraReads: [{ root: other, reads: ['public'] }] }).confirmed, true);
-  assert.equal(f.launch('W-001', { reads: ['src'], writes: ['src/a.txt'] }).operation.extraReads[0].reads[0], 'src');
+  assert.equal(f.launch('W-001', { reads: ['src'], writes: ['src/a.txt'] }).operation.extraReads[0].reads[0], 'public');
 });
 
 test('extraReads accept only existing absolute directories with contained relative reads', t => {
@@ -2133,6 +2140,17 @@ test('taijian reminders are root-only, persisted and visible in work show', t =>
   f.w.remindRemove('run-test', added.id);
   assert.deepEqual(f.w.run('run-test').reminders, []);
   assert.deepEqual(f.w.run('run-test').history.filter(x => x.action.startsWith('reminder-')).map(x => x.action), ['reminder-add', 'reminder-remove']);
+});
+
+test('taijian stops reminding once every item is done or cancelled, unless the root added its own reminder', t => {
+  const f = relayFixture(t);
+  f.root();
+  assert.ok(f.w.remind('run-test', { interval: 0 }));
+  f.w.dismiss('run-test', f.first.messageId, 'not needed');
+  f.w.control('run-test', 'cancel', 'W-001');
+  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
+  f.w.remindAdd('run-test', 'Tell the user the result');
+  assert.ok(f.w.remind('run-test', { interval: 0 }));
 });
 
 test('taijian lists the objective, items awaiting the root and extra reminders', t => {

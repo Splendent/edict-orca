@@ -82,7 +82,7 @@ flowchart TB
     R --> RW[吏部郎中]
 ```
 
-實線表示管理及派工關係，虛線表示業務交接。三省頭領由原對話平行建立；門下與尚書須取得該工作的正式授權才能處理業務。執行代理不能再建立下層代理。
+實線表示管理及派工關係，虛線表示業務交接。三省頭領由原對話平行建立；門下與尚書在收到交接後才處理業務。執行代理不能再建立下層代理。
 
 | 角色 | 頭領／執行職位 | 責任 |
 | --- | --- | --- |
@@ -188,13 +188,13 @@ Cursor 作為目前對話的協調者時，init 帶 `--coordinator cursor`。首
 
 | 階段 | 入口與決策者 |
 | --- | --- |
-| 建立需求與三省 | root 先比對在途項目決定並行或排隊，`run open`、`work add`，無 work 的 `team ensure` 建立三省平行頭領；修訂需求資源或擴大讀取範圍用 `work amend` |
+| 建立需求與三省 | `run open`（同時在背景啟動 relay）、`work add`，無 work 的 `team ensure` 建立三省平行頭領；修訂需求資源或擴大讀取範圍用 `work amend` |
 | 規劃與送審 | 中書 `work plan`（含分工表），再以 `team send` 交給既有門下 |
-| 放行與實作 | 門下 `review record` 記 plan-approval；中書或門下以 `team send` 交給既有尚書；尚書建六部頭領，各部 `delegate` |
+| 放行與實作 | 門下 `review record` 記 plan-approval；門下以 `team send` 交給既有尚書；尚書建六部頭領，各部 `delegate` |
 | 成果與驗收 | implementation executor `work result`；刑部 artifact-acceptance；原生結束後 `sync` |
 | 結案與控制 | 門下 closure-confirmation 才能 Done；root `control pause/resume/cancel/restart` |
 
-門下與尚書的空頭領沒有業務 scope。root 建立它們不等於代替中書送審或門下批准；原生 creator 保持 root，正式業務來源仍是中書／門下。所有指定 work 的方案、授權、委派、審查及訊息均帶目前 generation；成果以 operation 綁定原世代。
+三省頭領的 scope 都是 `*`。root 建立門下與尚書的空頭領不等於代替中書送審或門下批准；原生 creator 保持 root，正式業務來源仍是中書／門下。所有指定 work 的方案、授權、委派、審查及訊息均帶目前 generation；成果以 operation 綁定原世代。
 
 `team send` 使用成員 ID，`team forward` 使用需 owner 代送的訊息 ID。結果未知用原操作的 `recover` 核對，不另建派工。舊 `dispatch`、`task-create`、`dispatch-ready`、`continue` 入口明確拒絕，不作為免核可替代路徑。
 

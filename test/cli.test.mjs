@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { ROOT, defaults, validateConfig, dispatchArgs, orcaCommand } from '../src/cli.mjs';
+import { ROOT, defaults, validateConfig, dispatchArgs, orcaCommand, DOCTOR_INTERFACES } from '../src/cli.mjs';
 import { ROLES, workerSpec } from '../src/roles.mjs';
 
 // CLI children inherit this; a test that wants the background relay sets it back.
@@ -103,14 +103,7 @@ fs.appendFileSync(process.env.CALL_LOG, JSON.stringify({args, cwd:process.cwd(),
 if(args.includes('--help')) {
   const command=args.slice(0,-1).join(' ');
   if(command===${JSON.stringify(failHelp)}) {console.error('unsupported interface');process.exit(2);}
-  const flags={
-    'orchestration worker-start':['--spec-file','--task','--task-title','--agent','--model','--effort','--run','--worktree','--repo','--name','--base-branch','--json'],
-    'orchestration task-create':['--spec-file','--task-title','--deps','--parent','--run','--json'],
-    'orchestration task-list':['--run','--ready','--json'],
-    'orchestration send':['--to','--run','--subject','--type','--body','--json'],
-    'orchestration run-create':['--objective','--json'],
-    'worktree show':['--worktree','--json'],
-  }[command]??[];
+  const flags=Object.fromEntries(${JSON.stringify(DOCTOR_INTERFACES.map(x=>[x.args.join(' '),x.flags]))})[command]??[];
   console.log(flags.filter(flag=>!(command===${JSON.stringify(missingCommand)}&&flag===${JSON.stringify(missingFlag)})).join(' '));
 }
 else if(args[0]==='status') console.log(JSON.stringify({ok:true,result:{runtime:{state:'ready',reachable:${ready},appVersion:'test'}}}));
@@ -332,23 +325,15 @@ test('doctor checks interface and runtime without dispatch or consuming inbox', 
   const result = run(dir, ['doctor'], { env: runtime.env });
   assert.equal(result.status, 0, result.stderr);
   const calls = fs.readFileSync(runtime.log, 'utf8').trim().split('\n').map(JSON.parse);
-  assert.deepEqual(calls.map(call => call.args), [
-    ['orchestration', 'worker-start', '--help'],
-    ['orchestration', 'task-create', '--help'],
-    ['orchestration', 'task-list', '--help'],
-    ['orchestration', 'send', '--help'],
-    ['orchestration', 'run-create', '--help'],
-    ['worktree', 'show', '--help'],
-    ['status', '--json'],
-  ]);
+  assert.deepEqual(calls.map(call => call.args), [...DOCTOR_INTERFACES.map(x => [...x.args, '--help']), ['status', '--json']]);
   assert.match(result.stdout, /模型與帳號仍須實際派工驗證/);
 });
 
 test('doctor rejects missing dependency and continuation capabilities before runtime access', t => {
   for (const [missingCommand, missingFlag] of [
-    ['orchestration worker-start', '--task'],
-    ['orchestration task-create', '--deps'],
-    ['orchestration task-list', '--ready'],
+    ['orchestration worker-start', '--retry-request'],
+    ['orchestration worker-stop', '--dispatch'],
+    ['orchestration inbox', '--full'],
     ['orchestration send', '--body'],
     ['orchestration run-create', '--objective'],
     ['worktree show', '--json'],
@@ -367,7 +352,7 @@ test('doctor rejects missing dependency and continuation capabilities before run
 
 test('doctor preserves unsupported-command failure and does not claim success', t => {
   const dir = workspace(t);
-  const runtime = fakeOrca(t, dir, { failHelp: 'orchestration task-create' });
+  const runtime = fakeOrca(t, dir, { failHelp: 'orchestration send' });
   const result = run(dir, ['doctor'], { env: runtime.env });
   assert.equal(result.status, 2);
   assert.match(result.stderr, /unsupported interface/);

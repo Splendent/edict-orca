@@ -68,7 +68,7 @@ git -C /absolute/worktree rev-parse --path-format=absolute --git-common-dir
 
 例如 `C:/Users/USER/orca/workspaces/vampire-web/urchin` 的 `.git` 是指向 `C:/workspace/vampire-web/.git/worktrees/urchin` 的檔案，其 common dir 為 `C:/workspace/vampire-web/.git`，資源寫成 `git:C:/workspace/vampire-web/.git`。工具核對該目錄存在且含 `HEAD`，拒絕單一工作樹的 git dir（含 `commondir` 檔，例如 `.git/worktrees/urchin`），並把名稱正規化為實際路徑，不同寫法指向同一 repo 時視為同一資源。git 中繼資料不屬於任何專案相對路徑，writes 不涵蓋它；未宣告 `git:` 資源的委派不得 commit 或 merge。這是協作占用約定，不是 OS 存取沙箱。
 
-建立前 root 先依 [啟用後的協調流程](active.md) 與在途及排隊項目比對 writes／resources／相依。寫入沒有重疊時，為新項目選用不同的資源名稱（例如另一個 port）或工作樹，不沿用其他項目的互斥資源。
+root 照實填寫 writes／resources／相依即可，衝突由派工時的檢查處理（涵蓋本機所有 Run）。互斥資源只填真正共用的東西（例如同一個 port），不沿用其他項目的資源名稱。
 
 ### root 修訂需求
 
@@ -183,7 +183,7 @@ edict review record --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W
 
 ## 尚書與各部派工
 
-核可後由中書或門下用 team send 交接給既有尚書：
+核可後由門下用 team send 交接給既有尚書：
 
 ```sh
 edict team send "$EDICT_SHANGSHU_MEMBER_ID" --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-execution-message.json
@@ -245,7 +245,7 @@ edict team replace "$EDICT_MEMBER_ID" --session "$EDICT_SESSION_ID" --run "$EDIC
 {"generation":1,"spec":"接續 W-001 冰霜特效：讀原成員的報告與 work show，完成剩餘測試並提交成果。"}
 ```
 
-條件：原成員已結束且 sync 確認（沒有 submitted、accepted 或 unknown 操作）；它發起的操作沒有結果未確認；它送出的訊息都已送達，沒有待 owner 轉交。執行代理還須符合同一工作世代與方案、有效門下核可、前置工作已結案，且工作未暫停或取消。頭領仍在執行時，上級先以 team send 請它保存交接說明並回報 worker_done，sync 後再換手。成員的回合因 Orca 重啟等原因沒有完成就結束時，原對話執行 `edict revive` 先叫回原成員，叫回失敗才由原對話直接換手（不限直接上級），見 [執行與恢復](scheduling.md) 的「派工中斷與 revive」。
+條件：原成員已結束且 sync 確認（沒有 submitted、accepted 或 unknown 操作）；它發起的操作沒有結果未確認；它送出的訊息都已送達，沒有待 owner 轉交。執行代理還須符合同一工作世代與方案、有效門下核可、前置工作已結案，且工作未暫停或取消。頭領仍在執行時，上級先以 team send 請它保存交接說明並回報 worker_done，sync 後再換手（太子只能送給中書；替換門下或尚書頭領前，由中書轉達）。成員的回合因 Orca 重啟等原因沒有完成就結束時，原對話執行 `edict revive` 先叫回原成員，叫回失敗才由原對話直接換手（不限直接上級），見 [執行與恢復](scheduling.md) 的「派工中斷與 revive」。
 
 新成員沿用原職稱、直接上級、工作 scope；執行代理另沿用原委派的 reads、writes、resources、worktree、phase 與分頁標題，並以目前設定啟動。原生確認啟動後，原成員停用（retired，記錄 replacedBy），原頭領的下屬改由新頭領管理；執行代理的原委派標為 superseded；implementation 執行代理的目前成果清除，須由新成員重新交付，verification 等唯讀執行代理的替換不影響成果。原生明確拒絕且沒有副作用時，原成員保持有效；結果未知時由發起的上級 recover，不重送。停用成員不能再呼叫 Edict；送給它的 team send 與待轉送訊息改送目前接手的成員，訊息記錄 retargetedFrom（原收件成員）。原頭領停止後，其下屬晚到的原生事件可能改送 root 信箱，由 root 依既有路由轉交；此情境尚未原生實測。
 
@@ -276,8 +276,8 @@ files 必須是可讀取的實際檔案，位於該委派 writes 或 `EDICT_HOME
 ```
 
 ```sh
-edict review record --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-artifact-review.json
 edict sync --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID"
+edict review record --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-artifact-review.json
 ```
 
 完成所有必要驗收及整合，所有必要 executor 已收斂後，尚書經 team send 向門下申請結案。門下頭領用 `/tmp/edict-closure.json`：
@@ -293,26 +293,10 @@ edict work show --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001
 
 設計型工作（需求 writes 為空、沒有任何 implementation 交付）以方案本體為交付物：門下核可方案後，closure-confirmation 的 digest 填目前方案 digest，不需 work result 與刑部 artifact-acceptance；仍須沒有在途 executor。只要需求授權了寫入，就必須有成果與刑部驗收。
 
+門下 closure-confirmation 記為 rejected 時，在 reason 列出缺口並以 team send 交回尚書；尚書修正後，成果有變更須重新經刑部驗收，只補證據時直接再交門下確認。太監提醒會把該項列為等待尚書修正。
+
 核對 W-001 為 Done 才回報該項完成。原生 completed、給事中通過文字、最後一位郎中的成功回報或尚書單方面同意均不足以結案。退回只修具體缺口；方案變更須重審，成果變更須重新驗收，不保留舊摘要的有效性。
 
-## 結案後的唯讀通知
+## 結案後
 
-Done 後不要再用預設 handoff 傳送完成通知。門下先回報既有尚書，尚書再回報既有中書；各自使用本人的原生身分，不能由同一 root shell 冒充。`/tmp/edict-completion-report.json`：
-
-```json
-{"generation":1,"kind":"report","body":"W-001 已完成門下結案。成果摘要、刑部驗收及 closure-confirmation 記錄見目前 work show；此訊息只回報結果，不要求新增工作。"}
-```
-
-門下執行：
-
-```sh
-edict team send "$EDICT_SHANGSHU_MEMBER_ID" --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-completion-report.json
-```
-
-尚書核對後執行：
-
-```sh
-edict team send "$EDICT_ZHONGSHU_MEMBER_ID" --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-completion-report.json
-```
-
-report 只允許頭領送既有頭領，仍檢查路由、共同工作 scope、generation 與真實身分。不能送 executor、擴大授權、改驗收或觸發後續業務。Done、pause、cancel、off 後仍可保存及轉達唯讀結果；業務命令繼續受原控制限制。目標需要 owner 代喚醒時，root 的背景 relay 依 scheduling.md 自動原樣轉送，或人工 forward，保留 report 種類。root 依原生完成通知及工作視圖向使用者回報，不另建一位 root 頭領接收訊息。
+門下記錄 closure-confirmation 即為 Done；門下結束後 root 收到完成通知，以 `work show` 核對後向使用者回報。不需另送完成通知給尚書或中書；需要轉達唯讀結果時才用 kind=report（見 [執行與恢復](scheduling.md)）。
