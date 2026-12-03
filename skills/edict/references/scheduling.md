@@ -62,7 +62,9 @@ edict team forward "$EDICT_MESSAGE_ID" --session "$EDICT_SESSION_ID" --run "$EDI
 
 forward 不帶任意 body，不讓 root 重做審查或擴大內容；保留原訊息 kind，不能把 handoff 換成 report 繞過控制。原訊息與代送操作的 ID、原發起者、目標、工作世代及結果保留。不要在 consumer_fenced 後直接改用裸原生 send，避免繞過業務與資源檢查。
 
-原對話 owner 可啟動自動轉送，非 owner 直接拒絕；必須明確指定 Run 與 session：
+頭領之間的訊息多半要靠 relay 轉送，所以 relay 由 Edict 自動啟動：`run open` 及太子之後每個帶 `--run` 的 edict 命令，若此 Run 沒有 relay 程序在執行，會在背景啟動一個（紀錄寫到 EDICT_HOME 的 `relay/<RunID>.log`），結果見 `run open` 回應的 `relay` 欄位。成員的命令不會啟動 relay，只在 relay 沒有執行時通知太子。同一 Run 同時只會有一個 relay；relay 程序仍在但輪次延遲（例如 Orca 連不上）時不另開。環境變數 `EDICT_AUTO_RELAY=0` 停用自動啟動。
+
+需要前景執行或定期單輪檢查時，原對話 owner 可手動執行，非 owner 直接拒絕；已有 relay 在執行時手動前景執行會被拒絕（`--once` 除外）；必須明確指定 Run 與 session：
 
 ```sh
 edict relay --run "$EDICT_RUN_ID" --session "$EDICT_SESSION_ID" --log /absolute/reports/relay.jsonl

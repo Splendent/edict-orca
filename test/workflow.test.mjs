@@ -14,7 +14,7 @@ import { defaults } from '../src/config.mjs';
 import { spawnFailure } from '../src/orca.mjs';
 import { runRelay } from '../src/relay.mjs';
 import { saveNativeReceipt, nativeReceipts } from '../src/workflow-receipts.mjs';
-import { beat } from '../src/relay-heartbeat.mjs';
+import { beat, relayStatus } from '../src/relay-heartbeat.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-workflow-'));
@@ -1897,7 +1897,7 @@ test('a peer send refused as not-a-helper of a settled dispatch becomes owner-re
   // No relay has run, so the coordinator is told directly; with a live relay heartbeat nobody is notified.
   assert.equal(first.relay.alive, false);
   assert.equal(first.notice.delivered, true);
-  assert.match(f.runtime.calls.at(-1).remind, new RegExp(`頭領訊息待轉送.*${first.messageId}.*edict relay`, 's'));
+  assert.match(f.runtime.calls.at(-1).remind, new RegExp(`頭領訊息待轉送.*${first.messageId}.*自動啟動 relay`, 's'));
   beat('run-test', 30);
   const second = f.w.message('run-test', started.member.id, 'W-001', 'Repair again', undefined, 1);
   assert.equal(second.relay.alive, true);
@@ -1909,6 +1909,18 @@ test('a peer send refused as not-a-helper of a settled dispatch becomes owner-re
   assert.equal(member.dispatchId, 'owner-new');
   assert.ok(member.dispatches.includes('owner-new'));
   assert.equal(run.operations[first.messageId].state, 'forwarded');
+});
+
+test('relay status tells a running relay apart from a late one and ignores late records from another host', t => {
+  fixture(t);
+  const file = path.join(process.env.EDICT_HOME, 'relay', 'run-test.json'), old = Date.now() - 3_600_000;
+  assert.deepEqual([relayStatus('run-test').alive, relayStatus('run-test').running], [false, false]);
+  beat('run-test', 30);
+  assert.deepEqual([relayStatus('run-test').alive, relayStatus('run-test').running], [true, true]);
+  beat('run-test', 30, { now: old });
+  assert.deepEqual([relayStatus('run-test').alive, relayStatus('run-test').running], [false, true], 'a live process with late rounds still blocks a second relay');
+  fs.writeFileSync(file, JSON.stringify({ pid: 1, host: 'other-host', at: new Date(old).toISOString(), interval: 30, once: false }));
+  assert.equal(relayStatus('run-test').running, false);
 });
 
 test('a continuation delivered to an executor\'s open follow-up rebinds the member from the delivery target', t => {

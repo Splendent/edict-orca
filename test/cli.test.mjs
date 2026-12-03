@@ -7,6 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { ROOT, defaults, validateConfig, dispatchArgs, orcaCommand } from '../src/cli.mjs';
 import { ROLES, workerSpec } from '../src/roles.mjs';
 
+// CLI children inherit this; a test that wants the background relay sets it back.
+process.env.EDICT_AUTO_RELAY = '0';
+
 const cli = path.join(ROOT, 'bin', 'edict.mjs');
 
 test('relay CLI exposes usage and rejects missing explicit run/session or extra arguments', () => {
@@ -126,6 +129,24 @@ else {
   const log = path.join(dir, 'calls.jsonl');
   return { env: { ORCA_CLI_COMMAND: file, CALL_LOG: log, ORCA_TEST_IDENTITY: 'original-pane' }, log };
 }
+
+test('run open starts one background relay for the owner, and later commands or a manual relay do not start a second', t => {
+  const dir = setup(t);
+  const runtime = fakeOrca(t, dir);
+  const env = { ...runtime.env, EDICT_AUTO_RELAY: '' };
+  const opened = run(dir, ['run', 'open', '--objective', 'Relay task'], { env });
+  assert.equal(opened.status, 0, opened.stderr);
+  const relay = JSON.parse(opened.stdout).relay;
+  t.after(() => { try { process.kill(relay.pid); } catch {} });
+  assert.equal(relay.started, true);
+  const heartbeat = path.join(homes.get(dir), 'relay', 'fake-run.json');
+  assert.equal(JSON.parse(fs.readFileSync(heartbeat, 'utf8')).pid, relay.pid);
+  run(dir, ['sync', '--run', 'fake-run'], { env });
+  assert.equal(JSON.parse(fs.readFileSync(heartbeat, 'utf8')).pid, relay.pid, 'a later owner command keeps the running relay');
+  const manual = run(dir, ['relay', '--run', 'fake-run', '--session', 'codex:test-thread'], { env });
+  assert.equal(manual.status, 1);
+  assert.match(manual.stderr, /relay 已在執行/);
+});
 
 test('authorized team creation delivers literal stdin, argv, identity and cwd', t => {
   const dir = setup(t);

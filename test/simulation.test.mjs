@@ -94,7 +94,7 @@ test('without a running relay, a refused peer message reaches the coordinator in
   const result = await closeOneItem(s, { relay: false });
   assert.equal(result.blocked, 'zhongshu->menxia');
   assert.equal(s.orca.inbox.length, 1);
-  assert.match(s.orca.inbox[0].body, /頭領訊息待轉送.*relay 沒有在執行.*edict relay --run/s);
+  assert.match(s.orca.inbox[0].body, /頭領訊息待轉送.*relay 沒有在執行.*自動啟動 relay/s);
 });
 
 test('a refused peer message whose recipient was replaced meanwhile is forwarded to the replacement', async t => {
