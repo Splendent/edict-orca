@@ -1,27 +1,49 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { home, atomicJSON } from './session.mjs';
+import { spawn } from 'node:child_process';
+import { home, atomicJSON, ROOT } from './session.mjs';
 
 // A relay round leaves a heartbeat outside workflow.json (a state write would read as progress to the 太監).
 const file = runId => path.join(home(), 'relay', `${encodeURIComponent(runId)}.json`);
 
-export function beat(runId, interval, { once = false, now = Date.now() } = {}) {
+export function beat(runId, interval, { once = false, now = Date.now(), pid = process.pid } = {}) {
   fs.mkdirSync(path.dirname(file(runId)), { recursive: true, mode: 0o700 });
-  atomicJSON(file(runId), { pid: process.pid, host: os.hostname(), at: new Date(now).toISOString(), interval, once });
+  atomicJSON(file(runId), { pid, host: os.hostname(), at: new Date(now).toISOString(), interval, once });
 }
 
 // A polling relay is alive while its process runs and it completed a round within three intervals (min 2 min).
 // `--once` rounds are started by an outside schedule whose cadence Edict does not know (a live Run used about
 // every 2.5 minutes), so they count as alive for 10 minutes after the last round; their process has always ended.
+// `running` says whether a polling relay process still exists, even when its rounds are late (for example while
+// Orca is unreachable), so nothing starts a second one beside it.
 export function relayStatus(runId, now = Date.now()) {
   let data;
-  try { data = JSON.parse(fs.readFileSync(file(runId), 'utf8')); } catch { return { alive: false, reason: '沒有 relay 執行紀錄' }; }
+  try { data = JSON.parse(fs.readFileSync(file(runId), 'utf8')); } catch { return { alive: false, running: false, reason: '沒有 relay 執行紀錄' }; }
   const age = now - Date.parse(data.at);
   const limit = data.once ? 10 * 60_000 : Math.max(3 * (Number(data.interval) || 30), 120) * 1000;
   let running = data.once || data.host !== os.hostname();
   if (!running) try { process.kill(data.pid, 0); running = true; } catch (error) { running = error.code === 'EPERM'; }
-  if (!running) return { alive: false, at: data.at, reason: `relay 程序 ${data.pid} 已結束` };
-  if (!(age <= limit)) return { alive: false, at: data.at, reason: `relay 自 ${data.at} 起沒有完成新的一輪` };
-  return { alive: true, at: data.at, pid: data.pid };
+  if (!running) return { alive: false, running: false, at: data.at, reason: `relay 程序 ${data.pid} 已結束` };
+  // Another host's process cannot be checked, so its late record no longer counts as running.
+  if (!(age <= limit)) return { alive: false, running: !data.once && data.host === os.hostname(), at: data.at, pid: data.pid, reason: `relay 自 ${data.at} 起沒有完成新的一輪` };
+  return { alive: true, running: !data.once, at: data.at, pid: data.pid };
+}
+
+// The relay is required for messages between heads, so the owner's own Edict commands start it in the background
+// when no relay process runs for the Run. Callers have already confirmed the caller owns the Run. The child
+// inherits this process's environment, which is how Orca recognizes it as the same coordinator.
+// EDICT_AUTO_RELAY=0 turns this off (tests, or a user who runs the relay by hand).
+export function startRelay(runId, session, { env = process.env } = {}) {
+  if (env.EDICT_AUTO_RELAY === '0') return { started: false, reason: '已以 EDICT_AUTO_RELAY=0 停用自動啟動' };
+  const status = relayStatus(runId);
+  if (status.running) return { started: false, reason: 'relay 已在執行', ...status };
+  const log = path.join(home(), 'relay', `${encodeURIComponent(runId)}.log`);
+  fs.mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
+  const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'edict.mjs'), 'relay', '--run', runId, '--session', session, '--log', log],
+    { detached: true, stdio: 'ignore', windowsHide: true, env });
+  child.unref();
+  // Record the child at once so a second command started before its first round does not spawn another.
+  beat(runId, 30, { pid: child.pid });
+  return { started: true, pid: child.pid, log };
 }

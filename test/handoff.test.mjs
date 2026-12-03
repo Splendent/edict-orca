@@ -1,4 +1,7 @@
 import test from 'node:test';
+// CLI children inherit this; a test that wants the background relay sets it back.
+process.env.EDICT_AUTO_RELAY = '0';
+
 // Fail any write that commits a contradictory Run state (src/workflow.mjs invariantViolations).
 process.env.EDICT_CHECK_INVARIANTS = '1';
 import assert from 'node:assert/strict';

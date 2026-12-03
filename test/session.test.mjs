@@ -8,6 +8,9 @@ import { ROOT, home, sessionId, sessionFile, readSession, activate, context, dea
 import { defaults } from '../src/config.mjs';
 import { install, planInstall, quote } from '../src/install.mjs';
 
+// CLI children inherit this; a test that wants the background relay sets it back.
+process.env.EDICT_AUTO_RELAY = '0';
+
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-session-'));
   const old = process.env.EDICT_HOME;

@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Edict 對話命令
 
-這是手動入口。使用者明確 init、選擇代理／模型並完成啟用後，才在目前對話依 Edict 協作；一般問答直接回答。Claude Code／Cursor 使用 `/edict init`，Codex 使用 `$edict init`。不安裝 hook、背景輪詢或常駐指令，不自行啟用其他對話。
+這是手動入口。使用者明確 init、選擇代理／模型並完成啟用後，才在目前對話依 Edict 協作；一般問答直接回答。Claude Code／Cursor 使用 `/edict init`，Codex 使用 `$edict init`。不安裝 hook，不自行啟用其他對話；唯一的背景程序是 Edict 自行啟動的 relay（見 references/scheduling.md），代理不另開其他輪詢或常駐指令。
 
 ## 對話身分與資料
 

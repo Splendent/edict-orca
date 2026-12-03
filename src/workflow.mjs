@@ -567,7 +567,7 @@ function claim(db, candidate, ignoreMember, evidence) {
   const active = capacityOperations(db, candidate.runId, evidence).active.filter(x => x.memberId !== ignoreMember);
   const executors = new Set(active.filter(x => x.position === 'executor').map(x => x.memberId));
   // Only the owner's sync or relay settles this Run's natively ended operations, so name that step in the refusal.
-  if (candidate.position === 'executor' && executors.size >= 3 || new Set(active.map(x => x.memberId)).size >= 16) fail(`目前派工資源已滿；沒有建立新代理。若有成員已在 Orca 結束但仍占用名額，由原對話執行 edict sync --run ${candidate.runId}（或開啟 edict relay）結算後再試`);
+  if (candidate.position === 'executor' && executors.size >= 3 || new Set(active.map(x => x.memberId)).size >= 16) fail(`目前派工資源已滿；沒有建立新代理。若有成員已在 Orca 結束但仍占用名額，由原對話執行 edict sync --run ${candidate.runId}（同時會自動啟動 relay）結算後再試`);
   // Only verification needs inputs that stay unchanged while it runs; other reads are lookups and claim nothing.
   const stable = x => x.phase === 'verification' ? x : { ...x, physicalReads: { ranges: [], unknown: false } };
   const mine = stable(candidate);
@@ -1278,7 +1278,7 @@ export class Workflow {
       if (ownerRequired) {
         // Only the coordinator can deliver this now. Without a live relay nobody would, so tell the coordinator directly.
         const relay = relayStatus(runId);
-        const notice = relay.alive ? null : this.alert(runId, `頭領訊息待轉送：${prepared.source.role} → ${prepared.target.role}${work ? `（${work}）` : ''}，訊息 ${prepared.record.id}。Orca 只允許協調者送達，但 relay 沒有在執行（${relay.reason}）。請執行 edict relay --run ${runId} --session <本對話ID>，或 edict team forward ${prepared.record.id}。`);
+        const notice = relay.alive ? null : this.alert(runId, `頭領訊息待轉送：${prepared.source.role} → ${prepared.target.role}${work ? `（${work}）` : ''}，訊息 ${prepared.record.id}。Orca 只允許協調者送達，但 relay 沒有在執行（${relay.reason}）。太子下一次執行任何帶 --run 的 edict 命令（例如 edict sync --run ${runId} --session <本對話ID>）時會在背景自動啟動 relay；急件可先 edict team forward ${prepared.record.id}。`);
         return { messageId: prepared.record.id, state: 'owner-required', relay, ...(notice ? { notice } : {}),
           next: relay.alive ? '由原對話的 relay 原樣轉交；不重新判斷業務決定，也不重送' : 'relay 沒有在執行，已通知原對話；不重送，等原對話轉交' };
       }
@@ -1661,7 +1661,7 @@ export class Workflow {
     if (this.runtime.identity(runId).owner) return null;
     const relay = relayStatus(runId);
     if (relay.alive || !this.claimMark(runId, `relay-down:${relay.at || 'never'}`)) return null;
-    return this.alert(runId, `relay 沒有在執行（${relay.reason}）。沒有 relay 時，頭領之間被 Orca 退回的訊息不會轉送，卡住的派工與待辦也不會被檢查或提醒。請在原對話執行 edict relay --run ${runId} --session <本對話ID>。`);
+    return this.alert(runId, `relay 沒有在執行（${relay.reason}）。沒有 relay 時，頭領之間被 Orca 退回的訊息不會轉送，卡住的派工與待辦也不會被檢查或提醒。太子下一次執行任何帶 --run 的 edict 命令（例如 edict sync --run ${runId} --session <本對話ID>）時會在背景自動啟動 relay。`);
   }
   // Sends one notice to the coordinator inbox. Delivery failure is returned, not retried.
   alert(runId, body) {
