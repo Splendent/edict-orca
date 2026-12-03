@@ -68,7 +68,7 @@ export function continueArgs(dispatch, spec, title) {
 export function runOrcaAsync(command, args) {
   preflightOrca(command, args);
   return new Promise((resolve,reject) => {
-    const child=spawn(command,args,{stdio:['ignore','pipe','pipe']});
+    const child=spawn(command,args,{stdio:['ignore','pipe','pipe'],windowsHide:true});
     let stdout='',stderr='';
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data',text=>{stdout+=text;});
@@ -79,7 +79,8 @@ export function runOrcaAsync(command, args) {
 }
 export function runOrca(command, args, options = {}) {
   preflightOrca(command, args);
-  const result = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...options });
+  // The relay runs detached without a console; without windowsHide each Orca call opens a window on Windows.
+  const result = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true, ...options });
   if (result.error) throw spawnFailure(command, args, result);
   return result;
 }
