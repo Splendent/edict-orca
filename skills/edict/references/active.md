@@ -8,11 +8,11 @@ session 與 Run 是不同識別。每個新獨立目標由原對話執行 `run o
 
 以下五個階段是角色流程，使用者不需手動逐次轉交。具體 JSON 與命令見 [工作契約](workflow.md)。
 
-1. root 建立需求項目前，先 `work show` 與在途及排隊項目比對 writes、resources 與相依。`work show` 只列一個 Run，而派工衝突檢查涵蓋本機所有 Run 的在途操作，因此每個仍有在途工作的 Run 都要分別 `work show` 核對。寫入不重疊時，為新項目選用不同的資源名稱（例如另一個 port）或工作樹，不沿用其他項目的互斥資源；寫入同一檔案或真正相依時才排隊。一般讀取不造成排隊。建立後先告訴使用者並行或排隊的決定與原因，例如「W-015 與 W-013 寫入不重疊，改用 vite-5217，可並行；W-014 需等 W-013 結案」。已建立的項目只差資源時，用 `work amend` 修訂需求的 resources，不取消重建；writes 不能修訂。reads／extraReads 只是宣告，不會傳給 Orca 或代理，方案與委派可宣告需求以外的讀取範圍，不需要為讀取修訂需求。需要讀取其他工作樹時以 extraReads 宣告；會 commit 或 merge 的工作在 resources 宣告 `git:<common dir>`，詳見工作契約。root 建立需求項目及三省平行頭領：無 work 的 `team ensure zhongshu`、`team ensure menxia`、`team ensure shangshu`。三省頭領的 scope 都是 `*`，不需要逐項授予；門下與尚書在收到交接前只等待，不自行審查或派實作。
+1. root 建立需求項目時照實填寫 writes、resources 與相依，不需事先比對其他項目：派工時 Edict 會檢查本機所有 Run 的在途操作，寫入或資源衝突就拒絕並列出衝突的工作與操作，等前一項結束後再派。互斥資源只填真正共用的東西（例如同一個 port），不沿用其他項目的資源名稱；寫入同一檔案或真正相依時才會排隊，一般讀取不造成排隊。已建立的項目只差資源時，用 `work amend` 修訂需求的 resources，不取消重建；writes 不能修訂。reads／extraReads 只是宣告，不會傳給 Orca 或代理，方案與委派可宣告需求以外的讀取範圍，不需要為讀取修訂需求。需要讀取其他工作樹時以 extraReads 宣告；會 commit 或 merge 的工作在 resources 宣告 `git:<common dir>`，詳見工作契約。root 建立需求項目及三省平行頭領：無 work 的 `team ensure zhongshu`、`team ensure menxia`、`team ensure shangshu`。三省頭領的 scope 都是 `*`，不需要逐項授予；門下與尚書在收到交接前只等待，不自行審查或派實作。
 2. 中書拆分真正獨立項目，必要時 `delegate zhongshu` 交舍人調查。中書頭領以 `work plan` 保存方案，方案須含分工表（項目內每個可獨立交付的子工作對應一位 executor 及其 writes，彼此寫入不重疊；只派一位時寫明理由），然後 `team send` 送審給既有門下。
 3. 門下頭領依原始需求、方案、分工表、證據及驗收，以 `review record` 保存 plan-approval；給事中可分工審查，但不能代替頭領的正式放行。退回時列出具體缺陷，交中書修正；同一缺陷第二次退回仍未解決時，停止退回，以原生 ask 把缺陷與雙方理由交原對話裁決，不強制批准。
-4. 核可後由中書或門下 `team send` 交接給既有尚書。尚書建立相關六部頭領，各部頭領依分工表為每個寫入不重疊的子工作各 `delegate` 一位本部 executor，同一輪全部送出。無關工作可先進行；共同介面與真正前置未齊者等待，不重建 Task 取代等待。
-5. implementation executor 提交實際成果；刑部獨立驗收，驗收證據須含針對目前成果實際執行的測試或檢查輸出，不只讀程式碼；尚書核對必要整合與需求覆蓋。`sync` 確認原生實作已成功結束、成果到齊，再由門下保存 closure-confirmation。只有門下合法確認才為 Done；結案後以 kind=report 向既有頭領傳送完成結果，尚書交中書核對，root 據此回報使用者。
+4. 核可後由門下 `team send` 交接給既有尚書。尚書建立相關六部頭領，各部頭領依分工表為每個寫入不重疊的子工作各 `delegate` 一位本部 executor，同一輪全部送出。無關工作可先進行；共同介面與真正前置未齊者等待，不重建 Task 取代等待。
+5. implementation executor 提交實際成果；刑部獨立驗收，驗收證據須含針對目前成果實際執行的測試或檢查輸出，不只讀程式碼；尚書核對必要整合與需求覆蓋。`sync` 確認原生實作已成功結束、成果到齊，再由門下保存 closure-confirmation。只有門下合法確認才為 Done；門下結束後 root 收到完成通知，以 `work show` 核對 Done 後回報使用者，不需另送完成通知給尚書或中書。
 
 root 建立三省是控制啟動，不代替送審或核可。三省的原生 creator 都是 root，避免「中書 → 尚書 → 部 → 郎中」多增加一層；尚書管理部尚書，部尚書管理郎中，仍需原生深度 3。由使用者在 Settings → Orchestration → Nested worker depth 確認，不自行改設定。
 
@@ -22,7 +22,7 @@ root 建立三省是控制啟動，不代替送審或核可。三省的原生 cr
 
 每次委派以 JSON 的 `title` 寫明該執行代理的具體子工作，例如「冰霜特效原生格比對」；不要只填「處理任務」。分頁名稱使用職位、工作、直接上級與成員短碼。已確認原生派工後才處理顯示；顯示或改名失敗不重派工作。缺少可見版面的終端會先顯示既有分頁，再返回呼叫者；共用分頁只改該代理面板。
 
-使用者問目前狀態、派工進度或有哪些下屬時，按已知 Run `sync` 核對原生狀態，再執行 `edict board --run <RunID> --session <ID>`，把輸出的文字表格原樣回覆，不改寫成其他格式。預設列出太子、所有頭領與在途的執行代理；需要已結束或已停用的成員時加 `--all`。board 只讀已保存的狀態，任何成員都可執行；官員的狀態與最後觀測取自最後一次 `sync`，relay 只在有成員結束時更新；表格沒有的欄位（工作樹、Dispatch、presentation）再讀 `status`／`work show` 的 `hierarchy` 補充。逐層列頭領及所有下屬的 assignment、workerState、worktree 與可定位的 Dispatch；跨工作樹及結果未確認的下屬也須列出，不能只報頭領或一項工程進度。`observedAt` 是最後同步時間；未同步或為 null 不得改稱正在執行。額外保留 presentation 的不可見、未確認及返回分頁警告。
+使用者問目前狀態、派工進度或有哪些下屬時，按已知 Run `sync` 核對原生狀態，再執行 `edict board --run <RunID> --session <ID>`，把輸出的文字表格原樣回覆，不改寫成其他格式。預設列出太子、所有頭領與在途的執行代理；需要已結束或已停用的成員時加 `--all`。board 只讀已保存的狀態，任何成員都可執行；官員的狀態與最後觀測取自最後一次 `sync`，relay 只在有成員結束時更新。使用者另外問到表格沒有的欄位（工作樹、Dispatch）時，才讀 `status`／`work show` 的 `hierarchy` 回答；未同步或 `observedAt` 為 null 時不得改稱正在執行。
 
 同一工作項目的每份 plan、review、帶 work 的 ensure／delegate／team send 都明確帶目前 `generation`。新增項目從 1 開始；取消後明確重做才產生新代，不把 revision 當 generation。`work result` 以原 operation ID 綁定其世代，JSON 可附 generation 供交付說明，但不能用它改變原委派。
 
@@ -40,7 +40,7 @@ team send 的 JSON 預設 kind=handoff，代表受控制及授權限制的業務
 
 收到原生事件或使用者詢問進度時，單次 `sync --run` 核對原生執行、停止要求與工作視圖；需要原生郵件時按本機指南處理，不能輪詢、sleep 或開常駐消費程序。喚醒延後或暫時無輸出不證明代理停止。
 
-root 結束當輪前核對：工作尚未 Done 時，至少要有一項在途派工或待回覆的訊息，否則本輪回覆必須以要使用者決定的問題結尾。沒有在途派工時，下一步屬於某角色職權的（例如驗收或自審未通過後的修正方案由中書規劃），以 `team send` 交辦該頭領；需要使用者取捨的（例如是否再做一輪、是否放寬需求或改變範圍），在回覆末尾列出具體問題與選項。只回報現況就結束當輪時，沒有任何成員會再被喚醒，Run 停在原處直到使用者再次發話。
+root 結束當輪前核對：工作尚未 Done 時，至少要有一項在途派工或待回覆的訊息，否則本輪回覆必須以要使用者決定的問題結尾。沒有在途派工時，下一步屬於某角色職權的（例如驗收或自審未通過後的修正方案由中書規劃），以 `team send` 交辦中書（太子的 team send 只能送給中書；屬於門下或尚書的事由中書轉交）；需要使用者取捨的（例如是否再做一輪、是否放寬需求或改變範圍），在回覆末尾列出具體問題與選項。只回報現況就結束當輪時，沒有任何成員會再被喚醒，Run 停在原處直到使用者再次發話。
 
 保留成果原文、原生收據及待決問題。讀 `work show` 取得項目的狀態、generation、plan／result digest、members、operations、decisions 及 messages；不要只看 session 的舊索引。狀態為 Review 不代表核可，原生成功也不代表 Done。
 

@@ -136,18 +136,27 @@ function settings(config, role, options) {
   }
   return validateConfig(config);
 }
+// The Orca commands and flags src/native.mjs calls (nativeArgs adds --json, and --full for orchestration).
+export const DOCTOR_INTERFACES = [
+  ['worker-start', '--run', '--spec-file', '--worktree', '--agent', '--task-title', '--model', '--effort', '--retry-request'],
+  ['send', '--run', '--to', '--subject', '--type', '--body', '--retry-request'],
+  ['run-create', '--objective', '--retry-request'],
+  ['run-use', '--id', '--retry-request'],
+  ['run-show', '--id'],
+  ['run-current'],
+  ['check', '--peek'],
+  ['worker-list', '--run'],
+  ['worker-show', '--dispatch'],
+  ['worker-stop', '--dispatch', '--retry-request'],
+  ['inbox', '--run', '--limit'],
+  ['request-show', '--request'],
+].map(([command, ...flags]) => ({ args: ['orchestration', command], flags: [...flags, '--json', '--full'] }))
+  .concat({ args: ['worktree', 'show'], flags: ['--worktree', '--json'] });
 async function doctor(id) {
   const state = readSession(id);
   console.log(`${PACKAGE.name} ${PACKAGE.version}；對話：${id}；Edict：${state?.active ? '已啟用' : '未啟用'}`);
   const command = orcaCommand();
-  const interfaces = [
-    { args: ['orchestration', 'worker-start'], flags: ['--spec-file', '--task', '--task-title', '--agent', '--model', '--effort', '--run', '--worktree', '--repo', '--name', '--base-branch', '--json'] },
-    { args: ['orchestration', 'task-create'], flags: ['--spec-file', '--task-title', '--deps', '--parent', '--run', '--json'] },
-    { args: ['orchestration', 'task-list'], flags: ['--run', '--ready', '--json'] },
-    { args: ['orchestration', 'send'], flags: ['--to', '--run', '--subject', '--type', '--body', '--json'] },
-    { args: ['orchestration', 'run-create'], flags: ['--objective', '--json'] },
-    { args: ['worktree', 'show'], flags: ['--worktree', '--json'] },
-  ];
+  const interfaces = DOCTOR_INTERFACES;
   for (const item of interfaces) {
     const help = runOrca(command, [...item.args, '--help']);
     if (help.status !== 0) return printResult(help);
@@ -160,7 +169,7 @@ async function doctor(id) {
   if (status.status !== 0) return printResult(status);
   const data = JSON.parse(status.stdout);
   if (data.ok !== true || data.result?.runtime?.reachable !== true || data.result.runtime.state !== 'ready') throw new Error('Orca 執行環境尚未就緒');
-  console.log('成功：Orca 可連線，基本派工、Task 相依、批次就緒查詢與續辦所需介面齊備。模型與帳號仍須實際派工驗證。');
+  console.log('成功：Orca 可連線，Edict 使用的派工、訊息、狀態查詢與停止介面齊備。模型與帳號仍須實際派工驗證。');
   return 0;
 }
 
@@ -249,7 +258,7 @@ export async function main(argv) {
   if (command === 'off') {
     setWorkflowEnabled(id, false);
     const state = deactivate(id);
-    print({ session: id, active: false, dispatches: state?.dispatches ?? [], note: '已停用此對話；未取消已派工作。派工紀錄不是即時狀態，需由 Orca 確認是否仍在執行。' });
+    print({ session: id, active: false, runId: state?.runId ?? null, note: '已停用此對話；未取消已派工作。成員與派工狀態以 edict board／sync 及 Orca 為準。' });
     return 0;
   }
   if (command === 'init') {

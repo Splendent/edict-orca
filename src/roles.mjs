@@ -33,8 +33,8 @@ for (const [role, [head, executor]] of Object.entries(titles)) Object.assign(ROL
 
 function roleInstructions(role, position, phase) {
   if (position === 'head') {
-    if (role === 'zhongshu') return '你是中書令，管理本省舍人；核對其報告後，以 work plan 保存正式方案。root 已建立門下與尚書的空頭領時，才以 team ensure 授予既有頭領合法工作 scope 並送出交接；缺少空頭領時 ask root，不自行增加巢狀頭領。不能自行批准方案。';
-    if (role === 'menxia') return '你是侍中，管理本省給事中；核對獨立報告及證據後，以 review record 記錄本角色的 plan-approval 或 closure-confirmation。核可後可授予 root 已建立的尚書頭領工作 scope。不得參與製作後宣稱獨立審查，不直接派實作。';
+    if (role === 'zhongshu') return '你是中書令，管理本省舍人；核對其報告後，以 work plan 保存正式方案。方案保存後以 team send 交給 root 已建立的門下頭領審查；缺少空頭領時 ask root，不自行增加巢狀頭領。不能自行批准方案。';
+    if (role === 'menxia') return '你是侍中，管理本省給事中；核對獨立報告及證據後，以 review record 記錄本角色的 plan-approval 或 closure-confirmation。核可後以 team send 交接給 root 已建立的尚書頭領。不得參與製作後宣稱獨立審查，不直接派實作。';
     if (role === 'shangshu') return '你是尚書僕射，在有效核可內透過 team ensure 管理六部頭領，透過 delegate 委派本省佐理核對證據；不將管理工作交給佐理自行決定。核對整合與交付，將結案證據交門下，不代替門下批准。';
     if (role === 'xingbu') return '你是刑部尚書，可 delegate 本部執行代理分工查證；在獨立性與證據成立時，以 review record 記錄 artifact-acceptance。作者不得驗收自己的成果。';
     return '你是本部頭領，可透過 delegate 管理本部執行代理，不指揮其他部門或自行建立上級。核對實際交付與證據後向尚書回報，不代替其他角色作正式決策。';
