@@ -2443,3 +2443,36 @@ test('taijian names the next step of a Review item and, once repeated, how to dr
   assert.match(again, /上次提醒後仍未推進.*edict control cancel --work W-001/);
 });
 
+
+test('a worker send goes as a question, and one Orca kept as a passive note is refused and frees the recipient', t => {
+  const f = fixture(t), types = [];
+  const note = { recorded: { taskId: 'task-1', dispatchId: 'dispatch-1', progressNote: 'note' }, messages: [], recipients: 0, next: 'Recorded as passive progress note' };
+  let reply = note;
+  f.runtime.send = (runId, dispatchId, body, requestId, type) => { types.push(type); return reply === note ? note : { messageId: `message-${types.length}` }; };
+  f.as(f.zhongshu);
+  const kept = f.w.message('run-test', f.menxia.id, 'W-001', 'Review the plan', undefined, 1);
+  assert.equal(kept.state, 'not-delivered');
+  const op = f.w.run('run-test').operations[kept.messageId];
+  assert.equal(op.state, 'refused'); assert.equal(op.effectsApplied, false); assert.equal(op.passiveNote, true);
+  // Nothing is left unconfirmed, so the next send to the same recipient is admitted.
+  reply = { messageId: 'message-worker' };
+  assert.equal(f.w.message('run-test', f.menxia.id, 'W-001', 'Review the plan', undefined, 1).state, 'delivered');
+  f.root();
+  f.w.message('run-test', f.zhongshu.id, undefined, 'Continue planning');
+  assert.deepEqual(types, ['question', 'question', undefined]);
+});
+
+test('recover settles an unknown send whose completed request was kept as a passive note', t => {
+  const f = fixture(t);
+  f.as(f.zhongshu);
+  f.runtime.send = () => { throw new Error('send outcome lost'); };
+  assert.throws(() => f.w.message('run-test', f.menxia.id, 'W-001', 'Review the plan', undefined, 1), /send outcome lost/);
+  const id = f.w.run('run-test').messages.at(-1).id;
+  assert.equal(f.w.run('run-test').operations[id].state, 'unknown');
+  const note = { recorded: { taskId: 'task-1', dispatchId: 'dispatch-1', progressNote: 'note' }, messages: [], recipients: 0 };
+  f.runtime.request = () => ({ state: 'completed', receipt: note });
+  f.w.recover('run-test', id);
+  const op = f.w.run('run-test').operations[id];
+  assert.equal(op.state, 'refused'); assert.equal(op.passiveNote, true);
+  assert.equal(f.w.run('run-test').messages.find(x => x.id === id).state, 'refused');
+});

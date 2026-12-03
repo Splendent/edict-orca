@@ -605,6 +605,8 @@ function restorableResult(run, item) {
   return ops.length > 0 && ops.every(x => x.result && x.result.generation === item.generation);
 }
 // A continuation found to have had no effect no longer owes a delivery, so the result its admission cleared comes back.
+// The coordinator (root) sends with Orca's default type; any other sender is an Orca worker (see sendArgs).
+const sendType = prepared => prepared.actorId === 'root' ? undefined : 'question';
 function restoreAfterRefusal(run, op) {
   const item = op.work && run.items[op.work];
   if (item && restorableResult(run, item)) item.result = resultBundle(run, item);
@@ -709,6 +711,19 @@ function finalizeReceipt(run, operationId, receipt) {
   if (!Object.hasOwn(normalized, 'messageId') && receipt.message?.id) normalized.messageId = receipt.message.id;
   if (!Object.hasOwn(normalized, 'runId') && receipt.message?.run_id) normalized.runId = receipt.message.run_id;
   const continuation = op.operationKind === 'continuation';
+  // Orca records a worker's status mail to its own creator as a progress note on the sender's task and delivers nothing
+  // (recipients 0, no messages). The send had no effect on the recipient, so it is refused and its slot freed.
+  if (continuation && (['submitted', 'unknown'].includes(op.state) || op.passiveNote) && receipt.recorded && receipt.recipients === 0 &&
+      Array.isArray(receipt.messages) && receipt.messages.length === 0) {
+    op.receipt = receipt; op.state = 'refused'; op.effectsApplied = false; op.passiveNote = true;
+    if (message) {
+      message.receipt = receipt; message.effectsApplied = false; message.passiveNote = true;
+      if (message.state !== 'dismissed') message.state = 'refused';
+      if (message.forwardOf) reopenForward(run, message.forwardOf);
+    }
+    restoreAfterRefusal(run, op);
+    return { operation: op, message, confirmed: false, passiveNote: true };
+  }
   const hasPair = normalized.dispatchId !== undefined || normalized.taskId !== undefined;
   const validMessage = continuation && op.position === 'head' && !hasPair && validId(normalized.messageId) && (normalized.runId === undefined || normalized.runId === run.id);
   const validPair = validId(normalized.dispatchId) && validId(normalized.taskId) && normalized.runId === run.id && (normalized.messageId === undefined || validId(normalized.messageId));
@@ -1256,13 +1271,13 @@ export class Workflow {
       const previousResult = item?.result;
       // Only an implementation continuation owes a new delivery; a verification or other read-only one keeps the result.
       if (item && target.position === 'executor' && previous.phase === 'implementation') item.result = null;
-      return { record, target, source, previousResult };
+      return { record, target, source, previousResult, actorId: actor.id };
     }, { active: kind !== 'report', capacity: true, preflight: prepared =>
-      preflightNative(sendArgs(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId)) });
+      preflightNative(sendArgs(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId, sendType(prepared))) });
     let receipt;
     try { receipt = nativeWithReceipt({ kind: 'message', session: this.session, runId, operationId: prepared.record.id,
       requestId: prepared.record.requestId, previousResult: prepared.previousResult },
-      () => this.runtime.send(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId)); }
+      () => this.runtime.send(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId, sendType(prepared))); }
     catch (error) {
       const ownerRequired = !forwardId && ownerRelayRequired(error);
       const refused = !ownerRequired && error.receipt?.ok === false && error.receipt.error?.data?.effectsApplied === false && error.receipt.error.data.spawn?.processStarted === false;
@@ -1290,6 +1305,8 @@ export class Workflow {
     // Orca reopened the target as a follow-up but did not see its agent start; stalls and relay follow that Dispatch.
     const unverified = finalized.confirmed && receipt?.sendUnverified;
     const openQuestion = receipt?.openQuestion ? { openQuestion: receipt.openQuestion } : {};
+    if (finalized.passiveNote) return { messageId: prepared.record.id, confirmed: true, state: 'not-delivered',
+      next: 'Orca 只把這則記成發訊者工作上的備註，沒有送達收件成員；已標為未送出並解除占用。需要時重新傳送' };
     if (finalized.message?.notSent) return { ...finalized.message, ...openQuestion, confirmed: true, state: 'not-sent',
       next: `Orca 沒有送出這則訊息（${finalized.message.notSent.error || finalized.message.notSent.stage || '未知原因'}）；收件成員會被判定派工中斷並由 relay 恢復${forwardId ? '，原訊息回到待轉送，恢復後由 relay 重新轉送' : '，恢復通知會附上這則訊息的內容'}。不要重送` };
     if (finalized.message?.state === 'awaiting-start') return { ...finalized.message, ...openQuestion, confirmed: true, state: 'awaiting-start',
