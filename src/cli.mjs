@@ -148,7 +148,7 @@ export const DOCTOR_INTERFACES = [
   ['worker-list', '--run'],
   ['worker-show', '--dispatch'],
   ['worker-stop', '--dispatch', '--retry-request'],
-  ['inbox', '--run', '--limit'],
+  ['inbox', '--run', '--terminal', '--limit'],
   ['request-show', '--request'],
 ].map(([command, ...flags]) => ({ args: ['orchestration', command], flags: [...flags, '--json', '--full'] }))
   .concat({ args: ['worktree', 'show'], flags: ['--worktree', '--json'] });

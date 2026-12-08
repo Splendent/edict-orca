@@ -44,7 +44,7 @@ function fixture(t) {
       return { messageId: `message-${this.calls.length}` }; },
     remind(runId, body, requestId) { this.calls.push({ remind: body, requestId }); return { messageId: 'reminder-test' }; },
     mailbox: [], mailboxComplete: true,
-    inbox() { return { messages: this.mailbox, complete: this.mailboxComplete }; },
+    inbox(runId, handle) { return { messages: this.mailbox.filter(x => x.to_handle === handle), complete: this.mailboxComplete }; },
   };
   const w = new Workflow('codex:workflow', runtime); w.open('Test independent work');
   const root = () => { runtime.actor = { owner: true }; };

@@ -1506,8 +1506,10 @@ export class Workflow {
       .flatMap(x => [x.receipt, ...(x.receiptHistory || []).map(row => row.receipt)])
       .map(receipt => receipt?.messageId || receipt?.message?.id).filter(Boolean));
     let mailbox;
-    try { mailbox = this.runtime.inbox(runId); }
-    catch (error) { return { checkedAt: new Date().toISOString(), complete: false, scanned: 0, matches: [], error: error.message }; }
+    try {
+      const boxes = [...handles].map(handle => this.runtime.inbox(runId, handle));
+      mailbox = { messages: boxes.flatMap(x => x.messages), complete: boxes.every(x => x.complete === true) };
+    } catch (error) { return { checkedAt: new Date().toISOString(), complete: false, scanned: 0, matches: [], error: error.message }; }
     const matches = mailbox.messages.filter(row => row && handles.has(row.to_handle) && row.subject === HANDOFF_SUBJECT &&
       row.body === op.spec && validId(row.id) && !bound.has(row.id))
       .map(row => ({ id: row.id, to: row.to_handle, createdAt: row.created_at ?? null, deliveredAt: row.delivered_at ?? null }));
