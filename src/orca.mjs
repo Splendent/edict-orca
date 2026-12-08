@@ -80,7 +80,8 @@ export function runOrcaAsync(command, args) {
 export function runOrca(command, args, options = {}) {
   preflightOrca(command, args);
   // The relay runs detached without a console; without windowsHide each Orca call opens a window on Windows.
-  const result = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true, ...options });
+  // A long Run's full inbox (--full) passed 16 MB (17.7 MB at about 1200 Dispatches), so recover failed with ENOBUFS.
+  const result = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, ...options });
   if (result.error) throw spawnFailure(command, args, result);
   return result;
 }
