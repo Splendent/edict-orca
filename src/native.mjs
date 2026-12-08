@@ -286,10 +286,11 @@ export class NativeRuntime {
   stop(dispatchId, requestId) {
     return this.call(['orchestration', 'worker-stop', '--dispatch', dispatchId, '--retry-request', requestId]);
   }
-  // The whole Run mailbox, newest first. complete is false when Orca may have truncated it at the limit.
-  inbox(runId) {
+  // One recipient's mail in the Run, newest first: the whole Run mailbox grows with every message ever sent (17.7 MB at
+  // about 1200 Dispatches), one recipient's only with its own. complete is false when Orca may have truncated it.
+  inbox(runId, handle) {
     const limit = 100000;
-    const data = this.call(['orchestration', 'inbox', '--run', runId, '--limit', String(limit)]);
+    const data = this.call(['orchestration', 'inbox', '--run', runId, '--terminal', handle, '--limit', String(limit)]);
     if (!Array.isArray(data.messages)) throw new Error('Orca inbox 回應缺少訊息清單；未核對送達');
     return { messages: data.messages, complete: data.messages.length < limit && (data.count === undefined || data.count === data.messages.length) };
   }

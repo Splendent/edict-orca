@@ -44,7 +44,7 @@ function fixture(t) {
       return { messageId: `message-${this.calls.length}` }; },
     remind(runId, body, requestId) { this.calls.push({ remind: body, requestId }); return { messageId: 'reminder-test' }; },
     mailbox: [], mailboxComplete: true,
-    inbox() { return { messages: this.mailbox, complete: this.mailboxComplete }; },
+    inbox(runId, handle) { return { messages: this.mailbox.filter(x => x.to_handle === handle), complete: this.mailboxComplete }; },
   };
   const w = new Workflow('codex:workflow', runtime); w.open('Test independent work');
   const root = () => { runtime.actor = { owner: true }; };
@@ -2015,6 +2015,60 @@ test('a proven no-effect refusal can be explicitly replaced but unknown work can
   f.w.review('run-test','W-001',{generation:1,kind:'artifact-acceptance',digest:result.digest,verdict:'approved',evidence:[f.proof]});
 });
 
+function failedAttempt(f) {
+  const old = f.launch();
+  const file = path.join(f.project, 'src/attempt-1.txt'); fs.writeFileSync(file, 'failed self-review'); f.as(old.member);
+  f.w.result('run-test', old.operation.id, { files: [file] });
+  Object.assign(f.runtime.rows.find(x => x.dispatchId === old.member.dispatchId), { state: 'failed', terminalState: 'released' }); f.root(); f.w.sync('run-test');
+  return { old, file };
+}
+
+test('a settled failed implementation attempt blocks acceptance until a retry explicitly replaces it', t => {
+  const f = fixture(t), { old } = failedAttempt(f);
+  let item = f.w.show('run-test').items.find(x => x.id === 'W-001');
+  assert.equal(item.status, 'Blocked');
+  assert.equal(item.blockers[0].kind, 'undelivered-attempts');
+  assert.match(f.w.taijian('run-test').body, /W-001.*無法驗收.*replaces/);
+  f.as(f.bingbu);
+  const next = f.launch('W-001', { replaces: old.operation.id });
+  assert.equal(f.w.run('run-test').operations[old.operation.id].supersededBy, next.operation.id);
+  assert.equal(f.w.run('run-test').items['W-001'].result, null, 'the failed attempt leaves the deliverable');
+  const file = path.join(f.project, 'src/attempt-2.txt'); fs.writeFileSync(file, 'passed'); f.as(next.member);
+  const result = f.w.result('run-test', next.operation.id, { files: [file] }).result;
+  assert.deepEqual(result.files.map(x => path.basename(x.file)), ['attempt-2.txt']);
+  f.runtime.rows.find(x => x.dispatchId === next.member.dispatchId).state = 'succeeded'; f.root(); f.w.sync('run-test');
+  assert.equal(f.w.show('run-test').items.find(x => x.id === 'W-001').status, 'Review');
+  f.as(f.xingbu);
+  f.w.review('run-test', 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: result.digest, verdict: 'approved', evidence: [f.proof] });
+});
+
+test('a retry must cover the failed attempt writes, and an attempt cannot be replaced twice', t => {
+  const f = fixture(t), { old } = failedAttempt(f);
+  f.as(f.bingbu);
+  assert.throws(() => f.launch('W-001', { writes: ['src/other'], replaces: old.operation.id }), /涵蓋原 writes/);
+  f.launch('W-001', { replaces: old.operation.id });
+  assert.throws(() => f.launch('W-001', { replaces: old.operation.id }), /同世代的操作/);
+});
+
+test('a delivered file changed afterwards blocks acceptance and names the item that rewrote it', t => {
+  const f = fixture(t), started = f.launch();
+  const file = path.join(f.project, 'src/shared.txt'); fs.writeFileSync(file, 'first'); f.as(started.member);
+  f.w.result('run-test', started.operation.id, { files: [file] });
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded'; f.root(); f.w.sync('run-test');
+  assert.equal(f.w.show('run-test').items.find(x => x.id === 'W-001').status, 'Review');
+  f.root(); f.add('W-002'); f.as(f.zhongshu); const plan = f.plan('W-002'); f.as(f.menxia); f.approve(plan.digest, 'W-002');
+  f.as(f.shangshu); f.head('bingbu', 'W-002'); f.as(f.bingbu);
+  const other = f.launch('W-002');
+  assert.deepEqual(other.overwrites.map(x => x.work), ['W-001'], 'the head is told the delegation can rewrite an unaccepted delivery');
+  fs.writeFileSync(file, 'second'); const later = new Date(Date.now() + 60_000); fs.utimesSync(file, later, later); f.as(other.member);
+  f.w.result('run-test', other.operation.id, { files: [file] });
+  f.root();
+  const item = f.w.show('run-test').items.find(x => x.id === 'W-001');
+  assert.equal(item.status, 'Blocked');
+  assert.deepEqual(item.blockers[0].by, ['W-002']);
+  assert.match(item.blockedReason, /被改過.*W-002/);
+});
+
 test('verification cannot replace a refused implementation obligation', t => {
   const f = fixture(t);
   f.runtime.start = () => { const error=new Error('no effects'); error.receipt={ok:false,error:{data:{effectsApplied:false}}}; throw error; };
@@ -2175,6 +2229,18 @@ test('taijian stops reminding once every item is done or cancelled, unless the r
   f.w.control('run-test', 'cancel', 'W-001');
   assert.equal(f.w.remind('run-test', { interval: 0 }), null);
   f.w.remindAdd('run-test', 'Tell the user the result');
+  assert.ok(f.w.remind('run-test', { interval: 0 }));
+});
+
+test('taijian stays quiet while the Run or every open item is paused, and reminds again after resume', t => {
+  const f = relayFixture(t);
+  f.root();
+  f.w.control('run-test', 'pause');
+  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
+  f.w.control('run-test', 'resume');
+  f.w.control('run-test', 'pause', 'W-001');
+  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
+  f.w.control('run-test', 'resume', 'W-001');
   assert.ok(f.w.remind('run-test', { interval: 0 }));
 });
 
