@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
-import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard } from '../src/workflow.mjs';
+import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, fileDigest } from '../src/workflow.mjs';
 import { renderBoard } from '../src/board.mjs';
 import { activate, deactivate } from '../src/session.mjs';
 import { defaults } from '../src/config.mjs';
@@ -2549,4 +2550,15 @@ test('recover settles an unknown send whose completed request was kept as a pass
   const op = f.w.run('run-test').operations[id];
   assert.equal(op.state, 'refused'); assert.equal(op.passiveNote, true);
   assert.equal(f.w.run('run-test').messages.find(x => x.id === id).state, 'refused');
+});
+
+test('file digests read in chunks match the digests already stored for delivered files', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-digest-'));
+  const stored = bytes => createHash('sha256').update(JSON.stringify(bytes)).digest('hex');
+  for (const size of [0, 1, 1 << 20, (1 << 20) + 1, 3 * (1 << 20) + 7]) {
+    const file = path.join(dir, `f${size}`), bytes = Buffer.alloc(size, 0);
+    for (let i = 0; i < size; i++) bytes[i] = (i * 31 + 7) & 255;
+    fs.writeFileSync(file, bytes);
+    assert.equal(fileDigest(file), stored(bytes), `size ${size}`);
+  }
 });
