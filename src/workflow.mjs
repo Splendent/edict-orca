@@ -63,6 +63,19 @@ function receiptIds(r) {
   if (!r || typeof r !== 'object') return r;
   return { messageId: r.messageId ?? r.message?.id ?? null, dispatchId: r.dispatchId ?? null, taskId: r.taskId ?? null, ...(r.error ? { error: r.error.code || r.error.message || true } : {}) };
 }
+// Records of a closed item (done or cancelled) that no later step reads in full: an ended operation and a message
+// that was delivered or dismissed. Their bulky payloads (spec, message body, Orca receipts) are what made the state
+// file grow with every message ever sent (run_196d0722f532: 88.6 MB, about 60 MB of it in closed items).
+const ARCHIVED_OPERATION_STATES = ['settled', 'message-delivered', 'forwarded'];
+function archivable(run) {
+  const closed = work => !!work && !!(run.items[work]?.done || run.items[work]?.cancelled);
+  const operations = Object.values(run.operations).filter(op => !op.archived && closed(op.work) && ARCHIVED_OPERATION_STATES.includes(op.state) && !op.stopRequested);
+  // A message is kept whole while its own send operation is still open, since settle may judge it again from the receipt.
+  const messages = run.messages.filter(x => !x.archived && closed(x.work) && ['delivered', 'dismissed'].includes(x.state) && !x.notSent &&
+    (!run.operations[x.id] || ARCHIVED_OPERATION_STATES.includes(run.operations[x.id].state)));
+  return { operations, messages };
+}
+const archiveFile = runId => path.join(home(), 'archive', `${encodeURIComponent(runId)}.jsonl`);
 function compactView(view, { files }) {
   const bodies = new Map(view.messages.map(m => [m.id, m.body]));
   const operations = Object.fromEntries(Object.entries(view.operations).map(([id, op]) => {
@@ -1654,7 +1667,7 @@ export class Workflow {
       const idleSince = !findings.length && !waitingOnOwn && evidence.liveness === 'live' && evidence.activity === 'idle'
         && Number.isFinite(evidence.lastOutputAt) && now - evidence.lastOutputAt >= idleMinutes * 60000 ? new Date(evidence.lastOutputAt).toISOString() : null;
       if (idleSince) findings.push('idle');
-      const specs = Object.values(snapshot.operations).filter(op => op.memberId === target.memberId).map(op => op.spec);
+      const specs = Object.values(snapshot.operations).filter(op => op.memberId === target.memberId && typeof op.spec === 'string').map(op => op.spec);
       const draftMatches = !!evidence.draft && dispatchDraft(evidence.draft, specs);
       const row = { ...target, ...evidence, draft: evidence.draft ? evidence.draft.slice(0, 200) : null, draftMatches, findings, idleSince, unstick: null };
       if (unstick && evidence.draft) {
@@ -1772,10 +1785,43 @@ export class Workflow {
     this.settle(runId);
     const stops = this.drainStops(runId);
     const snapshot = this.run(runId);
+    this.archive(runId, snapshot);
     const presentations = Object.values(snapshot.members).filter(member => member.dispatchId).map(member =>
       member.presentation?.state === 'applied' && member.presentation.dispatchId === member.dispatchId && member.presentation.label === memberSummary(snapshot, member).label
         ? member.presentation : this.present(runId, member.id));
     return { ...this.show(runId), stops, ...(restored.length ? { restored } : {}), presentations, relay: relayStatus(runId) };
+  }
+  // Moves the bulky payloads of closed-item records to EDICT_HOME/archive/<RunID>.jsonl (full records, appended and
+  // flushed before the state changes) and keeps in the state file what later steps read: IDs, states, results, the
+  // native row and the receipt digests that recognize a replayed receipt. A record written to the archive by a call
+  // whose state commit then failed is written again next time; the line with the latest archivedAt is the copy kept.
+  archive(runId, snapshot = this.run(runId)) {
+    const found = archivable(snapshot);
+    if (!found.operations.length && !found.messages.length) return { operations: 0, messages: 0 };
+    const at = new Date().toISOString(), file = archiveFile(runId);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const lines = [...found.operations.map(record => ({ kind: 'operation', id: record.id, archivedAt: at, record })),
+      ...found.messages.map(record => ({ kind: 'message', id: record.id, archivedAt: at, record }))].map(x => `${JSON.stringify(x)}\n`).join('');
+    const fd = fs.openSync(file, 'a', 0o600);
+    try { fs.writeSync(fd, lines); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    const operationIds = new Set(found.operations.map(x => x.id)), messageIds = new Set(found.messages.map(x => x.id));
+    return this.mutate(runId, run => {
+      // Re-checked inside the transaction: only records still archivable and already written to the file change.
+      const current = archivable(run);
+      const operations = current.operations.filter(op => operationIds.has(op.id)), messages = current.messages.filter(x => messageIds.has(x.id));
+      for (const op of operations) {
+        delete op.spec;
+        if (op.receipt !== undefined) op.receipt = receiptIds(op.receipt);
+        if (op.receiptHistory) op.receiptHistory = op.receiptHistory.map(x => ({ digest: x.digest, receipt: receiptIds(x.receipt) }));
+        op.archived = at;
+      }
+      for (const message of messages) {
+        delete message.body;
+        if (message.receipt !== undefined) message.receipt = receiptIds(message.receipt);
+        message.archived = at;
+      }
+      return { operations: operations.length, messages: messages.length, file };
+    }, { active: false });
   }
   restoreResults(runId) {
     // Read first so a sync with nothing to restore does not bump the state sequence.
