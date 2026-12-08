@@ -637,10 +637,48 @@ export function invariantViolations(run) {
   }
   return found;
 }
+const delivered = op => !!op.result && op.state === 'settled' && ['succeeded', 'completed'].includes(op.native?.state || op.native?.status);
 function deliveryComplete(run, item) {
   const required = requiredOperations(run, item);
   // Current content is bound by item.result (one digest per file); an integrator may legitimately rewrite an earlier author's file.
-  return required.length > 0 && required.every(x => x.result && x.state === 'settled' && ['succeeded', 'completed'].includes(x.native?.state || x.native?.status));
+  return required.length > 0 && required.every(delivered);
+}
+// Why an item holding a result cannot pass acceptance as it stands (review() rechecks every digest itself).
+// shortcut: a file whose mtime is not newer than its delivery is taken as unchanged, so 1000+ files are not hashed on
+// every view; a rewrite that keeps an older mtime (cp -p) is missed here but still refused by review().
+function acceptanceBlockers(run, item) {
+  if (item.done || item.cancelled || !item.result || !item.plan || item.result.generation !== item.generation) return [];
+  const required = requiredOperations(run, item), blockers = [];
+  const deliveredAt = new Map(required.filter(x => x.result).flatMap(x => x.result.files.map(f => [f.file, Date.parse(x.result.at)])));
+  const changed = item.result.files.filter(x => {
+    if (!fs.existsSync(x.file)) return true;
+    if (fs.statSync(x.file).mtimeMs <= (deliveredAt.get(x.file) ?? 0)) return false;
+    return hash(fs.readFileSync(x.file)) !== x.digest;
+  }).map(x => x.file);
+  if (changed.length) {
+    const since = Math.min(...changed.map(file => deliveredAt.get(file) ?? 0));
+    const by = [...new Set(Object.values(run.operations).filter(x => x.work !== item.id && x.result && Date.parse(x.result.at) > since && x.result.files?.some(f => changed.includes(f.file))).map(x => x.work))];
+    blockers.push({ kind: 'changed-files', files: changed, by });
+  }
+  const attempts = required.filter(x => x.state === 'settled' && !delivered(x));
+  if (attempts.length) blockers.push({ kind: 'undelivered-attempts', operations: attempts.map(x => ({ operationId: x.id, memberId: x.memberId, nativeState: x.native?.state || x.native?.status || null, hasResult: !!x.result })) });
+  return blockers;
+}
+// Open items whose delivered files the given writes may rewrite; a rewritten delivery can no longer be accepted.
+function unacceptedOverlap(run, work, root, writes) {
+  if (!root) return [];
+  return Object.values(run.items).filter(x => x.id !== work && !x.done && !x.cancelled && x.result).map(x => {
+    const files = x.result.files.map(f => f.file).filter(file => {
+      const relative = path.relative(root, file).replaceAll('\\', '/');
+      return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('../') && subset([relative], writes);
+    });
+    return files.length ? { work: x.id, count: files.length, files: files.slice(0, 5) } : null;
+  }).filter(Boolean);
+}
+function blockerText(item, blockers) {
+  return blockers.map(b => b.kind === 'changed-files'
+    ? `成果中 ${b.files.length} 個檔案在交件後被改過（${b.files.slice(0, 3).map(x => path.basename(x)).join('、')}${b.files.length > 3 ? ' 等' : ''}${b.by.length ? `；之後由 ${b.by.slice(0, 5).join('、')} 交件修改` : ''}），刑部無法驗收原交件內容：請尚書以續辦請原作者重新提交目前版本，或此項已被其他項目取代時 edict control cancel --work ${item.id}`
+    : `${b.operations.length} 筆實作嘗試已結束但沒有成功交付（${b.operations.slice(0, 3).map(x => `${x.operationId.slice(0, 8)} ${x.nativeState || '未知'}${x.hasResult ? '' : '、無成果'}`).join('；')}${b.operations.length > 3 ? ' 等' : ''}）：由原委派頭領以新委派帶 replaces 取代該筆重試、續辦原成員，或不再需要時 edict control cancel --work ${item.id}`).join('；');
 }
 
 // A Dispatch that was starting when a message was sent to it: 'delivered' once Orca shows the agent past startup,
@@ -762,7 +800,12 @@ function finalizeReceipt(run, operationId, receipt) {
     op.state = 'settled'; op.interrupted ??= { state: 'failed', stage: receipt.failedStage || receipt.stage || null, at: new Date().toISOString() };
   }
   if (message) applyDelivery(run, message, outcome, receipt);
-  if (op.replaces && run.operations[op.replaces]) run.operations[op.replaces].supersededBy = op.id;
+  if (op.replaces && run.operations[op.replaces] && !run.operations[op.replaces].supersededBy) {
+    const replaced = run.operations[op.replaces], item = run.items[op.work];
+    replaced.supersededBy = op.id;
+    // A replaced failed attempt's files leave the deliverable; the result waits for the retry's own submission.
+    if (replaced.result && item && item.generation === op.generation && item.revision === op.revision) { item.result = null; restoreAfterRefusal(run, op); }
+  }
   const cancelPending = op.position === 'executor' && !!(run.cancelled || run.items[op.work]?.cancelled);
   if (cancelPending && op.state !== 'settled') op.stopRequested = true;
   return { operation: op, member, confirmed: true, cancelPending, message };
@@ -1022,7 +1065,12 @@ export class Workflow {
       // Writes and resources stay within the approved plan; reads are declarations used only for verification conflicts.
       if (item && (!subset(writes, item.plan?.writes || item.writes) || !resourceSubset(resources, item.plan?.resources || item.resources))) fail('委派超出已核可範圍（writes 或 resources）');
       const replaces = data.replaces ? run.operations[data.replaces] : null;
-      if (data.replaces && (!replaces || replaces.state !== 'refused' || replaces.rawReceipt?.error?.data?.effectsApplied !== false || replaces.actorId !== actor.id || replaces.work !== work || replaces.generation !== item?.generation || replaces.revision !== item?.revision || replaces.role !== role || replaces.position !== position || replaces.phase !== phase || !subset(replaces.writes, writes) || !subset(writes, replaces.writes) || !subset(replaces.reads, reads) || !subset(reads, replaces.reads) || !subset(replaces.resources, resources) || !subset(resources, replaces.resources) || JSON.stringify(replaces.extraReads || []) !== JSON.stringify(extraReads))) fail('只能明確取代自己同階段、同範圍、同世代且原生已證明無副作用的拒絕操作');
+      const sameDuty = replaces && !replaces.supersededBy && replaces.actorId === actor.id && replaces.work === work && replaces.generation === item?.generation && replaces.revision === item?.revision && replaces.role === role && replaces.position === position && replaces.phase === phase;
+      const refusedNoEffect = sameDuty && replaces.state === 'refused' && replaces.rawReceipt?.error?.data?.effectsApplied === false && subset(replaces.writes, writes) && subset(writes, replaces.writes) && subset(replaces.reads, reads) && subset(reads, replaces.reads) && subset(replaces.resources, resources) && subset(resources, replaces.resources) && JSON.stringify(replaces.extraReads || []) === JSON.stringify(extraReads);
+      // A retry of an implementation attempt that ended without a successful delivery (for example the worker reported
+      // its output failed self-review); it must be able to rewrite everything the failed attempt was allowed to write.
+      const failedAttempt = sameDuty && position === 'executor' && phase === 'implementation' && replaces.state === 'settled' && !delivered(replaces) && subset(replaces.writes, writes);
+      if (data.replaces && !refusedNoEffect && !failedAttempt) fail('只能明確取代自己同階段、同世代的操作：原生已證明無副作用的拒絕（範圍須相同），或已結束但沒有成功交付的實作嘗試（新 writes 須涵蓋原 writes）');
       const deps = item?.plan?.dependencies || [];
       if (deps.some(id => !run.items[id].done)) fail('前置工作尚未結案；未送出原生派工');
       const worktree = data.worktree || 'current';
@@ -1039,14 +1087,17 @@ export class Workflow {
         phase, operationKind: 'start', replaces: replaces?.id || null, planDigest: item?.plan?.digest || null };
       run.members[member.id] = member; run.operations[op.id] = op;
       if (op.phase === 'implementation') item.authors.push(member.id);
-      return { operation: op, member };
+      const overwrites = op.phase === 'implementation' ? unacceptedOverlap(run, work, root, writes) : [];
+      return { operation: op, member, ...(overwrites.length ? { overwrites } : {}) };
     }, { capacity: true, preflight: (prepared, run) => this.preflightStart(prepared, run) });
   }
   launch(runId, role, position, work, data) {
     const prepared = this.prepare(runId, role, position, work, data);
     if (prepared.existing) return { ...prepared, member: prepared.existing };
     const started = this.startPrepared(runId, prepared), relayNotice = this.watchRelay(runId);
-    return relayNotice ? { ...started, relayNotice } : started;
+    // Only a notice: the delegation already started; the head decides whether those items get accepted first.
+    const overwrites = prepared.overwrites ? { overwrites: prepared.overwrites, overwritesNote: '這次委派的 writes 涵蓋上列未結案項目已交件的檔案；改寫後那些交件無法再驗收。需要保留時先完成其驗收，或由單一整合項目負責共用檔案' } : {};
+    return { ...started, ...(relayNotice ? { relayNotice } : {}), ...overwrites };
   }
   // A supervisor hands a settled member's assignment to a new native worker that uses the current role settings,
   // for example after config set switched the agent or model, or when the member's context is exhausted.
@@ -1638,7 +1689,7 @@ export class Workflow {
     if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以取得太監提醒');
     const previous = run.taijian || null, at = new Date().toISOString();
     const objective = Object.values(db.intents || {}).find(x => x.runId === runId)?.objective || null;
-    const items = this.view(run).items.map(x => ({ id: x.id, title: x.title, status: x.status }));
+    const items = this.view(run).items.map(x => ({ id: x.id, title: x.title, status: x.status, blockedReason: x.blockedReason }));
     const pending = handoffPending(run), running = pending.inFlight.filter(x => x.position === 'executor');
     const attention = [
       ...items.filter(x => x.status === 'Review').map(x => {
@@ -1646,6 +1697,7 @@ export class Workflow {
         // Name who acts next; an item already listed last time also gets the way to drop it if it is no longer needed.
         return { key, text: `${x.id}（${x.title}）等待${reviewStep(run, run.items[x.id])}${again ? `；上次提醒後仍未推進，若已不需要（例如被其他項目取代），執行 edict control cancel --work ${x.id} 結束它` : ''}` };
       }),
+      ...items.filter(x => x.blockedReason).map(x => ({ key: `blocked:${x.id}`, text: `${x.id}（${x.title}）無法驗收：${x.blockedReason}` })),
       ...pending.ownerRequired.map(x => ({ key: `owner:${x.messageId}`, text: `訊息 ${x.messageId} 需要原對話轉送（relay 或 team forward）` })),
       ...pending.unknown.map(x => ({ key: `unknown:${x.operationId}`, text: `操作 ${x.operationId}（${x.role}/${x.position}）結果未知，待 recover` })),
     ];
@@ -1689,11 +1741,15 @@ export class Workflow {
   }
   // Sends the reminder to the coordinator and records the cadence. Delivery failures are reported, never retried.
   remind(runId, { interval = 30, force = false } = {}) {
+    // Checked before taijian(), which inspects result files, so a relay round between reminders stays cheap.
+    const last = this.run(runId).taijian;
+    if (!force && last && Date.now() - Date.parse(last.at) < interval * 60_000) return null;
     const reminder = this.taijian(runId);
-    if (!force && reminder.previous && Date.now() - Date.parse(reminder.previous.at) < interval * 60_000) return null;
     // Once every item is done or cancelled nothing is left to push; the root's own reminders still go out.
-    const items = Object.values(this.run(runId).items);
+    const run = this.run(runId), items = Object.values(run.items);
     if (!force && items.length && items.every(x => x.done || x.cancelled) && !reminder.attention.length && !reminder.reminders.length) return null;
+    // A paused Run, or one whose open items are all paused, stays quiet until resume; relay alerts are unaffected.
+    if (!force && (run.paused || items.some(x => x.paused) && items.every(x => x.done || x.cancelled || x.paused))) return null;
     let delivery;
     try { delivery = { delivered: true, ...this.runtime.remind(runId, reminder.body, randomUUID()) }; }
     catch (error) { delivery = { delivered: false, error: error.message, code: error.code ?? null }; }
@@ -1834,9 +1890,11 @@ export class Workflow {
     });
   }
   view(run) {
-    const items = Object.values(run.items).map(item => ({ ...item,
-      status: item.done ? 'Done' : item.cancelled || item.paused || run.paused || run.cancelled ? 'Blocked' : item.result || item.plan && !approval(run, item) ? 'Review' : outstanding(run, item).length ? 'WIP' : 'Todo',
-      controlResult: item.cancelled || run.cancelled ? outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding'].includes(x.state)) ? '取消已受理，仍有在途或未確認工作' : '取消已完成' : null }));
+    const items = Object.values(run.items).map(item => { const blockers = acceptanceBlockers(run, item); return { ...item,
+      // A result that can never pass acceptance as it stands is Blocked, with the reason, rather than awaiting review.
+      status: item.done ? 'Done' : item.cancelled || item.paused || run.paused || run.cancelled || blockers.length ? 'Blocked' : item.result || item.plan && !approval(run, item) ? 'Review' : outstanding(run, item).length ? 'WIP' : 'Todo',
+      ...(blockers.length ? { blockers, blockedReason: blockerText(item, blockers) } : {}),
+      controlResult: item.cancelled || run.cancelled ? outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding'].includes(x.state)) ? '取消已受理，仍有在途或未確認工作' : '取消已完成' : null }; });
     return { ...run, items, hierarchy: hierarchy(run) };
   }
   // work narrows the output to one item the caller may already see; it never widens a member's scopes.

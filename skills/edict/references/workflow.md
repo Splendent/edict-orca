@@ -267,7 +267,13 @@ files 必須是可讀取的實際檔案，位於該委派 writes 或 `EDICT_HOME
 
 成果與驗收的證據是 git diff、測試輸出與檔案路徑。`work result` 會對 files 每個檔案自動計算 SHA-256 摘要並產生整體 `result.digest`；刑部驗收與門下結案時重新比對整體成果的檔案摘要，驗收後成果檔案變更即失效；整合者改寫了先前作者的檔案，須在自己的 work result 列出該檔案，讓整體成果取得目前內容的摘要。`review record` 也自動計算 evidence 檔案摘要，只供追查，之後不再比對。因此執行代理、刑部及其他審查者不得手動計算 SHA、位元組數或建立雜湊鏈，也不得為交接另建私交副本；直接引用工作樹內的實際檔案路徑、diff 與測試輸出，報告檔放在委派 writes 或 `EDICT_HOME/artifacts/<operationId>/`。
 
-執行代理提交後依 Orca 前言回報 worker_done。收到結束事件由有權成員 `sync`，確認所有必要 implementation 都已成功結束、每份都有成果、沒有未知副作用。刑部頭領可直接查證，或委派刑部 verification executor 分工；verification 只保存審查證據並記錄驗收，不用 work result 冒充交付。驗收證據須含針對目前成果實際執行的測試或檢查輸出；只讀程式碼不足以核可。需要測試期間輸入不被改寫時，委派 verification executor：它的 reads 在執行期間占用，其他作者不能同時寫入。
+執行代理提交後依 Orca 前言回報 worker_done。收到結束事件由有權成員 `sync`，確認所有必要 implementation 都已成功結束、每份都有成果、沒有未知副作用。
+
+實作嘗試已結束但沒有成功交付（例如素材自檢未過而回報 failed，或成功結束卻沒有 work result）時，它仍是必要 implementation，項目無法驗收。重試有三種方式：續辦原成員；原委派頭領開新委派並在 JSON 帶 `"replaces":"<原 operationId>"`，新委派的 writes 須涵蓋原嘗試的 writes（同成員職務、同階段、同世代及方案版本）；或不再需要時由 root 取消項目。帶 replaces 的新委派經 Orca 接受後，原嘗試標為被取代，它的檔案移出整體成果，項目成果等新嘗試提交後重新彙整；原嘗試與其收據保留在紀錄中。每筆嘗試只能被取代一次。不要用修訂方案的方式繞過失敗嘗試。
+
+項目有成果但驗收條件已無法成立時，work show、board 與太監的狀態為 Blocked，並以 `blockers` 與 `blockedReason` 說明：`changed-files` 列出交件後被改過的成果檔案與之後交件修改它們的項目；`undelivered-attempts` 列出已結束但沒有成功交付的必要嘗試。這項顯示以檔案修改時間先行篩選，刑部驗收時仍逐檔重新比對摘要。
+
+多個項目都要修改的共用檔案（例如各批素材都要接線的程式檔），由單一整合項目負責；素材項目只交自己的素材。必須由多個項目修改時，前一項交件後先完成驗收，再派下一項。實作委派的 writes 涵蓋其他未結案項目已交件的檔案時，派工回應會以 `overwrites` 列出那些項目（只提示，不阻擋派工）；改寫後那些交件無法再驗收。刑部頭領可直接查證，或委派刑部 verification executor 分工；verification 只保存審查證據並記錄驗收，不用 work result 冒充交付。驗收證據須含針對目前成果實際執行的測試或檢查輸出；只讀程式碼不足以核可。需要測試期間輸入不被改寫時，委派 verification executor：它的 reads 在執行期間占用，其他作者不能同時寫入。
 
 刑部用 `/tmp/edict-artifact-review.json`：
 
