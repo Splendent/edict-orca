@@ -14,6 +14,15 @@ import { nativeWithReceipt, saveNativeReceipt, nativeReceipts, acknowledgeNative
 const departments = ['hubu', 'libu', 'bingbu', 'xingbu', 'gongbu', 'libu_hr'];
 const hash = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
 const fail = message => { throw new Error(message); };
+// Same digest as hash(fs.readFileSync(file)), which hashes the Buffer's JSON form; stored digests use that form,
+// and reading it in chunks keeps a large file under Node's string length limit.
+export function fileDigest(file) {
+  const digest = createHash('sha256').update('{"type":"Buffer","data":['), chunk = Buffer.alloc(1 << 20), fd = fs.openSync(file, 'r');
+  try {
+    for (let n, first = true; (n = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0; first = false) digest.update((first ? '' : ',') + chunk.subarray(0, n).join(','));
+  } finally { fs.closeSync(fd); }
+  return digest.update(']}').digest('hex');
+}
 const validId = value => typeof value === 'string' && value.trim().length > 0;
 const displayText = value => String(value).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/gu, ' ').trim().slice(0, 72);
 function memberSummary(run, member) {
@@ -503,11 +512,11 @@ function evidence(paths) {
   if (!names.length) fail('必須提供可讀取的證據檔案');
   return names.map(file => {
     if (!fs.statSync(file).isFile()) fail(`證據不是檔案：${file}`);
-    return { file: path.resolve(file), digest: hash(fs.readFileSync(file)) };
+    return { file: path.resolve(file), digest: fileDigest(file) };
   });
 }
 function validEvidence(rows) {
-  return rows.every(x => fs.existsSync(x.file) && hash(fs.readFileSync(x.file)) === x.digest);
+  return rows.every(x => fs.existsSync(x.file) && fileDigest(x.file) === x.digest);
 }
 function outstanding(run, item) {
   return Object.values(run.operations).filter(x => (!item || x.work === item.id && x.generation === item.generation) && ['submitted', 'unknown', 'accepted'].includes(x.state));
@@ -670,7 +679,7 @@ function acceptanceBlockers(run, item) {
   const changed = item.result.files.filter(x => {
     if (!fs.existsSync(x.file)) return true;
     if (fs.statSync(x.file).mtimeMs <= (deliveredAt.get(x.file) ?? 0)) return false;
-    return hash(fs.readFileSync(x.file)) !== x.digest;
+    return fileDigest(x.file) !== x.digest;
   }).map(x => x.file);
   if (changed.length) {
     const since = Math.min(...changed.map(file => deliveredAt.get(file) ?? 0));
