@@ -458,7 +458,8 @@ function interruptedMembers(run) {
     if (!last?.interrupted || last.state !== 'settled') return [];
     if (member.position === 'executor') {
       const item = run.items[last.work];
-      if (!item || item.done || item.cancelled || last.result) return [];
+      // An attempt a new delegation replaced (replaces) has its successor; waking it would put two workers on one duty.
+      if (!item || item.done || item.cancelled || last.result || last.supersededBy) return [];
     } else if (Object.values(run.items).every(item => item.done || item.cancelled)) return [];
     // A failed wake-up (its own Dispatch interrupted, or Orca refused it) means waking again would fail the same way;
     // so does terminal_create, where Orca could not reopen the member's conversation at all.
@@ -1763,14 +1764,13 @@ export class Workflow {
   // Sends the reminder to the coordinator and records the cadence. Delivery failures are reported, never retried.
   remind(runId, { interval = 30, force = false } = {}) {
     // Checked before taijian(), which inspects result files, so a relay round between reminders stays cheap.
-    const last = this.run(runId).taijian;
+    const run = this.run(runId), last = run.taijian, items = Object.values(run.items);
     if (!force && last && Date.now() - Date.parse(last.at) < interval * 60_000) return null;
-    const reminder = this.taijian(runId);
-    // Once every item is done or cancelled nothing is left to push; the root's own reminders still go out.
-    const run = this.run(runId), items = Object.values(run.items);
-    if (!force && items.length && items.every(x => x.done || x.cancelled) && !reminder.attention.length && !reminder.reminders.length) return null;
     // A paused Run, or one whose open items are all paused, stays quiet until resume; relay alerts are unaffected.
     if (!force && (run.paused || items.some(x => x.paused) && items.every(x => x.done || x.cancelled || x.paused))) return null;
+    const reminder = this.taijian(runId);
+    // Once every item is done or cancelled nothing is left to push; the root's own reminders still go out.
+    if (!force && items.length && items.every(x => x.done || x.cancelled) && !reminder.attention.length && !reminder.reminders.length) return null;
     let delivery;
     try { delivery = { delivered: true, ...this.runtime.remind(runId, reminder.body, randomUUID()) }; }
     catch (error) { delivery = { delivered: false, error: error.message, code: error.code ?? null }; }
@@ -1802,13 +1802,21 @@ export class Workflow {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const lines = [...found.operations.map(record => ({ kind: 'operation', id: record.id, archivedAt: at, record })),
       ...found.messages.map(record => ({ kind: 'message', id: record.id, archivedAt: at, record }))].map(x => `${JSON.stringify(x)}\n`).join('');
-    const fd = fs.openSync(file, 'a', 0o600);
-    try { fs.writeSync(fd, lines); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    const operationIds = new Set(found.operations.map(x => x.id)), messageIds = new Set(found.messages.map(x => x.id));
+    const fd = fs.openSync(file, 'a+', 0o600);
+    try {
+      // A line cut short by an earlier failed write (for example a full disk) is closed first, so this batch parses.
+      const size = fs.fstatSync(fd).size, last = Buffer.alloc(1);
+      const cut = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+      fs.writeSync(fd, (cut ? '\n' : '') + lines); fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    // Keyed per kind: a send operation and its message share one ID.
+    const copies = list => new Map(list.map(x => [x.id, JSON.stringify(x)]));
+    const writtenOperations = copies(found.operations), writtenMessages = copies(found.messages);
     return this.mutate(runId, run => {
-      // Re-checked inside the transaction: only records still archivable and already written to the file change.
-      const current = archivable(run);
-      const operations = current.operations.filter(op => operationIds.has(op.id)), messages = current.messages.filter(x => messageIds.has(x.id));
+      // Re-checked inside the transaction: only records still archivable and unchanged since the copy written above,
+      // so a receipt recorded in between is never stripped without being archived (the next call archives it).
+      const current = archivable(run), same = written => x => written.get(x.id) === JSON.stringify(x);
+      const operations = current.operations.filter(same(writtenOperations)), messages = current.messages.filter(same(writtenMessages));
       for (const op of operations) {
         delete op.spec;
         if (op.receipt !== undefined) op.receipt = receiptIds(op.receipt);

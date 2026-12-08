@@ -2042,6 +2042,14 @@ test('a settled failed implementation attempt blocks acceptance until a retry ex
   f.w.review('run-test', 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: result.digest, verdict: 'approved', evidence: [f.proof] });
 });
 
+test('an interrupted attempt replaced by a new delegation is no longer revived', t => {
+  const f = fixture(t), old = f.launch();
+  Object.assign(f.runtime.rows.find(x => x.dispatchId === old.member.dispatchId), { state: 'failed', terminalState: 'released' }); f.root(); f.w.sync('run-test');
+  assert.deepEqual(f.w.interrupted('run-test').map(x => x.memberId), [old.member.id]);
+  f.as(f.bingbu); f.launch('W-001', { replaces: old.operation.id }); f.root();
+  assert.deepEqual(f.w.interrupted('run-test'), []);
+});
+
 test('a retry must cover the failed attempt writes, and an attempt cannot be replaced twice', t => {
   const f = fixture(t), { old } = failedAttempt(f);
   f.as(f.bingbu);

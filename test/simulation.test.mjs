@@ -116,6 +116,25 @@ test('a closed item moves its specs, message bodies and receipts to the archive 
   assert.ok(w.show(runId, 'W-001') && w.show(runId, 'W-001', { full: true }));
 });
 
+test('archive never strips a record changed after its copy was written, and recovers from a cut-off line', async t => {
+  const s = world(t), { w, runId, root } = s;
+  await closeOneItem(s);
+  root();
+  const stale = w.run(runId), changed = Object.values(stale.operations).find(x => x.work === 'W-001' && x.state === 'settled' && typeof x.spec === 'string');
+  // A receipt recorded between the archive's read and its transaction.
+  w.mutate(runId, run => { run.operations[changed.id].receiptHistory = [...(run.operations[changed.id].receiptHistory || []), { digest: 'late', receipt: { messageId: 'late' } }]; }, { active: false });
+  const file = path.join(process.env.EDICT_HOME, 'archive', `${runId}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, '{"kind":"operation","id":"cut');
+  w.archive(runId, stale);
+  assert.equal(w.run(runId).operations[changed.id].spec, changed.spec, 'changed after the copy: kept whole');
+  w.archive(runId);
+  assert.equal(w.run(runId).operations[changed.id].spec, undefined);
+  const lines = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/);
+  assert.equal(lines[0], '{"kind":"operation","id":"cut');
+  const latest = lines.slice(1).map(x => JSON.parse(x)).filter(x => x.kind === 'operation' && x.id === changed.id).at(-1);
+  assert.equal(latest.record.receiptHistory.at(-1).digest, 'late', 'the archived copy holds the late receipt');
+});
+
 test('without a running relay, a refused peer message reaches the coordinator inbox instead of waiting silently', async t => {
   const s = world(t);
   const result = await closeOneItem(s, { relay: false });
