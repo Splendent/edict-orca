@@ -220,6 +220,22 @@ test('a forward whose follow-up Orca fails at terminal_create stops blocking: th
   assert.deepEqual([second.state, second.to, run.messages.find(x => x.id === sent.messageId).state], ['delivered', run.members[menxia].replacedBy, 'delivered']);
 });
 
+test('settle stops reading every Dispatch once the failed ones are settled', t => {
+  const s = world(t), { w, runId, orca } = s;
+  midTurnRestart(s, { executor: false });
+  orca.faults.followUpReadiness = true;
+  w.revive(runId); w.revive(runId);
+  const failed = orca.workers().filter(x => x.state === 'failed' && x.stage === 'agent_readiness').map(x => x.dispatchId);
+  assert.ok(failed.length, 'a failed Dispatch without exit evidence stays in the native list');
+  assert.ok(Object.values(w.run(runId).operations).filter(x => failed.includes(x.dispatchId)).every(x => x.state === 'settled'));
+  // Live run_196d0722f532: six failed Dispatches settled long ago made every settle read all 1229 Dispatches
+  // one by one (about 0.45s each), so each relay round and sync took 6 to 9 minutes.
+  const dispatch = orca.dispatch.bind(orca); let reads = 0;
+  orca.dispatch = id => { reads++; return dispatch(id); };
+  s.root(); w.settle(runId);
+  assert.equal(reads, 0);
+});
+
 test('recover corrects a forward that an earlier version recorded as delivered although Orca sent nothing', async t => {
   const s = world(t), { w, runId, root, as, done, orca } = s;
   root();
