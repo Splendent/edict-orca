@@ -88,12 +88,15 @@ function executionSettled(row) {
     (stage === 'terminal_missing' || stage === 'settled' && row.observation?.status === 'missing');
   return missing || row.terminalState === 'released' || row.resource?.releaseState === 'released' || row.resource?.ownershipState === 'released' || row.projection?.liveness?.verdict === 'exited';
 }
-function followUpSettlements(rows, runtime, runId) {
+// open(): Dispatches with an operation Edict has not settled yet. Only those can still settle, and every other row
+// costs one native read, so a long Run whose failed Dispatches were settled long ago skips the lookup entirely.
+function followUpSettlements(rows, runtime, runId, open) {
   const id = row => row.dispatchId || row.id;
   const state = row => row.workerState || row.state || row.status;
   const released = row => row.terminalState === 'released' || row.resource?.releaseState === 'released' ||
     row.resource?.ownershipState === 'released' || row.projection?.liveness?.verdict === 'exited';
-  const failed = rows.filter(row => ['failed', 'abandoned'].includes(state(row)) && !executionSettled(row));
+  let failed = rows.filter(row => ['failed', 'abandoned'].includes(state(row)) && !executionSettled(row));
+  if (failed.length) { const unsettled = open(); failed = failed.filter(row => unsettled.has(id(row))); }
   const children = new Map(), byId = new Map(rows.map(row => [id(row), row]));
   if (!failed.length) return new Map();
   const dispatches = new Map();
@@ -1561,11 +1564,14 @@ export class Workflow {
   // onlyChanges (relay) skips the write transaction when no operation would change to settled.
   settle(runId, { onlyChanges = false } = {}) {
     const rows = this.runtime.workers(runId);
-    const followUps = followUpSettlements(rows, this.runtime, runId);
+    // At most one read: each this.run() parses the whole state file, so reading it per message made a relay round take
+    // minutes. An operation added after this read is settled by the next call.
+    let snapshot;
+    const read = () => (snapshot ??= this.run(runId));
+    const followUps = followUpSettlements(rows, this.runtime, runId, () => new Set(Object.values(read().operations).filter(op => op.state !== 'settled').map(op => op.dispatchId)));
     const ends = row => executionSettled(row) || followUps.has(row.dispatchId || row.id);
     if (onlyChanges) {
-      // One read: each this.run() parses the whole state file, so reading it per message made a relay round take minutes.
-      const snapshot = this.run(runId), operations = Object.values(snapshot.operations);
+      const operations = Object.values(read().operations);
       const waiting = new Set(snapshot.messages.filter(x => x.state === 'awaiting-start' || misrecorded(x, snapshot.operations[x.id])).map(x => x.id));
       if (!rows.some(row => operations.some(op => op.dispatchId === (row.dispatchId || row.id) && (ends(row) && op.state !== 'settled' || waiting.has(op.id) && startResolved(row))))) return [];
     }
