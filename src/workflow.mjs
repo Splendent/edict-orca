@@ -63,6 +63,19 @@ function receiptIds(r) {
   if (!r || typeof r !== 'object') return r;
   return { messageId: r.messageId ?? r.message?.id ?? null, dispatchId: r.dispatchId ?? null, taskId: r.taskId ?? null, ...(r.error ? { error: r.error.code || r.error.message || true } : {}) };
 }
+// Records of a closed item (done or cancelled) that no later step reads in full: an ended operation and a message
+// that was delivered or dismissed. Their bulky payloads (spec, message body, Orca receipts) are what made the state
+// file grow with every message ever sent (run_196d0722f532: 88.6 MB, about 60 MB of it in closed items).
+const ARCHIVED_OPERATION_STATES = ['settled', 'message-delivered', 'forwarded'];
+function archivable(run) {
+  const closed = work => !!work && !!(run.items[work]?.done || run.items[work]?.cancelled);
+  const operations = Object.values(run.operations).filter(op => !op.archived && closed(op.work) && ARCHIVED_OPERATION_STATES.includes(op.state) && !op.stopRequested);
+  // A message is kept whole while its own send operation is still open, since settle may judge it again from the receipt.
+  const messages = run.messages.filter(x => !x.archived && closed(x.work) && ['delivered', 'dismissed'].includes(x.state) && !x.notSent &&
+    (!run.operations[x.id] || ARCHIVED_OPERATION_STATES.includes(run.operations[x.id].state)));
+  return { operations, messages };
+}
+const archiveFile = runId => path.join(home(), 'archive', `${encodeURIComponent(runId)}.jsonl`);
 function compactView(view, { files }) {
   const bodies = new Map(view.messages.map(m => [m.id, m.body]));
   const operations = Object.fromEntries(Object.entries(view.operations).map(([id, op]) => {
@@ -445,7 +458,8 @@ function interruptedMembers(run) {
     if (!last?.interrupted || last.state !== 'settled') return [];
     if (member.position === 'executor') {
       const item = run.items[last.work];
-      if (!item || item.done || item.cancelled || last.result) return [];
+      // An attempt a new delegation replaced (replaces) has its successor; waking it would put two workers on one duty.
+      if (!item || item.done || item.cancelled || last.result || last.supersededBy) return [];
     } else if (Object.values(run.items).every(item => item.done || item.cancelled)) return [];
     // A failed wake-up (its own Dispatch interrupted, or Orca refused it) means waking again would fail the same way;
     // so does terminal_create, where Orca could not reopen the member's conversation at all.
@@ -1654,7 +1668,7 @@ export class Workflow {
       const idleSince = !findings.length && !waitingOnOwn && evidence.liveness === 'live' && evidence.activity === 'idle'
         && Number.isFinite(evidence.lastOutputAt) && now - evidence.lastOutputAt >= idleMinutes * 60000 ? new Date(evidence.lastOutputAt).toISOString() : null;
       if (idleSince) findings.push('idle');
-      const specs = Object.values(snapshot.operations).filter(op => op.memberId === target.memberId).map(op => op.spec);
+      const specs = Object.values(snapshot.operations).filter(op => op.memberId === target.memberId && typeof op.spec === 'string').map(op => op.spec);
       const draftMatches = !!evidence.draft && dispatchDraft(evidence.draft, specs);
       const row = { ...target, ...evidence, draft: evidence.draft ? evidence.draft.slice(0, 200) : null, draftMatches, findings, idleSince, unstick: null };
       if (unstick && evidence.draft) {
@@ -1750,14 +1764,13 @@ export class Workflow {
   // Sends the reminder to the coordinator and records the cadence. Delivery failures are reported, never retried.
   remind(runId, { interval = 30, force = false } = {}) {
     // Checked before taijian(), which inspects result files, so a relay round between reminders stays cheap.
-    const last = this.run(runId).taijian;
+    const run = this.run(runId), last = run.taijian, items = Object.values(run.items);
     if (!force && last && Date.now() - Date.parse(last.at) < interval * 60_000) return null;
-    const reminder = this.taijian(runId);
-    // Once every item is done or cancelled nothing is left to push; the root's own reminders still go out.
-    const run = this.run(runId), items = Object.values(run.items);
-    if (!force && items.length && items.every(x => x.done || x.cancelled) && !reminder.attention.length && !reminder.reminders.length) return null;
     // A paused Run, or one whose open items are all paused, stays quiet until resume; relay alerts are unaffected.
     if (!force && (run.paused || items.some(x => x.paused) && items.every(x => x.done || x.cancelled || x.paused))) return null;
+    const reminder = this.taijian(runId);
+    // Once every item is done or cancelled nothing is left to push; the root's own reminders still go out.
+    if (!force && items.length && items.every(x => x.done || x.cancelled) && !reminder.attention.length && !reminder.reminders.length) return null;
     let delivery;
     try { delivery = { delivered: true, ...this.runtime.remind(runId, reminder.body, randomUUID()) }; }
     catch (error) { delivery = { delivered: false, error: error.message, code: error.code ?? null }; }
@@ -1772,10 +1785,51 @@ export class Workflow {
     this.settle(runId);
     const stops = this.drainStops(runId);
     const snapshot = this.run(runId);
+    this.archive(runId, snapshot);
     const presentations = Object.values(snapshot.members).filter(member => member.dispatchId).map(member =>
       member.presentation?.state === 'applied' && member.presentation.dispatchId === member.dispatchId && member.presentation.label === memberSummary(snapshot, member).label
         ? member.presentation : this.present(runId, member.id));
     return { ...this.show(runId), stops, ...(restored.length ? { restored } : {}), presentations, relay: relayStatus(runId) };
+  }
+  // Moves the bulky payloads of closed-item records to EDICT_HOME/archive/<RunID>.jsonl (full records, appended and
+  // flushed before the state changes) and keeps in the state file what later steps read: IDs, states, results, the
+  // native row and the receipt digests that recognize a replayed receipt. A record written to the archive by a call
+  // whose state commit then failed is written again next time; the line with the latest archivedAt is the copy kept.
+  archive(runId, snapshot = this.run(runId)) {
+    const found = archivable(snapshot);
+    if (!found.operations.length && !found.messages.length) return { operations: 0, messages: 0 };
+    const at = new Date().toISOString(), file = archiveFile(runId);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const lines = [...found.operations.map(record => ({ kind: 'operation', id: record.id, archivedAt: at, record })),
+      ...found.messages.map(record => ({ kind: 'message', id: record.id, archivedAt: at, record }))].map(x => `${JSON.stringify(x)}\n`).join('');
+    const fd = fs.openSync(file, 'a+', 0o600);
+    try {
+      // A line cut short by an earlier failed write (for example a full disk) is closed first, so this batch parses.
+      const size = fs.fstatSync(fd).size, last = Buffer.alloc(1);
+      const cut = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+      fs.writeSync(fd, (cut ? '\n' : '') + lines); fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    // Keyed per kind: a send operation and its message share one ID.
+    const copies = list => new Map(list.map(x => [x.id, JSON.stringify(x)]));
+    const writtenOperations = copies(found.operations), writtenMessages = copies(found.messages);
+    return this.mutate(runId, run => {
+      // Re-checked inside the transaction: only records still archivable and unchanged since the copy written above,
+      // so a receipt recorded in between is never stripped without being archived (the next call archives it).
+      const current = archivable(run), same = written => x => written.get(x.id) === JSON.stringify(x);
+      const operations = current.operations.filter(same(writtenOperations)), messages = current.messages.filter(same(writtenMessages));
+      for (const op of operations) {
+        delete op.spec;
+        if (op.receipt !== undefined) op.receipt = receiptIds(op.receipt);
+        if (op.receiptHistory) op.receiptHistory = op.receiptHistory.map(x => ({ digest: x.digest, receipt: receiptIds(x.receipt) }));
+        op.archived = at;
+      }
+      for (const message of messages) {
+        delete message.body;
+        if (message.receipt !== undefined) message.receipt = receiptIds(message.receipt);
+        message.archived = at;
+      }
+      return { operations: operations.length, messages: messages.length, file };
+    }, { active: false });
   }
   restoreResults(runId) {
     // Read first so a sync with nothing to restore does not bump the state sequence.

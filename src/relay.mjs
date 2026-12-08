@@ -89,6 +89,10 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
         const settled = workflow.settle(runId, { onlyChanges: true });
         if (settled.length) emit({ type: 'settle', settled, note: '原生已結束的操作已標記 settled，釋放派工占用' });
       } catch (error) { roundError('settle', error); }
+      try {
+        const archived = workflow.archive(runId);
+        if (archived.operations || archived.messages) emit({ type: 'archive', ...archived, note: '已結案項目的派工說明、訊息內文與 Orca 收據已移到封存檔' });
+      } catch (error) { roundError('archive', error); }
       if (controller.signal.aborted) break;
       try {
         const rows = workflow.relay(runId, { stopped: () => controller.signal.aborted, onResult: forwardResult });
