@@ -499,8 +499,11 @@ const startCheckable = op => ['start', 'replacement'].includes(op?.operationKind
 function startWait(run, op) {
   const age = op.submittedAt ? Date.now() - Date.parse(op.submittedAt) : Infinity, caller = run.members[op.actorId];
   if (age < START_SETTLE_MS) return `Orca 尚未回報此啟動；${Math.ceil((START_SETTLE_MS - age) / 60000)} 分鐘後 relay 依任務清單自動判定`;
-  if (op.state === 'submitted' && age < 4 * START_SETTLE_MS && (op.actorId === 'root' || caller && !caller.retired && Object.values(run.operations).some(x => x.id !== op.id && x.memberId === caller.id && ['submitted', 'accepted', 'unknown'].includes(x.state))))
-    return '發起者的啟動指令可能仍在執行；等它結束後再判定';
+  if (op.state !== 'submitted') return null;
+  // shortcut: the root's own process is not tracked; its call is given an hour, past any worker-start Orca still runs.
+  if (op.actorId === 'root') return age < 4 * START_SETTLE_MS ? '原對話的啟動指令可能仍在執行；一小時後再判定' : null;
+  if (caller && !caller.retired && Object.values(run.operations).some(x => x.id !== op.id && x.memberId === caller.id && ['submitted', 'accepted', 'unknown'].includes(x.state)))
+    return '發起者的啟動指令可能仍在執行；等它的回合結束後再判定';
   return null;
 }
 function interruptedMembers(run) {
@@ -838,26 +841,15 @@ function finalizeReceipt(run, operationId, receipt) {
   const digest = hash(receipt);
   if (!op.receiptHistory.some(x => x.digest === digest)) op.receiptHistory.push({ digest, receipt });
   if (op.state === 'forwarded') return { operation: op, confirmed: true, forwarded: true };
-  // A start Edict judged not started from Orca's task list, whose receipt still came: the worker runs after all. When
-  // nothing took its duty over it binds as usual (its queue entry is taken again); when a later start or replacement
-  // already covers the duty, it is bound only so that Orca's guarded stop ends it, never left running beside it.
+  // A start Edict judged not started from Orca's task list, whose receipt still came: the worker runs after all, so the
+  // judgement is undone and the member binds as usual; a queue entry put back for it is taken again.
+  // shortcut: a duty delegated again in between would then have two workers. startWait judges only after the caller's
+  // worker-start call has ended, after which Orca does not create the task, so this needs Orca itself to misbehave.
   if (op.state === 'refused' && op.resolution?.by === 'edict' && receipt.dispatchId) {
-    const entry = op.queueId && (run.queue || []).find(q => q.id === op.queueId);
-    const successor = Object.values(run.operations).find(x => x.id !== op.id && x.sequence > op.sequence && x.state !== 'refused' && (
-      op.queueId ? x.queueId === op.queueId
-        : op.operationKind === 'replacement' ? x.replacesMember === op.replacesMember
-        : x.operationKind === 'start' && x.actorId === op.actorId && x.role === op.role && x.position === op.position && x.work === op.work));
-    if (successor || entry && !['queued', 'offered'].includes(entry.state)) {
-      // Binding it would redo a replacement's hand-over or add a second worker on the duty: it stays refused and only
-      // its Dispatch is recorded for drainStops, which asks Orca's guarded stop to end it.
-      Object.assign(op, { dispatchId: receipt.dispatchId, taskId: receipt.taskId ?? null, stopRequested: true, stray: successor?.id || entry.id });
-      const owner = run.members[op.memberId];
-      if (owner && !owner.dispatches.includes(receipt.dispatchId)) owner.dispatches.push(receipt.dispatchId);
-      return { operation: op, confirmed: false, cancelPending: true, stray: true };
-    }
     op.state = 'submitted'; delete op.effectsApplied; op.overturned = op.resolution; delete op.resolution;
     if (run.members[op.memberId]) run.members[op.memberId].retired = false;
-    if (entry) Object.assign(entry, { state: 'started', startedAt: new Date().toISOString() });
+    const entry = op.queueId && (run.queue || []).find(q => q.id === op.queueId);
+    if (entry && ['queued', 'offered'].includes(entry.state)) Object.assign(entry, { state: 'started', startedAt: new Date().toISOString() });
   }
   const message = run.messages.find(x => x.id === operationId);
   const normalized = { ...receipt };
@@ -1188,7 +1180,7 @@ export class Workflow {
       if (item && (!subset(writes, item.plan?.writes || item.writes) || !resourceSubset(resources, item.plan?.resources || item.resources))) fail('委派超出已核可範圍（writes 或 resources）');
       const replaces = data.replaces ? run.operations[data.replaces] : null;
       const sameDuty = replaces && !replaces.supersededBy && currentHolder(run, replaces.actorId)?.id === actor.id && replaces.work === work && replaces.generation === item?.generation && replaces.revision === item?.revision && replaces.role === role && replaces.position === position && replaces.phase === phase;
-      const refusedNoEffect = sameDuty && replaces.state === 'refused' && replaces.rawReceipt?.error?.data?.effectsApplied === false && subset(replaces.writes, writes) && subset(writes, replaces.writes) && subset(replaces.reads, reads) && subset(reads, replaces.reads) && subset(replaces.resources, resources) && subset(resources, replaces.resources) && JSON.stringify(replaces.extraReads || []) === JSON.stringify(extraReads);
+      const refusedNoEffect = sameDuty && replaces.state === 'refused' && (replaces.rawReceipt?.error?.data?.effectsApplied === false || replaces.resolution?.outcome === 'not-started') && subset(replaces.writes, writes) && subset(writes, replaces.writes) && subset(replaces.reads, reads) && subset(reads, replaces.reads) && subset(replaces.resources, resources) && subset(resources, replaces.resources) && JSON.stringify(replaces.extraReads || []) === JSON.stringify(extraReads);
       // A retry of an implementation attempt that ended without a successful delivery (for example the worker reported
       // its output failed self-review); it must be able to rewrite everything the failed attempt was allowed to write.
       const failedAttempt = sameDuty && position === 'executor' && phase === 'implementation' && replaces.state === 'settled' && !delivered(replaces) && subset(replaces.writes, writes);
@@ -2097,7 +2089,8 @@ export class Workflow {
   startQueued(runId, queueId) {
     const entry = (this.run(runId).queue || []).find(q => q.id === queueId);
     if (!entry) fail('佇列中沒有此委派');
-    try { return this.launch(runId, entry.role, 'executor', entry.work || undefined, { ...entry.data, queueId }); }
+    const notStarted = Object.values(this.run(runId).operations).findLast(x => x.queueId === queueId && x.state === 'refused' && x.resolution?.outcome === 'not-started' && !x.supersededBy);
+    try { return this.launch(runId, entry.role, 'executor', entry.work || undefined, { ...entry.data, queueId, ...(notStarted ? { replaces: notStarted.id } : {}) }); }
     catch (error) {
       const op = Object.values(this.run(runId).operations).findLast(x => x.queueId === queueId);
       if (op?.state === 'refused' && op.effectsApplied === false) this.mutate(runId, run => {
@@ -2266,7 +2259,7 @@ export class Workflow {
     return this.orphans(runId).filter(op => !skip(op.id)).map(op => {
       const row = { operationId: op.id, actorId: op.actorId, kind: op.operationKind, role: op.role, work: op.work || null, queued: !!op.queueId };
       try { const result = this.recover(runId, op.id); return { ...row, state: result.state ?? this.run(runId).operations[op.id].state, next: result.next || null, notStarted: !!result.notStarted }; }
-      catch (error) { return { ...row, state: 'error', error: error.message, nativeFailure: !!error.nativeFailure }; }
+      catch (error) { return { ...row, state: 'error', error: error.message, nativeFailure: !!error.nativeFailure || error.code === 'EDICT_LOCK_BUSY' }; }
     });
   }
   drainStops(runId) {

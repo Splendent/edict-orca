@@ -187,7 +187,7 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
           emit({ type: 'orphan-recover', ...row });
           if (row.notStarted && !row.queued) alert('not-started', row.operationId, row.kind === 'replacement'
             ? `接替 ${row.role} 的新成員（操作 ${row.operationId}）啟動回應遺失；依 Orca 任務清單判定未啟動，已釋放名額。換手會由 relay 重試；其他接替需要時重新執行。`
-            : `派工 ${row.operationId}（${row.role}${row.work ? ` ${row.work}` : ''}）的啟動回應遺失；依 Orca 任務清單判定未啟動，已釋放名額。需要時由頭領重新委派。`);
+            : `派工 ${row.operationId}（${row.role}${row.work ? ` ${row.work}` : ''}）的啟動回應遺失；依 Orca 任務清單判定未啟動，已釋放名額。請該頭領以相同範圍 delegate 並加上 "replaces":"${row.operationId}" 重新委派，工作項目才能驗收。`);
           else if (row.state === 'error' && row.nativeFailure && ['start', 'replacement'].includes(row.kind)) continue;
           else if (['unknown', 'submitted', 'error'].includes(row.state)) alert('orphan', row.operationId,
             `結果未知的操作 ${row.operationId} 的發起者已結束，relay 以 root 查核後仍無法判定${row.error ? `：${row.error}` : row.next ? `：${row.next}` : ''}。請在原對話以 edict recover --run ${runId} --operation ${row.operationId} --session <ID> 處理（訊息傳送可加 --resolve）。`);

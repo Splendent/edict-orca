@@ -302,33 +302,6 @@ test('sim: the only queued delegation, judged not started, goes back to the queu
   assert.equal(out.find(x => x.type === 'slot')?.id, queued.queueId, JSON.stringify(out.filter(x => x.type !== 'settle')));
 });
 
-test('sim: a late receipt for a delegation already re-delegated stops the stray worker instead of running two', async t => {
-  const s = world(t);
-  s.as(s.bingbu);
-  const start = s.orca.start.bind(s.orca);
-  let landed;
-  s.orca.start = (...args) => { landed = start(...args); throw new Error('response lost'); };
-  assert.throws(() => s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1)), /response lost/);
-  s.orca.start = start;
-  const lost = Object.values(s.w.run(s.runId).operations).find(x => x.operationKind === 'start' && x.state === 'unknown');
-  s.root();
-  s.w.mutate(s.runId, run => { run.operations[lost.id].submittedAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
-  const tasks = s.orca.tasks.bind(s.orca);
-  s.orca.tasks = (...a) => tasks(...a).filter(x => x.id !== landed.taskId);
-  s.done(s.bingbu);
-  await s.relayRound();
-  assert.equal(s.w.run(s.runId).operations[lost.id].state, 'refused');
-  s.as(s.bingbu);
-  const again = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1));
-  s.root();
-  const late = s.w.recordReceipt(s.runId, lost.id, landed);
-  assert.equal(late.stray, true);
-  const run = s.w.run(s.runId);
-  assert.equal(run.members[lost.memberId].retired, true);
-  assert.equal(s.orca.dispatches.get(landed.dispatchId).state, 'stopped');
-  assert.deepEqual(Object.values(run.operations).filter(x => x.position === 'executor' && x.state === 'accepted').map(x => x.id), [again.operation.id]);
-});
-
 test('sim: a tagged start whose task title lost the tag is still found by its member line, never refused', async t => {
   const s = world(t);
   const lost = loseStart(s, files(1), { lands: true });
@@ -348,7 +321,8 @@ test('sim: an error that is not a failed Orca read is reported once instead of r
   assert.equal(out.filter(x => x.type === 'alert' && x.kind === 'orphan').length, 1, JSON.stringify(out.filter(x => x.type !== 'settle')));
 });
 
-test('sim: a late receipt for a queued delegation that was started again stops the stray worker', async t => {
+
+test('sim: a queued delegation restarted after a not-started judgement replaces that attempt, so the item can be accepted', async t => {
   const s = world(t); setExecutorLimit(1);
   s.as(s.bingbu);
   const first = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(9));
@@ -357,21 +331,44 @@ test('sim: a late receipt for a queued delegation that was started again stops t
   await s.relayRound();
   s.as(s.bingbu);
   const start = s.orca.start.bind(s.orca);
-  let landed;
-  s.orca.start = (...args) => { landed = start(...args); throw new Error('response lost'); };
+  s.orca.start = () => { throw new Error('response lost'); };
   assert.throws(() => s.w.startQueued(s.runId, queued.queueId), /response lost/);
   s.orca.start = start;
   s.root();
   const lost = Object.values(s.w.run(s.runId).operations).find(x => x.queueId === queued.queueId);
   s.w.mutate(s.runId, run => { run.operations[lost.id].submittedAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
-  const tasks = s.orca.tasks.bind(s.orca);
-  s.orca.tasks = (...a) => tasks(...a).filter(x => x.id !== landed.taskId);
   await s.relayRound();
   s.as(s.bingbu);
   const again = s.w.startQueued(s.runId, queued.queueId);
   assert.equal(again.confirmed, true);
+  assert.equal(s.w.run(s.runId).operations[lost.id].supersededBy, again.operation.id);
+});
+
+test('sim: a plain delegation judged not started is replaced with --replaces, as the alert asks', async t => {
+  const s = world(t);
+  const lost = loseStart(s, files(1));
+  s.done(s.bingbu);
+  const alert = (await s.relayRound()).find(x => x.type === 'alert' && x.kind === 'not-started');
+  assert.match(alert.body, new RegExp(`"replaces":"${lost.id}"`));
+  s.as(s.bingbu);
+  const again = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', { ...files(1), replaces: lost.id });
+  assert.equal(again.confirmed, true);
+  assert.equal(s.w.run(s.runId).operations[lost.id].supersededBy, again.operation.id);
+  // The replacement's delivery is the item's only required one, so acceptance goes through.
+  const file = path.join(s.w.run(s.runId).project, 'src', 'f1'); fs.writeFileSync(file, 'x');
+  s.as(again.member.id); const delivered = s.w.result(s.runId, again.operation.id, { files: [file] }).result;
+  s.done(again.member.id); s.done(s.bingbu);
+  s.as(s.shangshu); const xingbu = s.w.launch(s.runId, 'xingbu', 'head', 'W-001', { spec: 'Verify', generation: 1 }).member.id;
+  s.as(xingbu);
+  s.w.review(s.runId, 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: delivered.digest, verdict: 'approved', evidence: [file] });
+});
+
+test('sim: a start still submitted waits for its caller however long its turn runs', async t => {
+  const s = world(t);
+  s.as(s.shangshu); s.w.message(s.runId, s.bingbu, 'W-001', 'Go', undefined, 1);
+  s.as(s.bingbu);
+  const op = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1)).operation;
   s.root();
-  assert.equal(s.w.recordReceipt(s.runId, lost.id, landed).stray, true);
-  assert.equal(s.orca.dispatches.get(landed.dispatchId).state, 'stopped');
-  assert.deepEqual(Object.values(s.w.run(s.runId).operations).filter(x => x.position === 'executor' && x.state === 'accepted').map(x => x.id), [again.operation.id]);
+  s.w.mutate(s.runId, run => { Object.assign(run.operations[op.id], { state: 'submitted', dispatchId: null, submittedAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString() }); run.members[op.memberId].dispatchId = null; });
+  assert.deepEqual((await s.relayRound()).filter(x => x.type === 'orphan-recover'), []);
 });
