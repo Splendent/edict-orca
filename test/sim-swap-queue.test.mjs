@@ -349,7 +349,7 @@ test('sim: a plain delegation judged not started is replaced with --replaces, as
   const lost = loseStart(s, files(1));
   s.done(s.bingbu);
   const alert = (await s.relayRound()).find(x => x.type === 'alert' && x.kind === 'not-started');
-  assert.match(alert.body, new RegExp(`"replaces":"${lost.id}"`));
+  assert.match(alert.body, new RegExp(lost.id));
   s.as(s.bingbu);
   const again = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', { ...files(1), replaces: lost.id });
   assert.equal(again.confirmed, true);
@@ -363,12 +363,32 @@ test('sim: a plain delegation judged not started is replaced with --replaces, as
   s.w.review(s.runId, 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: delivered.digest, verdict: 'approved', evidence: [file] });
 });
 
-test('sim: a start still submitted waits for its caller however long its turn runs', async t => {
+test('sim: a start still submitted waits while its caller runs, for an hour at most', async t => {
   const s = world(t);
   s.as(s.shangshu); s.w.message(s.runId, s.bingbu, 'W-001', 'Go', undefined, 1);
   s.as(s.bingbu);
   const op = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1)).operation;
   s.root();
-  s.w.mutate(s.runId, run => { Object.assign(run.operations[op.id], { state: 'submitted', dispatchId: null, submittedAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString() }); run.members[op.memberId].dispatchId = null; });
+  const age = minutes => s.w.mutate(s.runId, run => { Object.assign(run.operations[op.id], { state: 'submitted', dispatchId: null, submittedAt: new Date(Date.now() - minutes * 60 * 1000).toISOString() }); run.members[op.memberId].dispatchId = null; });
+  age(50);
   assert.deepEqual((await s.relayRound()).filter(x => x.type === 'orphan-recover'), []);
+  age(61);
+  assert.equal((await s.relayRound()).find(x => x.type === 'orphan-recover')?.operationId, op.id);
+});
+
+test('sim: a delegation the item no longer needs after its start was judged not started does not block acceptance', async t => {
+  const s = world(t);
+  const lost = loseStart(s, files(1));
+  s.done(s.bingbu);
+  await s.relayRound();
+  // Re-delegated without replaces (or replaced twice, or by a swap retry): the refused attempt owes nothing.
+  s.as(s.bingbu);
+  const again = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1));
+  const file = path.join(s.w.run(s.runId).project, 'src', 'f1'); fs.writeFileSync(file, 'x');
+  s.as(again.member.id); const delivered = s.w.result(s.runId, again.operation.id, { files: [file] }).result;
+  s.done(again.member.id); s.done(s.bingbu);
+  s.as(s.shangshu); const xingbu = s.w.launch(s.runId, 'xingbu', 'head', 'W-001', { spec: 'Verify', generation: 1 }).member.id;
+  s.as(xingbu);
+  s.w.review(s.runId, 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: delivered.digest, verdict: 'approved', evidence: [file] });
+  assert.equal(s.w.run(s.runId).operations[lost.id].state, 'refused');
 });

@@ -499,11 +499,10 @@ const startCheckable = op => ['start', 'replacement'].includes(op?.operationKind
 function startWait(run, op) {
   const age = op.submittedAt ? Date.now() - Date.parse(op.submittedAt) : Infinity, caller = run.members[op.actorId];
   if (age < START_SETTLE_MS) return `Orca 尚未回報此啟動；${Math.ceil((START_SETTLE_MS - age) / 60000)} 分鐘後 relay 依任務清單自動判定`;
-  if (op.state !== 'submitted') return null;
-  // shortcut: the root's own process is not tracked; its call is given an hour, past any worker-start Orca still runs.
-  if (op.actorId === 'root') return age < 4 * START_SETTLE_MS ? '原對話的啟動指令可能仍在執行；一小時後再判定' : null;
-  if (caller && !caller.retired && Object.values(run.operations).some(x => x.id !== op.id && x.memberId === caller.id && ['submitted', 'accepted', 'unknown'].includes(x.state)))
-    return '發起者的啟動指令可能仍在執行；等它的回合結束後再判定';
+  if (op.state !== 'submitted' || age >= 4 * START_SETTLE_MS) return null;
+  // Within the hour a still-running caller may be inside its worker-start call; a turn may run for hours, a call does not.
+  if (op.actorId === 'root' || caller && !caller.retired && Object.values(run.operations).some(x => x.id !== op.id && x.memberId === caller.id && ['submitted', 'accepted', 'unknown'].includes(x.state)))
+    return '發起者的啟動指令可能仍在執行；它結束或滿一小時後再判定';
   return null;
 }
 function interruptedMembers(run) {
@@ -682,8 +681,10 @@ function claim(db, candidate, ignoreMember, evidence) {
   }).filter(Boolean);
   if (conflicts.length) fail(`與在途工作的檔案或工具範圍衝突：${conflicts.slice(0, 3).join('；')}${conflicts.length > 3 ? `；另有 ${conflicts.length - 3} 項` : ''}。同一檔案只能有一位寫入者；verification 的 reads 在執行期間不能被改寫。若無實際重疊，改宣告不重疊的 writes、不同的資源名稱或工作樹，否則等對方結束`);
 }
+// An operation refused with no effect (by Orca, or judged not started from Orca's task list) started no work and owes
+// no delivery, whichever kind it is; the attempt that does the work is required in its place.
 function requiredOperations(run, item) {
-  return Object.values(run.operations).filter(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && !x.supersededBy && !['owner-required', 'forwarded'].includes(x.state) && !(x.operationKind === 'continuation' && x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false)));
+  return Object.values(run.operations).filter(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && !x.supersededBy && !['owner-required', 'forwarded'].includes(x.state) && !(x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false)));
 }
 function resultBundle(run, item) {
   const contributions = requiredOperations(run, item).filter(x => x.result).map(x => x.result).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
