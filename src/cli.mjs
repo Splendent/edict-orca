@@ -8,7 +8,7 @@ import { configure } from './configure.mjs';
 import { dispatchArgs, taskArgs, continueArgs, orcaCommand, runOrca, printResult } from './orca.mjs';
 import { ROOT, home, atomicJSON, activate, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
 import { updateInstallation } from './update.mjs';
-import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard } from './workflow.mjs';
+import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
 import { renderBoard } from './board.mjs';
 import { runRelay } from './relay.mjs';
 import { quietCodexStartup } from './agent-config.mjs';
@@ -85,6 +85,9 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
      hooks-review、approval、menu-prompt、native-failed（Orca 已判定失敗）與 idle；
      --unstick 只對 liveness=live 且沒有提示的 draft 送出一個 CR，不重送提示內容；其他發現只回報）
   edict team replace <成員ID> --run <RunID> --spec-file <JSON|-> --session <ID>
+  edict limits [--executors N] --session <ID>                             查看或設定本機同時工作的執行者上限（預設 6）
+  edict queue start <佇列ID> --run <RunID> --session <ID>                 啟動已保留名額的排隊委派
+  edict team swap <成員ID|角色>[,...] | --heads --run <RunID> [--agent A] [--model M] [--effort E] [--now | --force] --session <ID>
     （僅直接上級；原成員須已結束。新成員沿用原職務與範圍，使用目前角色設定，例如 config set 換代理後）
   edict revive --run <RunID> --session <ID>
     （僅原對話 owner；Orca 重啟等原因使成員的回合沒有完成就結束時使用。先 sync，再叫回這些成員（頭領優先），
@@ -99,6 +102,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
 
 太子交棒（目前協調者 → 另一個對話）：
   edict handoff export --run <RunID> [--note <交接說明>] --session <ID>   產生一次性交棒檔
+  edict handoff export --run <RunID> --to <代理> [--model M] [--effort E] --session <ID>   產生交棒檔並在 Orca 開啟接手對話
   edict handoff accept --file <交棒檔>                                    在接手對話執行 Orca run-use 並核對
   edict handoff cancel --run <RunID> --session <ID>                       撤回尚未接手的交棒
 
@@ -190,6 +194,7 @@ export async function main(argv) {
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
     'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, full: { type: 'boolean' },
+    now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, to: { type: 'string' }, executors: { type: 'string' },
   } });
   const [command, sub, role] = positionals;
   if (options.version) {
@@ -223,7 +228,7 @@ export async function main(argv) {
   };
   if (!allowed[command]) throw new Error(`未知命令：${command}；執行 edict help`);
   for (const key of Object.keys(options)) if (!allowed[command].includes(key)) throw new Error(`${command} 不接受 --${key}`);
-  if (positionals.length > (['config', 'team'].includes(command) ? 3 : ['dispatch','task-create','continue','run','work','review','control','delegate','handoff','remind'].includes(command) ? 2 : 1)) throw new Error('多餘的命令參數');
+  if (positionals.length > (['config', 'team', 'queue'].includes(command) ? 3 : ['dispatch','task-create','continue','run','work','review','control','delegate','handoff','remind'].includes(command) ? 2 : 1)) throw new Error('多餘的命令參數');
   if (command === 'roles') { for (const [key, info] of Object.entries(ROLES)) console.log(`${key}\t${info.name}\t${info.duty}`); return 0; }
   if (command === 'update') {
     const supplied = options.session || process.env.EDICT_SESSION_ID || (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : null);
@@ -294,6 +299,12 @@ export async function main(argv) {
     print({ session: id, active: state.active, role, position: options.position || null, ...(options.position ? resolveSettings(state.config, role, options.position) : state.config.roles[role]), note: '僅影響此對話下一次啟動的 worker，不更換執行中的模型。' });
     return 0;
   }
+  if (command === 'limits') {
+    if (options.executors === undefined) { print(capacityLimits()); return 0; }
+    assertWorkflowOwner(id);
+    print({ ...setExecutorLimit(options.executors), note: '適用於此 EDICT_HOME 的所有 Run，下一次派工即生效；執行中的成員不受影響。' });
+    return 0;
+  }
   if (command === 'doctor') return doctor(id);
   if (['dispatch', 'task-create', 'dispatch-ready', 'continue'].includes(command)) {
     throw new Error('新版不提供免核可派工入口；請使用 run、work、team、delegate、review 與 control，並明確指定 --run');
@@ -358,6 +369,20 @@ export async function main(argv) {
       if (!role || !options.note) throw new Error('用法：team dismiss <交接ID> --run <RunID> --note <原因>');
       print(workflow.dismiss(options.run, role, options.note)); return 0;
     }
+    if (sub === 'swap') {
+      const targets = workflow.swapTargets(options.run, role ? role.split(',').map(x => x.trim()).filter(Boolean) : [], { heads: !!options.heads });
+      // One command for "switch these members to that model": save the settings for each member's position first,
+      // so every replacement starts with them.
+      if (['agent', 'model', 'effort', 'clear-model', 'clear-effort'].some(k => options[k] !== undefined)) {
+        assertWorkflowOwner(id);
+        const state = readSession(id);
+        for (const m of targets) state.config = settings(state.config, m.role, { ...options, position: m.position });
+        writeSession(state);
+      }
+      if (options.force && options.now) throw new Error('--force 直接停止成員，不與 --now 同用');
+      const result = workflow.swap(options.run, targets.map(m => m.id), { interrupt: !!options.now, force: !!options.force });
+      print(result); return result.members.some(x => x.state === 'blocked' || x.notice === 'failed') ? 1 : 0;
+    }
     if (sub === 'replace') {
       if (!role) throw new Error('用法：team replace <成員ID> --run <RunID> --spec-file <JSON>');
       const result = workflow.replace(options.run, role, input());
@@ -365,6 +390,12 @@ export async function main(argv) {
     }
     if (sub !== 'ensure' || !role) throw new Error('用法：team ensure <角色> --spec-file <JSON>');
     const result = workflow.launch(options.run, role, 'head', options.work, input());
+    print(result); return result.confirmed === false ? 1 : 0;
+  }
+  if (command === 'queue') {
+    if (sub === 'list') { print((workflow.run(options.run).queue || []).filter(q => options.all || ['queued', 'offered'].includes(q.state))); return 0; }
+    if (sub !== 'start' || !role) throw new Error('用法：queue start <佇列ID> --run <RunID> --session <ID>｜queue list --run <RunID> [--all]');
+    const result = workflow.startQueued(options.run, role);
     print(result); return result.confirmed === false ? 1 : 0;
   }
   if (command === 'delegate') {
@@ -387,6 +418,15 @@ export async function main(argv) {
     const file = path.join(home(), 'handoffs', `${packet.id}.json`);
     atomicJSON(file, packet);
     const { token, ...summary } = packet;
+    if (options.to) {
+      let launch, launchError;
+      try { launch = workflow.handoffLaunch(file, packet, { agent: options.to, model: options.model, effort: options.effort }); }
+      catch (error) { launchError = { message: error.message, code: error.code ?? null, receipt: error.receipt ?? null }; }
+      print({ ...summary, file, launch: launch ?? null, launchError: launchError ?? null,
+        next: launch ? `已在 Orca 開啟接手對話（${options.to}${options.model ? ` ${options.model}` : ''}），它會執行 handoff accept。本對話先處理完已收到的喚醒訊息；接手後本對話對此 Run 的命令會被 Orca 拒絕，relay 在下一輪自行結束。`
+          : `開啟接手對話失敗或結果未知：${launchError.message}。先在 Orca 確認是否已出現新的對話分頁；沒有時才請使用者自行開新對話並執行 handoff accept --file ${JSON.stringify(file)}，不要重複啟動。` });
+      return launch ? 0 : 1;
+    }
     print({ ...summary, file, next: `請使用者開啟另一個 Orca 對話（尚未協調任何 Run），在該對話執行 edict handoff accept --file ${JSON.stringify(file)}。接手後本對話對此 Run 的命令會被 Orca 拒絕；交棒前先處理完已收到的喚醒訊息。本對話的 relay 不隨交棒移轉：接手對話完成接手時會在背景啟動自己的 relay，本對話的 relay 在下一輪發現不再是 owner 後自行結束。` });
     return 0;
   }

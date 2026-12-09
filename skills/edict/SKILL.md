@@ -38,7 +38,7 @@ disable-model-invocation: true
 3. 按回答保存：`init --yes --session <ID> --agent <已選代理> [--model <已選模型>] [--effort <已選強度>]`。缺原生 ID 時首次省略 session，保留 CLI 回傳值。不要在代理非互動 shell 等待 TTY 問答。
 4. 保存後讀 `context --session <ID>`，只在 active=true 時讀 [協調流程](references/active.md)；回報目前對話已啟用及設定摘要。
 
-執行中的成員不會因設定改變而換模型；要讓既有職務改用新設定，由直接上級在原成員結束後執行 `team replace <成員ID>`（見工作契約的成員換手段落）。逐角色設定使用 `config set <role>`；職位設定加 `--position head|executor`，移除整組覆寫用 `--position <職位> --inherit`。職位覆寫未設定即繼承角色整組，null model 表示該代理工具預設。換供應商不保留原模型，改模型清除舊 effort；不因繁忙而自動降級。首次不必逐一詢問職位覆寫；有需求才詢問缺少值。完整 v2 設定匯入僅限首次 init，已有資料不得重複匯入覆寫。
+執行中的成員不會因設定改變而換模型；使用者要求換代理或模型時，root 用 `team swap <成員或角色>[,...]|--heads --agent <已選代理> --model <已選模型> [--now]` 一次完成設定與換手安排，relay 在各成員結束後自動換手（見工作契約的成員換手段落）。逐角色設定使用 `config set <role>`；職位設定加 `--position head|executor`，移除整組覆寫用 `--position <職位> --inherit`。職位覆寫未設定即繼承角色整組，null model 表示該代理工具預設。換供應商不保留原模型，改模型清除舊 effort；不因繁忙而自動降級。首次不必逐一詢問職位覆寫；有需求才詢問缺少值。完整 v2 設定匯入僅限首次 init，已有資料不得重複匯入覆寫。
 
 ## Cursor 模式
 
@@ -59,7 +59,7 @@ disable-model-invocation: true
 使用者明確要求交棒時才執行，用途是原對話上下文接近上限或要改用其他代理協調。
 
 1. 原對話先處理完已收到的喚醒訊息，再執行 `handoff export --run <RunID> --session <ID> [--note <交接說明>]`。CLI 會拒絕本對話另有未結束 Run 或上一筆接手未確認的情況；照實回報，不建新 Run 繞過。回報輸出的交棒檔路徑，交棒檔含一次性憑證，不貼進聊天或外部服務。
-2. 請使用者在同一台機器開另一個尚未協調任何 Run 的 Orca 對話（Claude Code 或 Codex），在該對話輸入 `/edict handoff accept <交棒檔>`（Codex 用 `$edict`）。接手代理沿用同一 EDICT_HOME 執行 `handoff accept --file <交棒檔>`；CLI 以 Orca run-use 接手並核對協調者身分。
+2. 使用者指定接手的代理（與模型）時，export 加 `--to <代理> [--model <模型>] [--effort <強度>]`：CLI 以 Orca `agent launch` 在同一專案開啟接手對話，並送入 accept 指令，不必再請使用者操作。launchError 不為空時不重複啟動，先請使用者確認 Orca 是否已出現新對話。未加 `--to` 時，請使用者在同一台機器開另一個尚未協調任何 Run 的 Orca 對話（Claude Code 或 Codex），在該對話輸入 `/edict handoff accept <交棒檔>`（Codex 用 `$edict`）。接手代理沿用同一 EDICT_HOME 執行 `handoff accept --file <交棒檔>`；CLI 以 Orca run-use 接手並核對協調者身分。
 3. 成功後接手對話依輸出的 next：之後每次帶交棒檔的 session、讀 context 與[協調流程](references/active.md)、`sync --run` 核對，並處理 pending 內的 owner-required 轉交與結果未確認操作。原對話之後對此 Run 的命令由 Orca 拒絕；原對話停止協調，只回答使用者問題。
 4. 接手失敗或結果未確認時，以同一交棒檔再次 accept，CLI 重用同一 request ID 由 Orca 去重；不重新 export、不建新 Run。尚未接手前，原對話可用 `handoff cancel --run <RunID> --session <ID>` 撤回。
 

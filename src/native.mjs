@@ -14,8 +14,8 @@ const hasHandle = (value, handle) => value && typeof value === 'object' &&
 export const HANDOFF_SUBJECT = 'Edict 工作交接';
 // type is omitted (Orca's default, status) for the coordinator's sends. Orca keeps a worker's status mail to its own
 // creator as a progress note and delivers nothing, so a worker's send goes as a question, which Orca always delivers.
-export function sendArgs(runId, dispatchId, body, requestId, type) {
-  return ['orchestration', 'send', '--run', runId, '--to', `dispatch:${dispatchId}`, '--subject', HANDOFF_SUBJECT, ...(type ? ['--type', type] : []), '--body', body, '--retry-request', requestId];
+export function sendArgs(runId, dispatchId, body, requestId, type, interrupt = false) {
+  return ['orchestration', 'send', '--run', runId, '--to', `dispatch:${dispatchId}`, '--subject', HANDOFF_SUBJECT, ...(type ? ['--type', type] : []), ...(interrupt ? ['--interrupt'] : []), '--body', body, '--retry-request', requestId];
 }
 // A reminder goes to the Run's coordinator inbox (run:<id>), not to a Dispatch.
 export function remindArgs(runId, body, requestId) {
@@ -59,6 +59,11 @@ export class NativeRuntime {
       throw error;
     }
     return value.result;
+  }
+  // Opens a new agent conversation (chat or terminal, per the user's Orca setting) in an existing workspace.
+  launchAgent({ agent, model, effort, prompt, worktree }) {
+    return this.call(['agent', 'launch', '--agent', agent, ...(worktree ? ['--worktree', `path:${worktree}`] : []),
+      ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), '--prompt', prompt]);
   }
   currentRun() {
     const data = this.call(['orchestration', 'run-current']);
@@ -263,9 +268,9 @@ export class NativeRuntime {
     if (renamed?.handle !== handle || renamed.title !== title || renamed.tabId !== terminal.tabId || shared && renamed.leafId !== terminal.leafId) throw new Error('分頁改名結果未確認；未重新派工');
     return { state: 'applied', target: shared ? 'pane' : 'tab', ...renamed, reveal, restoreWarning };
   }
-  send(runId, dispatchId, body, requestId, type) {
+  send(runId, dispatchId, body, requestId, type, interrupt = false) {
     let data;
-    try { data = this.call(sendArgs(runId, dispatchId, body, requestId, type)); }
+    try { data = this.call(sendArgs(runId, dispatchId, body, requestId, type, interrupt)); }
     catch (error) {
       // Like start(): a send that reopened the Dispatch as a follow-up can exit non-zero (turn start unobserved,
       // agent still starting, or failed before the input) while returning ok:true with the new Task/Dispatch pair.
