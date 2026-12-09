@@ -208,3 +208,75 @@ test('sim: a start still submitted while its caller runs is not judged; once the
   const out = await s.relayRound();
   assert.equal(out.find(x => x.type === 'orphan-recover')?.state, 'refused', JSON.stringify(out.filter(x => x.type !== 'settle')));
 });
+
+test('sim: a lost plain delegation judged not started is reported to the root once', async t => {
+  const s = world(t);
+  const lost = loseStart(s, files(1));
+  s.done(s.bingbu);
+  const out = await s.relayRound();
+  assert.equal(out.find(x => x.type === 'orphan-recover')?.notStarted, true);
+  const alerts = out.filter(x => x.type === 'alert' && x.kind === 'not-started');
+  assert.equal(alerts.length, 1, JSON.stringify(out.filter(x => x.type !== 'settle')));
+  assert.match(alerts[0].body, new RegExp(lost.id));
+  assert.equal((await s.relayRound()).filter(x => x.type === 'alert').length, 0);
+});
+
+test('sim: while Orca cannot list tasks, the relay writes nothing and alerts nothing, then settles once it can', async t => {
+  const s = world(t);
+  const lost = loseStart(s, files(1));
+  s.done(s.bingbu);
+  const tasks = s.orca.tasks.bind(s.orca);
+  s.orca.tasks = () => { throw new Error('connect ECONNREFUSED'); };
+  const sequence = () => JSON.parse(fs.readFileSync(path.join(process.env.EDICT_HOME, 'workflow.json'), 'utf8')).sequence;
+  await s.relayRound();
+  const before = sequence();
+  const out = await s.relayRound();
+  assert.equal(sequence(), before);
+  assert.equal(out.filter(x => x.type === 'alert').length, 0, JSON.stringify(out));
+  s.orca.tasks = tasks;
+  await s.relayRound();
+  assert.equal(s.w.run(s.runId).operations[lost.id].state, 'refused');
+});
+
+test('sim: two titles with the same tag, or an old start whose title was cut, are told apart by the member line', async t => {
+  const s = world(t);
+  const lost = loseStart(s, files(1), { lands: true });
+  // An unrelated task whose title ends with the same tag and whose spec quotes this member's block before its own.
+  const tasks = s.orca.tasks.bind(s.orca);
+  const quoted = `\nRun：${s.runId}\n成員：${lost.memberId}\n`;
+  s.orca.tasks = (runId, options) => [{ id: 'task-quote', status: 'completed', title: `刑部郎中｜W-001｜${lost.memberId.slice(0, 8)}`,
+    ...(options?.full ? { spec: `# Edict 刑部郎中\n\n引用：${quoted}\n\n對話：x\nRun：${s.runId}\n成員：00000000-0000-0000-0000-000000000000\n` } : {}) }, ...tasks(runId, options)];
+  s.w.mutate(s.runId, run => { delete run.operations[lost.id].tagged; });
+  s.done(s.bingbu);
+  await s.relayRound();
+  const op = s.w.run(s.runId).operations[lost.id];
+  assert.equal(op.state, 'accepted');
+  assert.notEqual(op.taskId, 'task-quote');
+});
+
+test('sim: a receipt arriving after a start was judged not started undoes the judgement', async t => {
+  const s = world(t); setExecutorLimit(1);
+  s.as(s.bingbu);
+  const first = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(9));
+  const queued = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(2));
+  s.done(first.member.id); s.done(s.bingbu);
+  await s.relayRound();
+  s.as(s.bingbu);
+  const start = s.orca.start.bind(s.orca);
+  let landed;
+  s.orca.start = (...args) => { landed = start(...args); throw new Error('response lost'); };
+  assert.throws(() => s.w.startQueued(s.runId, queued.queueId), /response lost/);
+  s.orca.start = start;
+  s.root();
+  const lost = Object.values(s.w.run(s.runId).operations).find(x => x.queueId === queued.queueId);
+  s.w.mutate(s.runId, run => { run.operations[lost.id].submittedAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
+  const tasks = s.orca.tasks.bind(s.orca);
+  s.orca.tasks = (...a) => tasks(...a).filter(x => x.id !== landed.taskId);
+  await s.relayRound();
+  assert.equal(s.w.run(s.runId).operations[lost.id].state, 'refused');
+  s.w.recordReceipt(s.runId, lost.id, landed);
+  const run = s.w.run(s.runId);
+  assert.equal(run.operations[lost.id].state, 'accepted');
+  assert.notEqual(run.members[lost.memberId].retired, true);
+  assert.equal(run.queue.find(q => q.id === queued.queueId).state, 'started');
+});

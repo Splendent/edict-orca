@@ -185,7 +185,10 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
         for (const row of workflow.recoverOrphans(runId, { skip: id => marks()[`orphan:${id}`] })) {
           if (row.state !== 'error') workflow.claimMark(runId, `orphan:${row.operationId}`);
           emit({ type: 'orphan-recover', ...row });
-          if (['unknown', 'submitted', 'error'].includes(row.state)) alert('orphan', row.operationId,
+          if (row.notStarted && !row.queued && row.kind === 'start') alert('not-started', row.operationId,
+            `派工 ${row.operationId}（${row.role}${row.work ? ` ${row.work}` : ''}）的啟動回應遺失；依 Orca 任務清單判定未啟動，已釋放名額。需要時由頭領重新委派。`);
+          else if (row.state === 'error' && ['start', 'replacement'].includes(row.kind)) continue;
+          else if (['unknown', 'submitted', 'error'].includes(row.state)) alert('orphan', row.operationId,
             `結果未知的操作 ${row.operationId} 的發起者已結束，relay 以 root 查核後仍無法判定${row.error ? `：${row.error}` : row.next ? `：${row.next}` : ''}。請在原對話以 edict recover --run ${runId} --operation ${row.operationId} --session <ID> 處理（訊息傳送可加 --resolve）。`);
         }
       } catch (error) { roundError('orphan', error); }

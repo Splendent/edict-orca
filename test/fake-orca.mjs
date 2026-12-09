@@ -26,7 +26,7 @@ export class FakeOrca {
   }
   start(runId, settings, spec, options = {}) {
     const dispatch = this.newDispatch(this.caller());
-    dispatch.title = options.title ?? null;
+    dispatch.title = options.title ?? null; dispatch.spec = spec;
     this.log.push({ kind: 'start', dispatchId: dispatch.dispatchId, by: this.caller(), spec });
     return { dispatchId: dispatch.dispatchId, taskId: dispatch.taskId, runId };
   }
@@ -101,5 +101,8 @@ export class FakeOrca {
     return `${this.worktreeBase ?? '/fake-worktrees'}/${id}`;
   }
   // Orca keeps the title Edict gave, cut to 80 characters the way a live Run showed ("…" endings, 77 + "...").
-  tasks() { return [...this.dispatches.values()].filter(x => !x.followUpOf).map(x => ({ id: x.taskId, status: x.state, title: x.title && x.title.length > 80 ? `${x.title.slice(0, 77)}...` : x.title })); }
+  tasks(runId, { full = false } = {}) {
+    return [...this.dispatches.values()].filter(x => !x.followUpOf).map(x => ({ id: x.taskId, status: x.state,
+      title: x.title && x.title.length > 80 ? `${x.title.slice(0, 77)}...` : x.title, ...(full ? { spec: x.spec ?? null } : {}) }));
+  }
 }

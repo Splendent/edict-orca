@@ -484,6 +484,14 @@ function reviewStep(run, item) {
 function designOnly(item) { return !item.writes.length && !item.result; }
 // Members whose latest Dispatch ended without finishing (Orca failed or abandoned it, for example on an Orca restart)
 // while their duty is still open. Nobody else wakes them, so the Run stops there until the root revives them.
+// The member Edict wrote into a worker spec: the last "Run：<id>\n成員：<id>" line, since delegations it quotes come first.
+function specMember(spec, runId) {
+  if (typeof spec !== 'string') return null;
+  const marker = `\nRun：${runId}\n成員：`, at = spec.lastIndexOf(marker);
+  if (at < 0) return null;
+  const id = spec.slice(at + marker.length, at + marker.length + 36);
+  return spec[at + marker.length + 36] === '\n' ? id : null;
+}
 const startCheckable = op => ['start', 'replacement'].includes(op?.operationKind) && ['unknown', 'submitted'].includes(op?.state) && !op.dispatchId;
 // Why a lost start cannot be judged yet, or null. A slow start must not be taken for a missing one, and a start still
 // "submitted" may be inside a worker-start call whose caller is still running (or the root's own call), so it waits
@@ -830,6 +838,14 @@ function finalizeReceipt(run, operationId, receipt) {
   const digest = hash(receipt);
   if (!op.receiptHistory.some(x => x.digest === digest)) op.receiptHistory.push({ digest, receipt });
   if (op.state === 'forwarded') return { operation: op, confirmed: true, forwarded: true };
+  // A start Edict judged not started from Orca's task list, whose receipt still came: the worker runs after all, so the
+  // judgement is undone and the member binds as usual; a queue entry put back for it is taken again.
+  if (op.state === 'refused' && op.resolution?.by === 'edict' && receipt.dispatchId) {
+    op.state = 'submitted'; delete op.effectsApplied; op.overturned = op.resolution; delete op.resolution;
+    if (run.members[op.memberId]) run.members[op.memberId].retired = false;
+    const entry = op.queueId && (run.queue || []).find(q => q.id === op.queueId);
+    if (entry && ['queued', 'offered'].includes(entry.state)) Object.assign(entry, { state: 'started', startedAt: new Date().toISOString() });
+  }
   const message = run.messages.find(x => x.id === operationId);
   const normalized = { ...receipt };
   if (!Object.hasOwn(normalized, 'messageId') && receipt.message?.id) normalized.messageId = receipt.message.id;
@@ -1544,6 +1560,7 @@ export class Workflow {
       message.body === op.spec && typeof message.body === 'string' &&
       legacyCommand && validId(legacyTarget) &&
       windowsCommandLength(legacyCommand, nativeArgs(sendArgs(runId, legacyTarget, message.body, op.requestId))) > 32767;
+    const startEvidence = startCheckable(op) && !startWait(run, op) && !['completed', 'pending'].includes(request?.state) ? this.startEvidence(runId, op) : null;
     const refusal = transaction(db => {
       const saved = getRun(db, this.session, runId), operation = saved.operations[operationId]; operation.recovery = request;
       const record = saved.messages.find(x => x.id === operationId);
@@ -1589,7 +1606,7 @@ export class Workflow {
     // (the follow-up Dispatch Orca delivered to) can bind the member without resending anything.
     if (!receipt && op.state === 'unknown' && op.receipt) receipt = op.receipt;
     if (receipt) return this.recordReceipt(runId, operationId, receipt);
-    if (startCheckable(op)) return this.recoverStart(runId, op, request);
+    if (startCheckable(op)) return this.recoverStart(runId, op, request, startEvidence);
     if (op.operationKind !== 'continuation' || !['unknown', 'submitted'].includes(op.state)) return { request, operationId, state: op.state, next: '原生結果尚未核對；保留占用，不重新派工' };
     // Orca binds a retried request to the caller's terminal pane, so after a restart or coordinator handoff the same
     // request ID is refused as request_mismatch. The Run mailbox is the native record of whether the send landed.
@@ -1603,30 +1620,41 @@ export class Workflow {
       : '收件紀錄完整且沒有這則訊息；確認後以 recover --resolve not-delivered --reason <依據> 解除占用';
     return { request, operationId, state: op.state, delivery, next };
   }
-  // A start whose answer was lost: Orca's request record only answers its original caller, but every task Edict starts
-  // carries the member tag at the end of its title. One matching task with a Dispatch means the start landed and the
-  // Dispatch is bound; no Dispatch, once the wait in startWait is over, means nothing runs, so its slot is freed.
-  recoverStart(runId, op, request) {
+  // Orca's tasks that belong to the start's member, read before anything is written so a failed read changes nothing.
+  // The title tag is checked first in the concise list. When it cannot decide (two titles end with the same tag, or a
+  // start from before titles kept the tag, whose title Orca may have cut), the full list is read: the member line
+  // Edict writes after the delegation text names the member exactly, and quoted delegations only come before it.
+  startEvidence(runId, op) {
+    const tag = memberTag(op.memberId);
+    let found = this.runtime.tasks(runId).filter(task => typeof task.title === 'string' && task.title.endsWith(tag));
+    if (found.length > 1 || !found.length && !op.tagged) found = this.runtime.tasks(runId, { full: true }).filter(task => specMember(task.spec, runId) === op.memberId);
+    const row = found.length === 1 ? this.runtime.workers(runId).find(x => x.taskId === found[0].id) : null;
+    return { found, row, tag };
+  }
+  // A start whose answer was lost: Orca's request record only answers its original caller, so Orca's task list decides.
+  // One matching task with a Dispatch means the start landed and that Dispatch is bound; no task, or a task without a
+  // Dispatch once the wait in startWait is over, means nothing runs, so the start is refused and its slot freed.
+  recoverStart(runId, op, request, evidence) {
     const base = { request, operationId: op.id }, wait = startWait(this.run(runId), op);
     if (wait) return { ...base, state: op.state, next: wait };
-    const tag = memberTag(op.memberId), found = this.runtime.tasks(runId).filter(task => typeof task.title === 'string' && task.title.endsWith(tag));
-    // shortcut: the 8-hex tag can repeat (about 1 in 4 billion per pair); two matches stay held for the root to check.
-    if (found.length > 1) return { ...base, state: op.state, next: `Orca 有 ${found.length} 個標題以 ${tag} 結尾的任務；保留占用，請在原對話以 recover 核對` };
-    const row = found.length ? this.runtime.workers(runId).find(x => x.taskId === found[0].id) : null;
+    // The caller's own lookup says the request landed or still runs: the receipt, not the task list, settles it.
+    if (['completed', 'pending'].includes(request?.state)) return { ...base, state: op.state, next: `Orca 記錄此請求為 ${request.state}；保留占用，由原發起者 recover 核對收據` };
+    const { found, row, tag } = evidence ?? this.startEvidence(runId, op);
+    if (found.length > 1) return { ...base, state: op.state, next: `Orca 有 ${found.length} 個屬於此成員的任務；保留占用，請在原對話以 recover 核對` };
     // worker-list names the worktree the same way a start receipt's worktree effect does (worktree show accepts both).
     if (row) return this.recordReceipt(runId, op.id, { dispatchId: row.dispatchId, taskId: row.taskId, runId, source: 'orca-task-list',
       ...(row.resource?.worktreeId ? { effects: [{ kind: 'worktree', id: row.resource.worktreeId }] } : {}) });
-    // A title cut before titles kept the tag may have lost it: such a start is only bound, never judged not started.
-    if (!op.tagged && !found.length) return { ...base, state: op.state, next: '此啟動早於任務標題標記，任務清單找不到時無法判定；保留占用' };
     return transaction(db => {
       const saved = getRun(db, this.session, runId), operation = saved.operations[op.id];
       if (!['unknown', 'submitted'].includes(operation.state) || operation.dispatchId) fail('操作狀態已變更；重新 recover');
-      const evidence = found.length ? `Orca 建立了任務 ${found[0].id} 但沒有 Dispatch` : `Orca 任務清單沒有標題以 ${tag} 結尾的任務`;
-      const resolution = { outcome: 'not-started', by: 'edict', at: new Date().toISOString(), evidence, request };
+      const evidenceText = found.length ? `Orca 建立了任務 ${found[0].id} 但沒有 Dispatch` : `Orca 任務清單沒有屬於成員 ${op.memberId} 的任務（標題 ${tag}）`;
+      const resolution = { outcome: 'not-started', by: 'edict', at: new Date().toISOString(), evidence: evidenceText, request };
       Object.assign(operation, { state: 'refused', effectsApplied: false, resolution });
       if (saved.members[operation.memberId]) saved.members[operation.memberId].retired = true;
       restoreAfterRefusal(saved, operation);
-      return { ...base, state: 'refused', effectsApplied: false, resolution, next: '沒有執行中的派工，已判定未啟動並釋放名額；排隊委派會重新排隊' };
+      return { ...base, state: 'refused', effectsApplied: false, resolution, notStarted: true, role: operation.role, position: operation.position,
+        work: operation.work, queued: !!operation.queueId, kind: operation.operationKind,
+        next: operation.queueId ? '沒有執行中的派工，已判定未啟動並釋放名額；排隊委派重新排隊' : '沒有執行中的派工，已判定未啟動並釋放名額；需要時由頭領重新委派' };
     });
   }
   // Native mailbox rows that carry exactly this continuation: same target Dispatch, subject and body, not bound to another operation.
@@ -2221,8 +2249,9 @@ export class Workflow {
   }
   recoverOrphans(runId, { skip = () => false } = {}) {
     return this.orphans(runId).filter(op => !skip(op.id)).map(op => {
-      try { const result = this.recover(runId, op.id); return { operationId: op.id, actorId: op.actorId, state: result.state ?? this.run(runId).operations[op.id].state, next: result.next || null }; }
-      catch (error) { return { operationId: op.id, actorId: op.actorId, state: 'error', error: error.message }; }
+      const row = { operationId: op.id, actorId: op.actorId, kind: op.operationKind, role: op.role, work: op.work || null, queued: !!op.queueId };
+      try { const result = this.recover(runId, op.id); return { ...row, state: result.state ?? this.run(runId).operations[op.id].state, next: result.next || null, notStarted: !!result.notStarted }; }
+      catch (error) { return { ...row, state: 'error', error: error.message }; }
     });
   }
   drainStops(runId) {
