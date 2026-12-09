@@ -206,7 +206,7 @@ edict team ensure bingbu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --w
 edict team ensure xingbu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-head-work.json
 ```
 
-尚書只為分工表中有子工作的部門 `team ensure` 頭領；沒有分配到工作的部門不建立頭領。部門頭領已存在時，ensure 只把新工作項目加入其範圍，不另開頭領。
+尚書只為分工表中有子工作的部門 `team ensure` 頭領；沒有分配到工作的部門不建立頭領。某部門只有一兩個子工作時，尚書可直接 `delegate <部門角色>` 建立該部門的執行代理，不建立部門頭領；執行代理的成果與回報直接回到尚書，刑部驗收也可由尚書直接委派刑部 verification executor。頭領把分工表中寫入不重疊的子工作一次全部 delegate；名額不足時委派自動排隊，不等前一個結束再派下一個。部門頭領已存在時，ensure 只把新工作項目加入其範圍，不另開頭領。
 
 兵部頭領用 `/tmp/edict-implementation.json` 建立 executor：
 
@@ -247,7 +247,7 @@ edict team replace "$EDICT_MEMBER_ID" --session "$EDICT_SESSION_ID" --run "$EDIC
 edict team swap zhongshu,shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --agent "$SELECTED_AGENT" --model "$SELECTED_MODEL" [--now]
 ```
 
-對象可寫成員 ID 或角色（角色代表其目前頭領），以逗號分隔；`--heads` 代表全部頭領。帶 `--agent`／`--model`／`--effort` 時，先把各成員所在職位的設定改成指定值（同 `config set --position`），模型仍須由使用者指定。仍在執行的頭領由 root 直接收到換手通知（不經業務路由），請它寫交接說明後回報 worker_done；`--now` 以 Orca `--interrupt` 打斷它目前的回合。執行代理不被打斷，也不重做：它完成目前委派後換手即完成，之後的委派使用新設定。使用者明確要求立刻換掉卡住或不回應的成員時，改加 `--force`：以 Orca 受控停止（worker-stop）結束其派工，Orca 確認已停止後立即換手；無法確認停止時回報 blocked，不在未確認時換手。`--force` 不寫交接說明，新成員從 work show 了解進度；不與 `--now` 同用。已安排換手的成員中斷時由換手接替，不自動叫回。尚未完成的換手可用 `team swap <對象> --cancel` 取消；設定變更不隨之還原。已結束的成員立即換手；其餘由 relay 在各成員結束後自動 replace，完成或受阻時通知太子。
+對象可寫成員 ID 或角色（角色代表其目前頭領），以逗號分隔；`--heads` 代表全部頭領。帶 `--agent`／`--model`／`--effort` 時，先把各成員所在職位的設定改成指定值（同 `config set --position`），模型仍須由使用者指定。仍在執行的頭領由 root 直接收到換手通知（不經業務路由），請它寫交接說明後回報 worker_done；`--now` 以 Orca `--interrupt` 打斷它目前的回合。執行代理不被打斷，也不重做：它完成目前委派後換手即完成，之後的委派使用新設定；它的回合被中斷（例如 Orca 重啟）而沒有交付時，改由新成員以新設定接手。使用者明確要求立刻換掉卡住或不回應的成員時，改加 `--force`：以 Orca 受控停止（worker-stop）結束其派工，Orca 確認已停止後立即換手；無法確認停止時回報 blocked，不在未確認時換手。`--force` 不寫交接說明，新成員從 work show 了解進度；不與 `--now` 同用。已安排換手的成員中斷時由換手接替，不自動叫回。尚未完成的換手可用 `team swap <對象> --cancel` 取消；設定變更不隨之還原；`--force` 的停止已送出後不能取消。Orca 拒絕啟動新成員時（例如模型名稱錯誤），relay 通知一次且不再重試，修正設定後重新執行 `team swap`。已結束的頭領立即換手；其餘由 relay 在各成員結束後自動處理，完成或受阻時通知太子。
 
 `/tmp/edict-replace.json`（執行代理須帶所屬工作的目前 generation；頭領不需要）：
 
@@ -283,7 +283,7 @@ files 必須是可讀取的實際檔案，位於該委派 writes 或 `EDICT_HOME
 
 項目有成果但驗收條件已無法成立時，work show、board 與太監的狀態為 Blocked，並以 `blockers` 與 `blockedReason` 說明：`changed-files` 列出交件後被改過的成果檔案與之後交件修改它們的項目；`undelivered-attempts` 列出已結束但沒有成功交付的必要嘗試。這項顯示以檔案修改時間先行篩選，刑部驗收時仍逐檔重新比對摘要。
 
-多個項目都要修改的共用檔案（例如各批素材都要接線的程式檔），由單一整合項目負責；素材項目只交自己的素材。必須由多個項目修改時，前一項交件後先完成驗收，再派下一項。實作委派的 writes 涵蓋其他未結案項目已交件的檔案時，派工回應會以 `overwrites` 列出那些項目（只提示，不阻擋派工）；改寫後那些交件無法再驗收。刑部頭領可直接查證，或委派刑部 verification executor 分工；verification 只保存審查證據並記錄驗收，不用 work result 冒充交付。驗收證據須含針對目前成果實際執行的測試或檢查輸出；只讀程式碼不足以核可。需要測試期間輸入不被改寫時，委派 verification executor：它的 reads 在執行期間占用，其他作者不能同時寫入。
+多個項目都要修改的共用檔案（例如各批素材都要接線的程式檔），由單一整合項目負責；素材項目只交自己的素材。同一項目內多位執行代理都要改的共用檔案，同樣交給一位整合執行代理在其他人交件後一次修改；門下審查時，多個子工作依序改同一共用檔案卻沒有整合者的方案應退回。必須由多個項目修改時，前一項交件後先完成驗收，再派下一項。實作委派的 writes 涵蓋其他未結案項目已交件的檔案時，派工回應會以 `overwrites` 列出那些項目（只提示，不阻擋派工）；改寫後那些交件無法再驗收。刑部頭領可直接查證，或委派刑部 verification executor 分工；verification 只保存審查證據並記錄驗收，不用 work result 冒充交付。驗收證據須含針對目前成果實際執行的測試或檢查輸出；只讀程式碼不足以核可。需要測試期間輸入不被改寫時，委派 verification executor：它的 reads 在執行期間占用，其他作者不能同時寫入。
 
 刑部用 `/tmp/edict-artifact-review.json`：
 
@@ -295,6 +295,8 @@ files 必須是可讀取的實際檔案，位於該委派 writes 或 `EDICT_HOME
 edict sync --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID"
 edict review record --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-artifact-review.json
 ```
+
+部門頭領核對交付後，以 team send 直接請刑部頭領驗收（刑部頭領須已由尚書建立）；刑部退回時直接交回該部門頭領，部門修正後再交刑部。這個往返不經尚書。刑部通過後以 team send 回報尚書一次。頭領之間的路由：部門頭領可送尚書與刑部；刑部頭領可送尚書與其他部門頭領；部門頭領之間不直接往來。
 
 完成所有必要驗收及整合，所有必要 executor 已收斂後，尚書經 team send 向門下申請結案。門下頭領用 `/tmp/edict-closure.json`：
 

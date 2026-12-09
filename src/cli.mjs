@@ -152,12 +152,13 @@ export const DOCTOR_INTERFACES = [
   ['run-current'],
   ['check', '--peek'],
   ['worker-list', '--run'],
+  ['task-list', '--run'],
   ['worker-show', '--dispatch'],
   ['worker-stop', '--dispatch', '--retry-request'],
   ['inbox', '--run', '--terminal', '--limit'],
   ['request-show', '--request'],
 ].map(([command, ...flags]) => ({ args: ['orchestration', command], flags: [...flags, '--json', '--full'] }))
-  .concat({ args: ['worktree', 'show'], flags: ['--worktree', '--json'] }, { args: ['agent', 'launch'], flags: ['--agent', '--worktree', '--model', '--effort', '--prompt'] });
+  .concat({ args: ['worktree', 'show'], flags: ['--worktree', '--json'] }, { args: ['agent', 'launch'], flags: ['--agent', '--worktree', '--model', '--effort', '--prompt', '--json'] });
 async function doctor(id) {
   const state = readSession(id);
   console.log(`${PACKAGE.name} ${PACKAGE.version}；對話：${id}；Edict：${state?.active ? '已啟用' : '未啟用'}`);

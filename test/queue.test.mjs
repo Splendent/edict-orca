@@ -111,7 +111,7 @@ test('a full limit queues the delegation, the relay keeps a slot for it, and onl
   assert.throws(() => f.w.startQueued('run-test', queued.queueId), /只能建立自己省部|可由你啟動/);
 });
 
-test('reviews are offered a slot before implementation, and an expired offer returns to the queue', t => {
+test('reviews are offered a slot before implementation, and an expired offer yields to every waiting delegation', t => {
   const f = fixture(t); setExecutorLimit(1);
   const first = f.launch('W-001', files(1));
   const impl = f.launch('W-001', files(2));
@@ -125,9 +125,9 @@ test('reviews are offered a slot before implementation, and an expired offer ret
   assert.deepEqual(f.w.offerSlots('run-test'), []);
   f.w.mutate('run-test', run => { run.queue.find(q => q.id === review.queueId).offeredAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
   const [again] = f.w.offerSlots('run-test');
-  assert.equal(again.id, review.queueId);
+  assert.equal(again.id, impl.queueId);
   assert.equal(f.w.run('run-test').queue.find(q => q.id === review.queueId).expiredOffers, 1);
-  assert.equal(f.w.run('run-test').queue.find(q => q.id === impl.queueId).state, 'queued');
+  assert.equal(f.w.run('run-test').queue.find(q => q.id === review.queueId).state, 'queued');
 });
 
 test('queued delegations of a retired head are dropped instead of offered', t => {
@@ -171,7 +171,10 @@ test('review: an unwanted offer goes to the back, is dropped after three expirie
   assert.equal(f.w.cancelQueued('run-test', b.queueId).state, 'cancelled');
   f.root();
   for (let i = 0; i < 2; i++) { assert.equal(f.w.offerSlots('run-test')[0]?.id, a.queueId); expire(a.queueId); }
-  assert.deepEqual(f.w.offerSlots('run-test'), []);
+  const [dropped, ...rest] = f.w.offerSlots('run-test');
+  assert.deepEqual(rest, []);
+  assert.equal(dropped.id, a.queueId);
+  assert.match(dropped.dropped, /3 次/);
   const entry = f.w.run('run-test').queue.find(q => q.id === a.queueId);
   assert.equal(entry.state, 'dropped');
   assert.match(entry.droppedReason, /3 次/);
@@ -191,4 +194,22 @@ test('review: a start Orca refuses without effects keeps the entry startable', t
   assert.equal(f.w.run('run-test').queue.find(q => q.id === queued.queueId).state, 'offered');
   f.runtime.start = start;
   assert.equal(f.w.startQueued('run-test', queued.queueId).confirmed, true);
+});
+
+test('review: a second start with an unknown result never reopens the entry for a third start', t => {
+  const f = fixture(t); setExecutorLimit(1);
+  const first = f.launch('W-001', files(1));
+  const queued = f.launch('W-001', files(2));
+  settle(f, first.member.dispatchId);
+  { let n = 0; f.runtime.send = () => ({ messageId: `n${++n}` }); }
+  f.w.offerSlots('run-test');
+  f.as(f.bingbu);
+  const start = f.runtime.start;
+  f.runtime.start = () => { throw Object.assign(new Error('refused'), { receipt: { ok: false, error: { data: { effectsApplied: false } } } }); };
+  assert.throws(() => f.w.startQueued('run-test', queued.queueId));
+  f.runtime.start = () => { throw new Error('timeout'); };
+  assert.throws(() => f.w.startQueued('run-test', queued.queueId), /timeout/);
+  assert.equal(f.w.run('run-test').queue.find(q => q.id === queued.queueId).state, 'started');
+  assert.throws(() => f.w.startQueued('run-test', queued.queueId), /佇列中沒有可由你啟動/);
+  f.runtime.start = start;
 });

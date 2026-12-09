@@ -183,10 +183,15 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       try {
         const marks = () => workflow.run(runId).relayMarks || {};
         for (const row of workflow.recoverOrphans(runId, { skip: id => marks()[`orphan:${id}`] })) {
-          workflow.claimMark(runId, `orphan:${row.operationId}`);
+          if (row.state !== 'error') workflow.claimMark(runId, `orphan:${row.operationId}`);
           emit({ type: 'orphan-recover', ...row });
-          if (['unknown', 'submitted', 'error'].includes(row.state)) alert('orphan', row.operationId,
-            `結果未知的操作 ${row.operationId} 的發起者已結束，relay 以 root 查核後仍無法判定${row.error ? `：${row.error}` : row.next ? `：${row.next}` : ''}。請在原對話以 edict recover --run ${runId} --operation ${row.operationId} --session <ID> 處理（可加 --resolve）。`);
+          if (row.notStarted && !row.queued && workflow.notifyLost(runId, row)) continue;
+          if (row.notStarted && !row.queued) alert('not-started', row.operationId, row.kind === 'replacement'
+            ? `接替 ${row.role} 的新成員（操作 ${row.operationId}）啟動回應遺失；依 Orca 任務清單判定未啟動，已釋放名額。換手會由 relay 重試；其他接替需要時重新執行。`
+            : `派工 ${row.operationId}（${row.role}${row.work ? ` ${row.work}` : ''}）的啟動回應遺失；依 Orca 任務清單判定未啟動，已釋放名額，但無法通知發出它的頭領；工作項目在補派前無法驗收，請轉告該頭領以相同範圍 delegate 並加上 "replaces":"${row.operationId}"。`);
+          else if (row.state === 'error' && row.nativeFailure && ['start', 'replacement'].includes(row.kind)) continue;
+          else if (['unknown', 'submitted', 'error'].includes(row.state)) alert('orphan', row.operationId,
+            `結果未知的操作 ${row.operationId} 的發起者已結束，relay 以 root 查核後仍無法判定${row.error ? `：${row.error}` : row.next ? `：${row.next}` : ''}。請在原對話以 edict recover --run ${runId} --operation ${row.operationId} --session <ID> 處理（訊息傳送可加 --resolve）。`);
         }
       } catch (error) { roundError('orphan', error); }
       if (controller.signal.aborted) break;
@@ -194,7 +199,8 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       try {
         for (const row of workflow.offerSlots(runId)) {
           emit({ type: 'slot', ...row });
-          if (row.notice === 'failed') alert('slot', `${row.id}\n${row.error}`, `排隊委派 ${row.id}（${row.role}${row.work ? ` ${row.work}` : ''}）已保留名額，但通知頭領失敗：${row.error}。名額保留 15 分鐘後會讓給下一筆。`);
+          if (row.dropped) alert('slot-dropped', row.id, `排隊委派 ${row.id}（${row.role}${row.work ? ` ${row.work}` : ''}，${row.phase}）已移出佇列：${row.dropped}。仍需要時請該頭領重新 delegate。`);
+          else if (row.notice === 'failed') alert('slot', `${row.id}\n${row.error}`, `排隊委派 ${row.id}（${row.role}${row.work ? ` ${row.work}` : ''}）已保留名額，但通知頭領失敗：${row.error}。名額保留 15 分鐘後會讓給下一筆。`);
         }
       } catch (error) { roundError('slot', error); }
       if (controller.signal.aborted) break;

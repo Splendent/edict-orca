@@ -12,6 +12,11 @@ import { relayStatus } from './relay-heartbeat.mjs';
 import { nativeWithReceipt, saveNativeReceipt, nativeReceipts, acknowledgeNativeReceipts } from './workflow-receipts.mjs';
 
 const departments = ['hubu', 'libu', 'bingbu', 'xingbu', 'gongbu', 'libu_hr'];
+// A department hands a delivery straight to 刑部 for acceptance and 刑部 returns rework straight to it, so the
+// deliver-verify-fix loop does not wait on a 尚書 turn each way; 尚書 still hears the outcome.
+// 尚書 may run a small department job itself: it delegates that department's executors without opening a head.
+const mayDelegate = (actor, role) => actor.position === 'head' && (actor.role === role || actor.role === 'shangshu' && departments.includes(role));
+const departmentRoutes = role => !departments.includes(role) ? [] : role === 'xingbu' ? ['shangshu', ...departments.filter(x => x !== 'xingbu')] : ['shangshu', 'xingbu'];
 const hash = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
 const fail = message => { throw new Error(message); };
 // Same digest as hash(fs.readFileSync(file)), which hashes the Buffer's JSON form; stored digests use that form,
@@ -25,6 +30,15 @@ export function fileDigest(file) {
 }
 const validId = value => typeof value === 'string' && value.trim().length > 0;
 const displayText = value => String(value).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/gu, ' ').trim().slice(0, 72);
+export const TASK_TITLE_LIMIT = 80;
+const memberTag = memberId => `｜${memberId.slice(0, 8)}`;
+export function taskTitle(label, memberId) {
+  const tag = memberTag(memberId), body = label.endsWith(tag) ? label.slice(0, -tag.length) : label;
+  return body.length + tag.length <= TASK_TITLE_LIMIT ? body + tag : `${body.slice(0, TASK_TITLE_LIMIT - tag.length - 1)}…${tag}`;
+}
+// A start whose answer was lost is judged from Orca's task list only after this long, so a slow start is never taken
+// for one that did not happen.
+export const START_SETTLE_MS = 15 * 60 * 1000;
 function memberSummary(run, member) {
   const operations = Object.values(run.operations).filter(x => x.memberId === member.id);
   const nativeOperation = operations.findLast(x => x.dispatchId && x.dispatchId === member.dispatchId);
@@ -475,6 +489,27 @@ function reviewStep(run, item) {
 function designOnly(item) { return !item.writes.length && !item.result; }
 // Members whose latest Dispatch ended without finishing (Orca failed or abandoned it, for example on an Orca restart)
 // while their duty is still open. Nobody else wakes them, so the Run stops there until the root revives them.
+// The member Edict wrote into a worker spec: the last "Run：<id>\n成員：<id>" line, since delegations it quotes come first.
+function specMember(spec, runId) {
+  if (typeof spec !== 'string') return null;
+  const marker = `\nRun：${runId}\n成員：`, at = spec.lastIndexOf(marker);
+  if (at < 0) return null;
+  const id = spec.slice(at + marker.length, at + marker.length + 36);
+  return spec[at + marker.length + 36] === '\n' ? id : null;
+}
+const startCheckable = op => ['start', 'replacement'].includes(op?.operationKind) && ['unknown', 'submitted'].includes(op?.state) && !op.dispatchId;
+// Why a lost start cannot be judged yet, or null. A slow start must not be taken for a missing one, and a start still
+// "submitted" may be inside a worker-start call whose caller is still running (or the root's own call), so it waits
+// for that caller to end, or an hour at most. Starts from before submittedAt existed are old enough.
+function startWait(run, op) {
+  const age = op.submittedAt ? Date.now() - Date.parse(op.submittedAt) : Infinity, caller = run.members[op.actorId];
+  if (age < START_SETTLE_MS) return `Orca 尚未回報此啟動；${Math.ceil((START_SETTLE_MS - age) / 60000)} 分鐘後 relay 依任務清單自動判定`;
+  if (op.state !== 'submitted' || age >= 4 * START_SETTLE_MS) return null;
+  // Within the hour a still-running caller may be inside its worker-start call; a turn may run for hours, a call does not.
+  if (op.actorId === 'root' || caller && !caller.retired && Object.values(run.operations).some(x => x.id !== op.id && x.memberId === caller.id && ['submitted', 'accepted', 'unknown'].includes(x.state)))
+    return '發起者的啟動指令可能仍在執行；它結束或滿一小時後再判定';
+  return null;
+}
 function interruptedMembers(run) {
   if (run.cancelled || run.enabled === false) return [];
   // A member with a pending swap is replaced by swapDue instead of being woken.
@@ -651,8 +686,14 @@ function claim(db, candidate, ignoreMember, evidence) {
   }).filter(Boolean);
   if (conflicts.length) fail(`與在途工作的檔案或工具範圍衝突：${conflicts.slice(0, 3).join('；')}${conflicts.length > 3 ? `；另有 ${conflicts.length - 3} 項` : ''}。同一檔案只能有一位寫入者；verification 的 reads 在執行期間不能被改寫。若無實際重疊，改宣告不重疊的 writes、不同的資源名稱或工作樹，否則等對方結束`);
 }
+// An operation refused with no effect (by Orca, or judged not started from Orca's task list) started no work. It owes
+// no delivery once a later attempt that may write everything it could (a swap or queue retry, a re-delegation) took
+// its place; until then it stays required, so a lost part of the item blocks acceptance instead of vanishing.
+const noEffect = x => x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false);
 function requiredOperations(run, item) {
-  return Object.values(run.operations).filter(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && !x.supersededBy && !['owner-required', 'forwarded'].includes(x.state) && !(x.operationKind === 'continuation' && x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false)));
+  const attempts = Object.values(run.operations).filter(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && !x.supersededBy && !['owner-required', 'forwarded'].includes(x.state));
+  // A refused continuation leaves its member's earlier delivery standing, so it never owes one itself.
+  return attempts.filter(x => !noEffect(x) || x.operationKind !== 'continuation' && !attempts.some(y => !noEffect(y) && y.sequence > x.sequence && subset(x.writes, y.writes)));
 }
 function resultBundle(run, item) {
   const contributions = requiredOperations(run, item).filter(x => x.result).map(x => x.result).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
@@ -726,8 +767,8 @@ function acceptanceBlockers(run, item) {
     const by = [...new Set(Object.values(run.operations).filter(x => x.work !== item.id && x.result && Date.parse(x.result.at) > since && x.result.files?.some(f => changed.includes(f.file))).map(x => x.work))];
     blockers.push({ kind: 'changed-files', files: changed, by });
   }
-  const attempts = required.filter(x => x.state === 'settled' && !delivered(x));
-  if (attempts.length) blockers.push({ kind: 'undelivered-attempts', operations: attempts.map(x => ({ operationId: x.id, memberId: x.memberId, nativeState: x.native?.state || x.native?.status || null, hasResult: !!x.result })) });
+  const attempts = required.filter(x => x.state === 'settled' && !delivered(x) || noEffect(x));
+  if (attempts.length) blockers.push({ kind: 'undelivered-attempts', operations: attempts.map(x => ({ operationId: x.id, memberId: x.memberId, nativeState: noEffect(x) ? '未啟動' : x.native?.state || x.native?.status || null, hasResult: !!x.result })) });
   return blockers;
 }
 // Open items whose delivered files the given writes may rewrite; a rewritten delivery can no longer be accepted.
@@ -744,7 +785,7 @@ function unacceptedOverlap(run, work, root, writes) {
 function blockerText(item, blockers) {
   return blockers.map(b => b.kind === 'changed-files'
     ? `成果中 ${b.files.length} 個檔案在交件後被改過（${b.files.slice(0, 3).map(x => path.basename(x)).join('、')}${b.files.length > 3 ? ' 等' : ''}${b.by.length ? `；之後由 ${b.by.slice(0, 5).join('、')} 交件修改` : ''}），刑部無法驗收原交件內容：請尚書以續辦請原作者重新提交目前版本，或此項已被其他項目取代時 edict control cancel --work ${item.id}`
-    : `${b.operations.length} 筆實作嘗試已結束但沒有成功交付（${b.operations.slice(0, 3).map(x => `${x.operationId.slice(0, 8)} ${x.nativeState || '未知'}${x.hasResult ? '' : '、無成果'}`).join('；')}${b.operations.length > 3 ? ' 等' : ''}）：由原委派頭領以新委派帶 replaces 取代該筆重試、續辦原成員，或不再需要時 edict control cancel --work ${item.id}`).join('；');
+    : `${b.operations.length} 筆實作嘗試未啟動或已結束但沒有成功交付（${b.operations.slice(0, 3).map(x => `${x.operationId.slice(0, 8)} ${x.nativeState || '未知'}${x.hasResult ? '' : '、無成果'}`).join('；')}${b.operations.length > 3 ? ' 等' : ''}）：由原委派頭領以新委派帶 replaces 取代該筆重試、續辦原成員，或不再需要時 edict control cancel --work ${item.id}`).join('；');
 }
 
 // A Dispatch that was starting when a message was sent to it: 'delivered' once Orca shows the agent past startup,
@@ -810,6 +851,16 @@ function finalizeReceipt(run, operationId, receipt) {
   const digest = hash(receipt);
   if (!op.receiptHistory.some(x => x.digest === digest)) op.receiptHistory.push({ digest, receipt });
   if (op.state === 'forwarded') return { operation: op, confirmed: true, forwarded: true };
+  // A start Edict judged not started from Orca's task list, whose receipt still came: the worker runs after all, so the
+  // judgement is undone and the member binds as usual; a queue entry put back for it is taken again.
+  // shortcut: a duty delegated again in between would then have two workers. startWait judges only after the caller's
+  // worker-start call has ended, after which Orca does not create the task, so this needs Orca itself to misbehave.
+  if (op.state === 'refused' && op.resolution?.by === 'edict' && receipt.dispatchId) {
+    op.state = 'submitted'; delete op.effectsApplied; op.overturned = op.resolution; delete op.resolution;
+    if (run.members[op.memberId]) run.members[op.memberId].retired = false;
+    const entry = op.queueId && (run.queue || []).find(q => q.id === op.queueId);
+    if (entry && ['queued', 'offered'].includes(entry.state)) Object.assign(entry, { state: 'started', startedAt: new Date().toISOString() });
+  }
   const message = run.messages.find(x => x.id === operationId);
   const normalized = { ...receipt };
   if (!Object.hasOwn(normalized, 'messageId') && receipt.message?.id) normalized.messageId = receipt.message.id;
@@ -1116,7 +1167,7 @@ export class Workflow {
       if (position === 'head') {
         const allowed = bootstrap || actor.role === 'zhongshu' && ['menxia', 'shangshu'].includes(role) || actor.role === 'menxia' && role === 'shangshu' || actor.role === 'shangshu' && departments.includes(role);
         if (!allowed) fail('禁止越級建立省部頭領');
-      } else if (actor.position !== 'head' || actor.role !== role) fail('只能建立自己省部的執行代理');
+      } else if (!mayDelegate(actor, role)) fail('只能建立自己省部的執行代理；尚書可直接派六部執行代理');
       if (!bootstrap && role !== 'zhongshu' && (!item || !item.plan)) fail('必須有中書送審方案');
       if (!bootstrap && !['zhongshu', 'menxia'].includes(role) && !approval(run, item)) fail('缺少門下對目前方案的正式核可');
       if (item && actor.scopes[0] !== '*' && !actor.scopes.includes(work)) fail('頭領沒有此工作項目的委派');
@@ -1138,8 +1189,8 @@ export class Workflow {
       // Writes and resources stay within the approved plan; reads are declarations used only for verification conflicts.
       if (item && (!subset(writes, item.plan?.writes || item.writes) || !resourceSubset(resources, item.plan?.resources || item.resources))) fail('委派超出已核可範圍（writes 或 resources）');
       const replaces = data.replaces ? run.operations[data.replaces] : null;
-      const sameDuty = replaces && !replaces.supersededBy && replaces.actorId === actor.id && replaces.work === work && replaces.generation === item?.generation && replaces.revision === item?.revision && replaces.role === role && replaces.position === position && replaces.phase === phase;
-      const refusedNoEffect = sameDuty && replaces.state === 'refused' && replaces.rawReceipt?.error?.data?.effectsApplied === false && subset(replaces.writes, writes) && subset(writes, replaces.writes) && subset(replaces.reads, reads) && subset(reads, replaces.reads) && subset(replaces.resources, resources) && subset(resources, replaces.resources) && JSON.stringify(replaces.extraReads || []) === JSON.stringify(extraReads);
+      const sameDuty = replaces && !replaces.supersededBy && currentHolder(run, replaces.actorId)?.id === actor.id && replaces.work === work && replaces.generation === item?.generation && replaces.revision === item?.revision && replaces.role === role && replaces.position === position && replaces.phase === phase;
+      const refusedNoEffect = sameDuty && replaces.state === 'refused' && (replaces.rawReceipt?.error?.data?.effectsApplied === false || replaces.resolution?.outcome === 'not-started') && subset(replaces.writes, writes) && subset(writes, replaces.writes) && subset(replaces.reads, reads) && subset(reads, replaces.reads) && subset(replaces.resources, resources) && subset(resources, replaces.resources) && JSON.stringify(replaces.extraReads || []) === JSON.stringify(extraReads);
       // A retry of an implementation attempt that ended without a successful delivery (for example the worker reported
       // its output failed self-review); it must be able to rewrite everything the failed attempt was allowed to write.
       const failedAttempt = sameDuty && position === 'executor' && phase === 'implementation' && replaces.state === 'settled' && !delivered(replaces) && subset(replaces.writes, writes);
@@ -1160,7 +1211,7 @@ export class Workflow {
       const op = { id: randomUUID(), requestId: randomUUID(), memberId: member.id, actorId: actor.id, role, position, runId, work: work || null, generation: item?.generation || 0,
         revision: item?.revision || 0, writes, reads, extraReads, resources, worktree, root, ...shape, settings, state: 'submitted', sequence: ++db.sequence,
         spec: text(data.spec, 'spec'), title: data.title === undefined ? null : displayText(text(data.title, 'title')),
-        phase, operationKind: 'start', replaces: replaces?.id || null, planDigest: item?.plan?.digest || null };
+        phase, operationKind: 'start', replaces: replaces?.id || null, planDigest: item?.plan?.digest || null, tagged: true, submittedAt: new Date().toISOString() };
       if (entry) op.queueId = entry.id;
       run.members[member.id] = member; run.operations[op.id] = op;
       if (op.phase === 'implementation') item.authors.push(member.id);
@@ -1218,7 +1269,7 @@ export class Workflow {
         generation: item?.generation || 0, revision: item?.revision || 0, writes: scope.writes, reads: scope.reads, extraReads: scope.extraReads || [], resources: scope.resources,
         worktree: scope.worktree, root: scope.root, ...shape, settings, state: 'submitted', sequence: ++db.sequence,
         spec: `${text(data.spec, 'spec')}\n\n${handover}`, title: previous?.title || null, phase: target.position === 'head' ? 'coordination' : previous.phase,
-        operationKind: 'replacement', replacesMember: target.id, supersedes: previous?.id || null, replaces: null, planDigest: item?.plan?.digest || null };
+        operationKind: 'replacement', replacesMember: target.id, supersedes: previous?.id || null, replaces: null, planDigest: item?.plan?.digest || null, tagged: true, submittedAt: new Date().toISOString() };
       run.members[member.id] = member; run.operations[op.id] = op;
       if (op.phase === 'implementation') item.authors.push(member.id);
       run.history.push({ action: 'replace', member: target.id, by: member.id, operation: op.id, settings, ...(revive ? { revive: true } : {}), ...(swap ? { swap: true } : {}), sequence: db.sequence, actor: actor.id, at: new Date().toISOString() });
@@ -1229,14 +1280,14 @@ export class Workflow {
   preflightStart(prepared, run) {
     if (prepared.existing) return;
     const op = prepared.operation;
-    preflightNative(startArgs(run.id, op.settings, { worktree: op.worktree, title: memberSummary(run, prepared.member).label }, op.requestId));
+    preflightNative(startArgs(run.id, op.settings, { worktree: op.worktree, title: taskTitle(memberSummary(run, prepared.member).label, op.memberId) }, op.requestId));
   }
   startPrepared(runId, prepared) {
     const op = prepared.operation;
     const spec = workerSpec(op.role, op.spec, this.run(runId).project, { position: op.position, session: this.session, runId, memberId: op.memberId, work: op.work || undefined, phase: op.phase, stateHome: home() });
     let receipt;
     try { receipt = nativeWithReceipt({ kind: 'start', session: this.session, runId, operationId: op.id, requestId: op.requestId },
-      () => this.runtime.start(runId, op.settings, spec, { worktree: op.worktree, title: memberSummary(this.run(runId), prepared.member).label }, op.requestId)); }
+      () => this.runtime.start(runId, op.settings, spec, { worktree: op.worktree, title: taskTitle(memberSummary(this.run(runId), prepared.member).label, op.memberId) }, op.requestId)); }
     catch (error) {
       transaction(db => {
         const run = getRun(db, this.session, runId), stored = run.operations[op.id];
@@ -1354,8 +1405,8 @@ export class Workflow {
     return result;
   }
   message(runId, targetId, work, body, forwardId, expectedGeneration, kind = 'handoff', relay = false, interrupt = false) {
-    if (!['handoff', 'report', 'revive', 'swap', 'slot'].includes(kind)) fail('訊息種類必須為 handoff 或 report');
-    const revive = kind === 'revive', swap = kind === 'swap', slot = kind === 'slot';
+    if (!['handoff', 'report', 'revive', 'swap', 'slot', 'lost'].includes(kind)) fail('訊息種類必須為 handoff 或 report');
+    const revive = kind === 'revive', swap = kind === 'swap', slot = kind === 'slot', lost = kind === 'lost';
     const prepared = this.mutate(runId, (run, actor, db, evidence) => {
       isHead(actor);
       // A replaced member's duties moved to its replacement, so a message to it goes to whoever holds them now.
@@ -1366,6 +1417,7 @@ export class Workflow {
       if (revive && (actor.id !== 'root' || !interruptedMembers(run).some(x => x.member.id === to))) fail('只有原對話可以叫回派工中斷的成員');
       // The root, as the one who arranged the swap, asks the member for its handover directly, like a revive.
       if (swap && (actor.id !== 'root' || !target.swap)) fail('只有原對話可以通知已安排換手的成員');
+      if (lost && (actor.id !== 'root' || !Object.values(run.operations).some(x => noEffect(x) && x.resolution?.outcome === 'not-started' && currentHolder(run, x.actorId)?.id === to))) fail('只有原對話可以通知派工未啟動的頭領');
       if (slot && (actor.id !== 'root' || !(run.queue || []).some(q => currentHolder(run, q.actorId)?.id === to && q.state === 'offered'))) fail('只有原對話可以通知已保留名額的頭領');
       const item = work ? itemFor(run, work) : null;
       if (kind !== 'report') controlAllowed(run, item);
@@ -1382,8 +1434,8 @@ export class Workflow {
         original.state = 'forwarding';
       }
       const route = source.position === 'head' && target.position === 'executor' && target.supervisor === source.id ||
-        target.position === 'head' && ({ taizi: ['zhongshu'], zhongshu: ['menxia', 'shangshu', 'taizi'], menxia: ['zhongshu', 'shangshu'], shangshu: ['zhongshu', 'menxia', ...departments] }[source.role] || (departments.includes(source.role) ? ['shangshu'] : [])).includes(target.role);
-      if (!route && !revive && !swap && !slot) fail('不允許此跨省部或越級交接');
+        target.position === 'head' && ({ taizi: ['zhongshu'], zhongshu: ['menxia', 'shangshu', 'taizi'], menxia: ['zhongshu', 'shangshu'], shangshu: ['zhongshu', 'menxia', ...departments] }[source.role] || departmentRoutes(source.role)).includes(target.role);
+      if (!route && !revive && !swap && !slot && !lost) fail('不允許此跨省部或越級交接');
       if (item && !revive && (!source.scopes.includes('*') && !source.scopes.includes(work) || !target.scopes.includes('*') && !target.scopes.includes(work))) fail('交接不屬於來源及目標的共同工作範圍');
       if (target.position === 'executor' && (!item || !approval(run, item))) fail('實作續辦缺少有效核可');
       const previous = Object.values(run.operations).findLast(x => x.memberId === target.id && ['accepted', 'settled'].includes(x.state));
@@ -1480,6 +1532,8 @@ export class Workflow {
         const current = this.run(runId), holder = currentHolder(current, original.to);
         const last = holder && Object.values(current.operations).filter(x => x.memberId === holder.id && x.dispatchId).sort((a, b) => a.sequence - b.sequence).at(-1);
         if (holder && (current.messages.find(x => x.id === last?.id)?.notSent || interruptedMembers(current).some(x => x.member.id === holder.id))) continue;
+        // An ended member waiting for its swap would be reopened with the old settings; the replacement gets it instead.
+        if (holder?.swap && !holder.swap.finishedAt && !holder.swap.refused && !busy(current, holder)) continue;
         attempted = true;
         try { this.forward(runId, messageId, true); }
         catch (failure) {
@@ -1510,7 +1564,7 @@ export class Workflow {
   }
   recover(runId, operationId) {
     const run = this.run(runId), actor = memberFor(run, this.runtime.identity(runId)), op = run.operations[operationId];
-    if (!mayRecover(run, actor, op)) fail('只能以原呼叫身分查核此操作；原發起者已結束時由 root 查核；不猜測或改 ID 重送');
+    if (!mayRecover(run, actor, op) && !(actor.id === 'root' && startCheckable(op))) fail('只能以原呼叫身分查核此操作；原發起者已結束時由 root 查核；不猜測或改 ID 重送');
     const request = this.runtime.request(op.requestId);
     const message = run.messages.find(x => x.id === operationId);
     const legacyCommand = /^(.+) orchestration send：spawnSync \1 ENAMETOOLONG；沒有改用其他 Orca 入口，也沒有重試$/u.exec(op.error || '')?.[1];
@@ -1522,6 +1576,7 @@ export class Workflow {
       message.body === op.spec && typeof message.body === 'string' &&
       legacyCommand && validId(legacyTarget) &&
       windowsCommandLength(legacyCommand, nativeArgs(sendArgs(runId, legacyTarget, message.body, op.requestId))) > 32767;
+    const startEvidence = startCheckable(op) && !startWait(run, op) && !['completed', 'pending'].includes(request?.state) ? this.startEvidence(runId, op) : null;
     const refusal = transaction(db => {
       const saved = getRun(db, this.session, runId), operation = saved.operations[operationId]; operation.recovery = request;
       const record = saved.messages.find(x => x.id === operationId);
@@ -1567,6 +1622,7 @@ export class Workflow {
     // (the follow-up Dispatch Orca delivered to) can bind the member without resending anything.
     if (!receipt && op.state === 'unknown' && op.receipt) receipt = op.receipt;
     if (receipt) return this.recordReceipt(runId, operationId, receipt);
+    if (startCheckable(op)) return this.recoverStart(runId, op, request, startEvidence);
     if (op.operationKind !== 'continuation' || !['unknown', 'submitted'].includes(op.state)) return { request, operationId, state: op.state, next: '原生結果尚未核對；保留占用，不重新派工' };
     // Orca binds a retried request to the caller's terminal pane, so after a restart or coordinator handoff the same
     // request ID is refused as request_mismatch. The Run mailbox is the native record of whether the send landed.
@@ -1579,6 +1635,43 @@ export class Workflow {
       : op.state !== 'unknown' ? '收件紀錄沒有這則訊息，但操作仍在送出中；稍後再 recover'
       : '收件紀錄完整且沒有這則訊息；確認後以 recover --resolve not-delivered --reason <依據> 解除占用';
     return { request, operationId, state: op.state, delivery, next };
+  }
+  // Orca's tasks that belong to the start's member, read before anything is written so a failed read changes nothing.
+  // The title tag is checked first in the concise list. Unless exactly one title matches, the full list is read before
+  // anything is judged: the member line Edict writes after the delegation text names the member exactly (quoted
+  // delegations only come before it), so a repeated tag, a cut title or a title Orca changed cannot mislead.
+  startEvidence(runId, op) {
+    const tag = memberTag(op.memberId);
+    let found = this.runtime.tasks(runId).filter(task => typeof task.title === 'string' && task.title.endsWith(tag));
+    if (found.length !== 1) found = this.runtime.tasks(runId, { full: true }).filter(task => specMember(task.spec, runId) === op.memberId);
+    const row = found.length === 1 ? this.runtime.workers(runId).find(x => x.taskId === found[0].id) : null;
+    return { found, row, tag };
+  }
+  // A start whose answer was lost: Orca's request record only answers its original caller, so Orca's task list decides.
+  // One matching task with a Dispatch means the start landed and that Dispatch is bound; no task, or a task without a
+  // Dispatch once the wait in startWait is over, means nothing runs, so the start is refused and its slot freed.
+  recoverStart(runId, op, request, evidence) {
+    const base = { request, operationId: op.id }, wait = startWait(this.run(runId), op);
+    if (wait) return { ...base, state: op.state, next: wait };
+    // The caller's own lookup says the request landed or still runs: the receipt, not the task list, settles it.
+    if (['completed', 'pending'].includes(request?.state)) return { ...base, state: op.state, next: `Orca 記錄此請求為 ${request.state}；保留占用，由原發起者 recover 核對收據` };
+    const { found, row, tag } = evidence ?? this.startEvidence(runId, op);
+    if (found.length > 1) return { ...base, state: op.state, next: `Orca 有 ${found.length} 個屬於此成員的任務；保留占用，請在原對話以 recover 核對` };
+    // worker-list names the worktree the same way a start receipt's worktree effect does (worktree show accepts both).
+    if (row) return this.recordReceipt(runId, op.id, { dispatchId: row.dispatchId, taskId: row.taskId, runId, source: 'orca-task-list',
+      ...(row.resource?.worktreeId ? { effects: [{ kind: 'worktree', id: row.resource.worktreeId }] } : {}) });
+    return transaction(db => {
+      const saved = getRun(db, this.session, runId), operation = saved.operations[op.id];
+      if (!['unknown', 'submitted'].includes(operation.state) || operation.dispatchId) fail('操作狀態已變更；重新 recover');
+      const evidenceText = found.length ? `Orca 建立了任務 ${found[0].id} 但沒有 Dispatch` : `Orca 任務清單沒有屬於成員 ${op.memberId} 的任務（標題 ${tag}）`;
+      const resolution = { outcome: 'not-started', by: 'edict', at: new Date().toISOString(), evidence: evidenceText, request };
+      Object.assign(operation, { state: 'refused', effectsApplied: false, resolution });
+      if (saved.members[operation.memberId]) saved.members[operation.memberId].retired = true;
+      restoreAfterRefusal(saved, operation);
+      return { ...base, state: 'refused', effectsApplied: false, resolution, notStarted: true, role: operation.role, position: operation.position,
+        work: operation.work, queued: !!operation.queueId, kind: operation.operationKind,
+        next: operation.queueId ? '沒有執行中的派工，已判定未啟動並釋放名額；排隊委派重新排隊' : '沒有執行中的派工，已判定未啟動並釋放名額；需要時由頭領重新委派' };
+    });
   }
   // Native mailbox rows that carry exactly this continuation: same target Dispatch, subject and body, not bound to another operation.
   deliveryEvidence(runId, op) {
@@ -1605,9 +1698,10 @@ export class Workflow {
   // Human settlement of an unknown continuation after recover checked the Run mailbox. delivered binds a mailbox row;
   // not-delivered requires a complete mailbox without the message, marks the send effect-free and reopens its forward.
   resolve(runId, operationId, { outcome, message, reason } = {}) {
-    if (!['delivered', 'not-delivered'].includes(outcome)) fail('--resolve 只接受 delivered 或 not-delivered');
     const run = this.run(runId), actor = memberFor(run, this.runtime.identity(runId)), op = run.operations[operationId];
     if (!mayRecover(run, actor, op)) fail('只能以原呼叫身分裁決此操作；原發起者已結束時由 root 裁決');
+    if (['start', 'replacement'].includes(op.operationKind)) fail('啟動操作由 recover 依 Orca 任務清單自動判定，不需人工裁決');
+    if (!['delivered', 'not-delivered'].includes(outcome)) fail('--resolve 只接受 delivered 或 not-delivered');
     if (op.operationKind !== 'continuation' || op.state !== 'unknown') fail('只有結果未知的訊息傳送可以人工裁決；先執行 recover');
     const request = this.runtime.request(op.requestId);
     if (request.state === 'completed') fail('Orca 已記錄此請求完成；改用 recover 核對收據');
@@ -1991,7 +2085,7 @@ export class Workflow {
   }
   enqueue(runId, role, work, data, reason) {
     const entry = this.mutate(runId, (run, actor, db) => {
-      if (actor.position !== 'head' || actor.role !== role) fail('只能建立自己省部的執行代理');
+      if (!mayDelegate(actor, role)) fail('只能建立自己省部的執行代理；尚書可直接派六部執行代理');
       run.queue ??= [];
       const entry = { id: randomUUID(), actorId: actor.id, role, work: work || null, phase: executorPhase(role, data), data, state: 'queued',
         queuedAt: new Date().toISOString(), sequence: ++db.sequence, reason };
@@ -2006,9 +2100,10 @@ export class Workflow {
   startQueued(runId, queueId) {
     const entry = (this.run(runId).queue || []).find(q => q.id === queueId);
     if (!entry) fail('佇列中沒有此委派');
-    try { return this.launch(runId, entry.role, 'executor', entry.work || undefined, { ...entry.data, queueId }); }
+    const notStarted = Object.values(this.run(runId).operations).findLast(x => x.queueId === queueId && x.state === 'refused' && x.resolution?.outcome === 'not-started' && !x.supersededBy);
+    try { return this.launch(runId, entry.role, 'executor', entry.work || undefined, { ...entry.data, queueId, ...(notStarted ? { replaces: notStarted.id } : {}) }); }
     catch (error) {
-      const op = Object.values(this.run(runId).operations).find(x => x.queueId === queueId);
+      const op = Object.values(this.run(runId).operations).findLast(x => x.queueId === queueId);
       if (op?.state === 'refused' && op.effectsApplied === false) this.mutate(runId, run => {
         const saved = run.queue.find(q => q.id === queueId);
         if (saved.state === 'started') Object.assign(saved, { state: 'offered', offeredAt: new Date().toISOString() });
@@ -2031,19 +2126,24 @@ export class Workflow {
   // then the item with the fewest executors at work, then the oldest.
   offerSlots(runId) {
     // Read first and write only when something changes: a write bumps the state sequence, which the taijian reads as progress.
-    if (!(this.run(runId).queue || []).some(q => ['queued', 'offered'].includes(q.state))) return [];
+    const waiting = run => (run.queue || []).some(q => ['queued', 'offered'].includes(q.state) ||
+      q.state === 'started' && Object.values(run.operations).findLast(x => x.queueId === q.id)?.state === 'refused');
+    if (!waiting(this.run(runId))) return [];
     const evidence = prepareCapacityEvidence(readDb(), runId, this.runtime), now = Date.now();
     const plan = db => {
       const run = getRun(db, this.session, runId), queue = run.queue || [];
       let changed = false;
+      const dropped = [];
       for (const q of queue) {
+        // A start whose result was unknown and later turned out refused gave its entry nothing: it waits again.
+        if (q.state === 'started' && Object.values(run.operations).findLast(x => x.queueId === q.id)?.state === 'refused') { Object.assign(q, { state: 'queued', order: ++db.sequence }); changed = true; }
         if (!['queued', 'offered'].includes(q.state)) continue;
         const head = currentHolder(run, q.actorId), item = q.work ? run.items[q.work] : null;
         if (head && head.id !== q.actorId && !head.retired) { q.actorId = head.id; changed = true; }
         if (!head || head.retired || run.cancelled || item && (item.done || item.cancelled)) { Object.assign(q, { state: 'dropped', droppedAt: new Date(now).toISOString(), droppedReason: '頭領已停用、Run 已取消或工作已結案' }); changed = true; }
         else if (q.state === 'offered' && !offerValid(q, now)) {
           q.expiredOffers = (q.expiredOffers || 0) + 1; changed = true;
-          if (q.expiredOffers >= MAX_EXPIRED) Object.assign(q, { state: 'dropped', droppedAt: new Date(now).toISOString(), droppedReason: `連續 ${MAX_EXPIRED} 次保留名額未啟動` });
+          if (q.expiredOffers >= MAX_EXPIRED) { Object.assign(q, { state: 'dropped', droppedAt: new Date(now).toISOString(), droppedReason: `連續 ${MAX_EXPIRED} 次保留名額未啟動` }); dropped.push({ id: q.id, actorId: q.actorId, role: q.role, work: q.work, phase: q.phase, dropped: q.droppedReason }); }
           else Object.assign(q, { state: 'queued', order: ++db.sequence });
         }
       }
@@ -2052,23 +2152,23 @@ export class Workflow {
       const reserved = Object.values(db.runs).flatMap(r => r.queue || []).filter(q => offerValid(q, now)).length;
       let free = executorLimit(db) - executors.size - reserved;
       const working = work => active.filter(x => x.position === 'executor' && x.runId === runId && x.work === work).length;
-      const rank = q => [['plan-review', 'verification'].includes(q.phase) ? 0 : q.phase === 'planning' ? 1 : 2, working(q.work), q.order ?? q.sequence];
-      const order = (a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
+      const rank = q => [q.expiredOffers ? 1 : 0, ['plan-review', 'verification'].includes(q.phase) ? 0 : q.phase === 'planning' ? 1 : 2, working(q.work), q.order ?? q.sequence];
+      const order = (a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3]; };
       const chosen = [];
-      for (const q of queue.filter(q => q.state === 'queued').sort(order)) {
+      for (const q of queue.filter(q => q.state === 'queued' && !(run.members[q.actorId]?.swap && !run.members[q.actorId].swap.finishedAt)).sort(order)) {
         if (free <= 0) break;
         q.state = 'offered'; q.offeredAt = new Date(now).toISOString(); free--; changed = true;
         chosen.push({ id: q.id, actorId: q.actorId, role: q.role, work: q.work, phase: q.phase });
       }
-      return { changed, chosen };
+      return { changed, chosen, dropped };
     };
     if (!plan(readDb()).changed) return [];
-    const offered = transaction(db => plan(db).chosen);
-    return offered.map(q => {
+    const { chosen: offered, dropped } = transaction(db => { const { chosen, dropped } = plan(db); return { chosen, dropped }; });
+    return [...dropped, ...offered.map(q => {
       const body = `執行者名額已保留給你的排隊委派 ${q.id}（${q.role}${q.work ? ` ${q.work}` : ''}，${q.phase}），保留 ${OFFER_MS / 60000} 分鐘。請執行 edict queue start ${q.id} --run ${runId} --session <ID> 啟動；不再需要時執行 edict queue cancel ${q.id} --run ${runId} --session <ID>。逾時未啟動時名額讓給下一筆、此委派排到隊尾，連續 ${MAX_EXPIRED} 次逾時即移出佇列。`;
       try { const sent = this.message(runId, q.actorId, undefined, body, undefined, undefined, 'slot'); return { ...q, notice: sent.state }; }
       catch (error) { return { ...q, notice: 'failed', error: error.message }; }
-    });
+    })];
   }
   // Members named by ID or role key (a role key means its current head); heads: every current head below the root.
   swapTargets(runId, names = [], { heads = false } = {}) {
@@ -2092,14 +2192,17 @@ export class Workflow {
     if (cancel) return { members: this.mutate(runId, run => memberIds.map(id => {
       const m = run.members[id];
       if (!m?.swap || m.swap.finishedAt || m.retired) return { memberId: id, state: 'none' };
+      if (Object.values(run.operations).some(op => op.memberId === id && op.stopRequested && op.state !== 'settled')) fail(`成員 ${id} 的停止已送出 Orca，不能取消換手；等停止確認後由 relay 換手`);
       delete m.swap; return { memberId: id, state: 'cancelled' };
     })), next: '已取消尚未完成的換手安排；已啟動的新成員不受影響' };
     this.mutate(runId, run => {
       for (const id of memberIds) {
         const m = run.members[id];
         if (!m || m.retired) fail(`成員 ${id} 不存在或已停用`);
-        m.swap = { requestedAt: new Date().toISOString(), interrupt, force };
-        if (force) for (const op of Object.values(run.operations)) if (op.memberId === id && op.state === 'accepted' && op.dispatchId) op.stopRequested = true;
+        let stopped = false;
+        if (force) for (const op of Object.values(run.operations)) if (op.memberId === id && op.state === 'accepted' && op.dispatchId) { op.stopRequested = true; stopped = true; }
+        // force means "a stop cut this member's work short"; a member with nothing running had nothing cut short.
+        m.swap = { requestedAt: new Date().toISOString(), interrupt, force: stopped };
       }
     });
     const stops = force ? this.drainStops(runId) : [];
@@ -2126,6 +2229,7 @@ export class Workflow {
       const run = this.run(runId), member = run.members[id];
       if (!member.swap || member.swap.finishedAt || member.retired) continue;
       const row = { memberId: id, role: member.role, position: member.position };
+      if (member.swap.refused) { rows.push({ ...row, state: 'blocked', error: `Orca 拒絕啟動新成員：${member.swap.refused}；修正設定後再執行 team swap` }); continue; }
       // A replacement already started (or with an unknown start) must not be started twice.
       const pending = Object.values(run.operations).find(x => x.replacesMember === id && x.state !== 'refused');
       if (pending) { rows.push({ ...row, state: pending.state === 'unknown' ? 'unknown' : 'started', replacement: pending.memberId }); continue; }
@@ -2136,7 +2240,8 @@ export class Workflow {
       }
       // An executor that ended on its own finished its delegation; later delegations use the new settings, and
       // redoing this one would discard its delivery. Only a force-stopped executor has work left for a successor.
-      if (member.position === 'executor' && !member.swap.force) {
+      const last = Object.values(run.operations).filter(x => x.memberId === id && x.dispatchId).sort((a, b) => a.sequence - b.sequence).at(-1);
+      if (member.position === 'executor' && !member.swap.force && !(last?.interrupted && !last.result)) {
         this.mutate(runId, saved => { saved.members[id].swap.finishedAt = new Date().toISOString(); }, { active: false });
         rows.push({ ...row, state: 'finished' });
         continue;
@@ -2147,7 +2252,8 @@ export class Workflow {
         const started = this.replace(runId, id, { spec: SWAP_SPEC, generation }, { swap: true });
         rows.push({ ...row, state: started.confirmed === false ? 'unknown' : 'started', replacement: started.member?.id || null });
       } catch (error) {
-        const started = Object.values(this.run(runId).operations).find(x => x.replacesMember === id && x.state !== 'refused');
+        const ops = Object.values(this.run(runId).operations), started = ops.find(x => x.replacesMember === id && x.state !== 'refused');
+        if (!started && ops.some(x => x.replacesMember === id && x.state === 'refused')) this.mutate(runId, saved => { saved.members[id].swap.refused = error.message; }, { active: false });
         rows.push({ ...row, state: started ? 'unknown' : 'blocked', error: error.message, ...(started ? { replacement: started.memberId } : {}) });
       }
     }
@@ -2157,12 +2263,20 @@ export class Workflow {
   // them. recover only reads Orca's records by request ID and the mailbox, so the root runs it once for each.
   orphans(runId) {
     const run = this.run(runId);
-    return Object.values(run.operations).filter(op => op.state === 'unknown' && op.actorId && op.actorId !== 'root' && mayRecover(run, run.members.root, op));
+    return Object.values(run.operations).filter(op => startCheckable(op) ? !startWait(run, op)
+      : op.state === 'unknown' && op.actorId && op.actorId !== 'root' && mayRecover(run, run.members.root, op));
+  }
+  // Tells the head whose delegation was judged not started to delegate it again; false when it cannot be reached.
+  notifyLost(runId, row) {
+    if (row.actorId === 'root' || row.kind !== 'start') return false;
+    const body = `你的委派 ${row.operationId}（${row.role}${row.work ? ` ${row.work}` : ''}）啟動回應遺失，依 Orca 任務清單判定未啟動，已釋放名額。仍需要時以相同範圍 delegate 並加上 "replaces":"${row.operationId}"；工作項目在補派前無法驗收。`;
+    try { return this.message(runId, row.actorId, undefined, body, undefined, undefined, 'lost').state !== 'refused'; } catch { return false; }
   }
   recoverOrphans(runId, { skip = () => false } = {}) {
     return this.orphans(runId).filter(op => !skip(op.id)).map(op => {
-      try { const result = this.recover(runId, op.id); return { operationId: op.id, actorId: op.actorId, state: result.state ?? this.run(runId).operations[op.id].state, next: result.next || null }; }
-      catch (error) { return { operationId: op.id, actorId: op.actorId, state: 'error', error: error.message }; }
+      const row = { operationId: op.id, actorId: op.actorId, kind: op.operationKind, role: op.role, work: op.work || null, queued: !!op.queueId };
+      try { const result = this.recover(runId, op.id); return { ...row, state: result.state ?? this.run(runId).operations[op.id].state, next: result.next || null, notStarted: !!result.notStarted }; }
+      catch (error) { return { ...row, state: 'error', error: error.message, nativeFailure: !!error.nativeFailure || error.code === 'EDICT_LOCK_BUSY' }; }
     });
   }
   drainStops(runId) {
