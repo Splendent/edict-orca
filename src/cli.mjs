@@ -8,7 +8,7 @@ import { configure } from './configure.mjs';
 import { dispatchArgs, taskArgs, continueArgs, orcaCommand, runOrca, printResult } from './orca.mjs';
 import { ROOT, home, atomicJSON, activate, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
 import { updateInstallation } from './update.mjs';
-import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard } from './workflow.mjs';
+import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
 import { renderBoard } from './board.mjs';
 import { runRelay } from './relay.mjs';
 import { quietCodexStartup } from './agent-config.mjs';
@@ -85,6 +85,8 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
      hooks-review、approval、menu-prompt、native-failed（Orca 已判定失敗）與 idle；
      --unstick 只對 liveness=live 且沒有提示的 draft 送出一個 CR，不重送提示內容；其他發現只回報）
   edict team replace <成員ID> --run <RunID> --spec-file <JSON|-> --session <ID>
+  edict limits [--executors N] --session <ID>                             查看或設定本機同時工作的執行者上限（預設 6）
+  edict queue start <佇列ID> --run <RunID> --session <ID>                 啟動已保留名額的排隊委派
   edict team swap <成員ID|角色>[,...] | --heads --run <RunID> [--agent A] [--model M] [--effort E] [--now | --force] --session <ID>
     （僅直接上級；原成員須已結束。新成員沿用原職務與範圍，使用目前角色設定，例如 config set 換代理後）
   edict revive --run <RunID> --session <ID>
@@ -192,7 +194,7 @@ export async function main(argv) {
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
     'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, full: { type: 'boolean' },
-    now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, to: { type: 'string' },
+    now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, to: { type: 'string' }, executors: { type: 'string' },
   } });
   const [command, sub, role] = positionals;
   if (options.version) {
@@ -226,7 +228,7 @@ export async function main(argv) {
   };
   if (!allowed[command]) throw new Error(`未知命令：${command}；執行 edict help`);
   for (const key of Object.keys(options)) if (!allowed[command].includes(key)) throw new Error(`${command} 不接受 --${key}`);
-  if (positionals.length > (['config', 'team'].includes(command) ? 3 : ['dispatch','task-create','continue','run','work','review','control','delegate','handoff','remind'].includes(command) ? 2 : 1)) throw new Error('多餘的命令參數');
+  if (positionals.length > (['config', 'team', 'queue'].includes(command) ? 3 : ['dispatch','task-create','continue','run','work','review','control','delegate','handoff','remind'].includes(command) ? 2 : 1)) throw new Error('多餘的命令參數');
   if (command === 'roles') { for (const [key, info] of Object.entries(ROLES)) console.log(`${key}\t${info.name}\t${info.duty}`); return 0; }
   if (command === 'update') {
     const supplied = options.session || process.env.EDICT_SESSION_ID || (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : null);
@@ -295,6 +297,12 @@ export async function main(argv) {
     state.config = settings(state.config, role, options);
     writeSession(state);
     print({ session: id, active: state.active, role, position: options.position || null, ...(options.position ? resolveSettings(state.config, role, options.position) : state.config.roles[role]), note: '僅影響此對話下一次啟動的 worker，不更換執行中的模型。' });
+    return 0;
+  }
+  if (command === 'limits') {
+    if (options.executors === undefined) { print(capacityLimits()); return 0; }
+    assertWorkflowOwner(id);
+    print({ ...setExecutorLimit(options.executors), note: '適用於此 EDICT_HOME 的所有 Run，下一次派工即生效；執行中的成員不受影響。' });
     return 0;
   }
   if (command === 'doctor') return doctor(id);
@@ -382,6 +390,12 @@ export async function main(argv) {
     }
     if (sub !== 'ensure' || !role) throw new Error('用法：team ensure <角色> --spec-file <JSON>');
     const result = workflow.launch(options.run, role, 'head', options.work, input());
+    print(result); return result.confirmed === false ? 1 : 0;
+  }
+  if (command === 'queue') {
+    if (sub === 'list') { print((workflow.run(options.run).queue || []).filter(q => options.all || ['queued', 'offered'].includes(q.state))); return 0; }
+    if (sub !== 'start' || !role) throw new Error('用法：queue start <佇列ID> --run <RunID> --session <ID>｜queue list --run <RunID> [--all]');
+    const result = workflow.startQueued(options.run, role);
     print(result); return result.confirmed === false ? 1 : 0;
   }
   if (command === 'delegate') {

@@ -144,7 +144,7 @@ edict work plan --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001
 - 輸出可拆成互不重疊的檔案或模組，且能分別驗收時，拆給不同 executor；同一份檔案只能有一位作者。
 - 只派一位 executor 時，分工表寫明理由，例如輸出是單一檔案且各段互相引用、總量小到拆分的整合成本高於平行節省的時間。
 - 需要合併多份輸出時，另列一個整合子工作，相依所有被合併的子工作。
-- 目前共用 EDICT_HOME 同時最多 3 位 executor；超過時分工表標示批次順序，不因名額而合併成單一作者。
+- 共用 EDICT_HOME 同時工作的 executor 上限由 `edict limits` 設定（預設 6）；名額已滿的委派自動排隊，不因名額而合併成單一作者。
 
 中書以 team send 把方案交給既有門下審查：
 
@@ -206,6 +206,8 @@ edict team ensure bingbu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --w
 edict team ensure xingbu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-head-work.json
 ```
 
+尚書只為分工表中有子工作的部門 `team ensure` 頭領；沒有分配到工作的部門不建立頭領。部門頭領已存在時，ensure 只把新工作項目加入其範圍，不另開頭領。
+
 兵部頭領用 `/tmp/edict-implementation.json` 建立 executor：
 
 ```json
@@ -229,7 +231,7 @@ edict delegate bingbu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work
 
 delegate 的 spec 須寫明執行代理可自行決定的事項，例如核可方案與既定標準範圍內的實作細節、命名、測試方式與檔案內部結構，執行代理據此直接完成，不逐項回問。原生 ask 只用於需要授權（超出 writes、resources 或核可方案）或需求取捨（需求互相衝突、驗收條件無法同時滿足）的情況；其餘疑問依 spec 與方案自行判斷，並在成果報告中說明所做的決定。
 
-尚書依方案分工表把子工作交給對應部門，部門頭領為每個標示「可並行」的子工作各 `delegate` 一位 executor，同一輪全部送出後再結束當輪，不等前一位完成才派下一位；每份委派的 title、writes 取自分工表該列；reads 可列需求授權內任何需要查閱的範圍；需要互斥資源（port、`git:`）時在委派的 resources 明列，省略即不占用。「需排隊」的子工作在其相依完成或衝突解除後再派。工具因名額已滿拒絕時，等在途 executor 結束後派下一批，不把剩餘子工作併給已在執行的 executor。planning 只屬中書 executor；plan-review／verification 屬門下；coordination 屬尚書；部門 executor 使用 implementation 或 verification。verification 及管理角色沒有專案寫入授權；中書、門下與尚書不能用 implementation 冒充交付。
+尚書依方案分工表把子工作交給對應部門，部門頭領為每個標示「可並行」的子工作各 `delegate` 一位 executor，同一輪全部送出後再結束當輪，不等前一位完成才派下一位；每份委派的 title、writes 取自分工表該列；reads 可列需求授權內任何需要查閱的範圍；需要互斥資源（port、`git:`）時在委派的 resources 明列，省略即不占用。「需排隊」的子工作在其相依完成或衝突解除後再派。名額已滿時 delegate 回傳 `queued: true` 與佇列 ID：不要重送同一委派，繼續處理其他事；收到名額保留通知後執行 `edict queue start <佇列ID> --run <RunID> --session <ID>`。不把剩餘子工作併給已在執行的 executor。planning 只屬中書 executor；plan-review／verification 屬門下；coordination 屬尚書；部門 executor 使用 implementation 或 verification。verification 及管理角色沒有專案寫入授權；中書、門下與尚書不能用 implementation 冒充交付。
 
 ## 成員換手（team replace）
 

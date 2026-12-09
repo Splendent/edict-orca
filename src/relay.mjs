@@ -190,6 +190,14 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
         }
       } catch (error) { roundError('orphan', error); }
       if (controller.signal.aborted) break;
+      // Queued delegations: keep free executor slots for the most urgent ones and tell their heads to start them.
+      try {
+        for (const row of workflow.offerSlots(runId)) {
+          emit({ type: 'slot', ...row });
+          if (row.notice === 'failed') alert('slot', `${row.id}\n${row.error}`, `排隊委派 ${row.id}（${row.role}${row.work ? ` ${row.work}` : ''}）已保留名額，但通知頭領失敗：${row.error}。名額保留 15 分鐘後會讓給下一筆。`);
+        }
+      } catch (error) { roundError('slot', error); }
+      if (controller.signal.aborted) break;
       // Swaps the root arranged: each member is replaced with the current settings once it has ended.
       try {
         for (const row of workflow.swapDue(runId)) {

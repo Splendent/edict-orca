@@ -164,6 +164,8 @@ edict config set bingbu --session "$EDICT_SESSION_ID" --position executor --agen
 edict config set bingbu --session "$EDICT_SESSION_ID" --position executor --inherit
 ```
 
+同時工作的執行者（實際動手的成員，不含頭領）上限預設 6，適用於共用同一 EDICT_HOME 的所有 Run，可隨時以 `edict limits --executors <N> --session <ID>` 調整，下一次派工即生效。名額已滿的委派會排隊，relay 在名額空出時依優先順序（審查優先）通知頭領以 `edict queue start <佇列ID>` 啟動。
+
 要讓執行中的成員改用新模型，用一個命令安排換手：
 
 ```sh
