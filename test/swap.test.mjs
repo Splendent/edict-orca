@@ -262,3 +262,47 @@ test('review: a swap can be cancelled before it happens', t => {
   assert.deepEqual(f.w.swapDue('run-test'), []);
   assert.notEqual(f.w.run('run-test').members[f.bingbu.id].retired, true);
 });
+
+test('review: --force on an executor that already delivered finishes the swap instead of redoing it', t => {
+  const f = fixture(t), started = f.launch('W-001', { writes: ['src/a.txt'], reads: [] });
+  const file = path.join(f.project, 'src/a.txt'); fs.writeFileSync(file, 'v1');
+  f.as(started.member); f.w.result('run-test', started.operation.id, { files: [file] });
+  settle(f, started.member.dispatchId);
+  f.root();
+  const starts = f.runtime.calls.filter(x => x.settings).length;
+  assert.equal(f.w.swap('run-test', [started.member.id], { force: true }).members[0].state, 'finished');
+  assert.equal(f.runtime.calls.filter(x => x.settings).length, starts);
+});
+
+test('review: a swap whose force stop was sent cannot be cancelled', t => {
+  const f = fixture(t), started = f.launch('W-001', { writes: ['src/a.txt'], reads: [] });
+  f.root();
+  f.runtime.stop = () => { throw new Error('no answer'); };
+  f.w.swap('run-test', [started.member.id], { force: true });
+  assert.throws(() => f.w.swap('run-test', [started.member.id], { cancel: true }), /不能取消/);
+});
+
+test('review: a replacement Orca refuses is reported, then not retried until the root swaps again', t => {
+  const f = fixture(t); interrupting(f);
+  settle(f, f.bingbu.dispatchId);
+  f.root();
+  const start = f.runtime.start;
+  let attempts = 0;
+  f.runtime.start = () => { attempts++; throw Object.assign(new Error('unknown model'), { receipt: { ok: false, error: { data: { effectsApplied: false } } } }); };
+  assert.equal(f.w.swap('run-test', [f.bingbu.id]).members[0].state, 'blocked');
+  assert.equal(f.w.swapDue('run-test')[0].state, 'blocked');
+  assert.equal(attempts, 1);
+  f.runtime.start = start;
+  assert.equal(f.w.swap('run-test', [f.bingbu.id]).members[0].state, 'started');
+});
+
+test('review: a swapped executor whose turn was cut off without a delivery is replaced, not reported finished', t => {
+  const f = fixture(t), started = f.launch('W-001', { writes: ['src/a.txt'], reads: [] });
+  f.root();
+  f.w.swap('run-test', [started.member.id]);
+  settle(f, started.member.dispatchId);
+  f.w.mutate('run-test', run => { run.operations[started.operation.id].interrupted = { stage: 'terminal_missing' }; });
+  const [row] = f.w.swapDue('run-test');
+  assert.equal(row.state, 'started');
+  assert.ok(row.replacement);
+});

@@ -1138,7 +1138,7 @@ export class Workflow {
       // Writes and resources stay within the approved plan; reads are declarations used only for verification conflicts.
       if (item && (!subset(writes, item.plan?.writes || item.writes) || !resourceSubset(resources, item.plan?.resources || item.resources))) fail('委派超出已核可範圍（writes 或 resources）');
       const replaces = data.replaces ? run.operations[data.replaces] : null;
-      const sameDuty = replaces && !replaces.supersededBy && replaces.actorId === actor.id && replaces.work === work && replaces.generation === item?.generation && replaces.revision === item?.revision && replaces.role === role && replaces.position === position && replaces.phase === phase;
+      const sameDuty = replaces && !replaces.supersededBy && currentHolder(run, replaces.actorId)?.id === actor.id && replaces.work === work && replaces.generation === item?.generation && replaces.revision === item?.revision && replaces.role === role && replaces.position === position && replaces.phase === phase;
       const refusedNoEffect = sameDuty && replaces.state === 'refused' && replaces.rawReceipt?.error?.data?.effectsApplied === false && subset(replaces.writes, writes) && subset(writes, replaces.writes) && subset(replaces.reads, reads) && subset(reads, replaces.reads) && subset(replaces.resources, resources) && subset(resources, replaces.resources) && JSON.stringify(replaces.extraReads || []) === JSON.stringify(extraReads);
       // A retry of an implementation attempt that ended without a successful delivery (for example the worker reported
       // its output failed self-review); it must be able to rewrite everything the failed attempt was allowed to write.
@@ -1480,6 +1480,8 @@ export class Workflow {
         const current = this.run(runId), holder = currentHolder(current, original.to);
         const last = holder && Object.values(current.operations).filter(x => x.memberId === holder.id && x.dispatchId).sort((a, b) => a.sequence - b.sequence).at(-1);
         if (holder && (current.messages.find(x => x.id === last?.id)?.notSent || interruptedMembers(current).some(x => x.member.id === holder.id))) continue;
+        // An ended member waiting for its swap would be reopened with the old settings; the replacement gets it instead.
+        if (holder?.swap && !holder.swap.finishedAt && !holder.swap.refused && !busy(current, holder)) continue;
         attempted = true;
         try { this.forward(runId, messageId, true); }
         catch (failure) {
@@ -1605,9 +1607,10 @@ export class Workflow {
   // Human settlement of an unknown continuation after recover checked the Run mailbox. delivered binds a mailbox row;
   // not-delivered requires a complete mailbox without the message, marks the send effect-free and reopens its forward.
   resolve(runId, operationId, { outcome, message, reason } = {}) {
-    if (!['delivered', 'not-delivered'].includes(outcome)) fail('--resolve 只接受 delivered 或 not-delivered');
     const run = this.run(runId), actor = memberFor(run, this.runtime.identity(runId)), op = run.operations[operationId];
     if (!mayRecover(run, actor, op)) fail('只能以原呼叫身分裁決此操作；原發起者已結束時由 root 裁決');
+    if (['start', 'replacement'].includes(op.operationKind)) return this.resolveStart(runId, operationId, { outcome, message, reason, actor });
+    if (!['delivered', 'not-delivered'].includes(outcome)) fail('--resolve 只接受 delivered 或 not-delivered');
     if (op.operationKind !== 'continuation' || op.state !== 'unknown') fail('只有結果未知的訊息傳送可以人工裁決；先執行 recover');
     const request = this.runtime.request(op.requestId);
     if (request.state === 'completed') fail('Orca 已記錄此請求完成；改用 recover 核對收據');
@@ -1642,6 +1645,25 @@ export class Workflow {
       }
       return { operationId, state: 'refused', effectsApplied: false, resolution,
         next: reopened ? '原訊息已改回待轉送；relay 或 team forward 會以新的請求 ID 送出' : '已標為未送出並解除占用；需要時重新傳送' };
+    });
+  }
+  // A start Orca never confirmed holds an executor slot and blocks its caller's replacement; recover cannot settle it
+  // when Orca kept no record of the request. The human checks Orca's worker list and settles it as not started.
+  resolveStart(runId, operationId, { outcome, message, reason, actor }) {
+    if (outcome !== 'not-started') fail('啟動操作只接受 --resolve not-started');
+    if (message) fail('not-started 不接受 --message');
+    const why = text(reason, 'reason');
+    const request = this.runtime.request(this.run(runId).operations[operationId].requestId);
+    if (request.state === 'completed') fail('Orca 已記錄此請求完成；改用 recover 核對收據');
+    return transaction(db => {
+      const saved = getRun(db, this.session, runId), operation = saved.operations[operationId];
+      if (operation.state !== 'unknown' || operation.dispatchId) fail('只有沒有 Dispatch 的未知啟動可以裁決為未啟動；先執行 recover');
+      const resolution = { outcome, reason: why, by: actor.id, at: new Date().toISOString(), request };
+      Object.assign(operation, { state: 'refused', effectsApplied: false, resolution });
+      if (saved.members[operation.memberId]) saved.members[operation.memberId].retired = true;
+      restoreAfterRefusal(saved, operation);
+      return { operationId, state: 'refused', effectsApplied: false, resolution,
+        next: '已標為未啟動並解除占用；排隊委派會重新排隊，其他委派需要時重新送出' };
     });
   }
   // Records native worker rows and settles operations whose execution natively ended. Returns the operations that
@@ -2008,7 +2030,7 @@ export class Workflow {
     if (!entry) fail('佇列中沒有此委派');
     try { return this.launch(runId, entry.role, 'executor', entry.work || undefined, { ...entry.data, queueId }); }
     catch (error) {
-      const op = Object.values(this.run(runId).operations).find(x => x.queueId === queueId);
+      const op = Object.values(this.run(runId).operations).findLast(x => x.queueId === queueId);
       if (op?.state === 'refused' && op.effectsApplied === false) this.mutate(runId, run => {
         const saved = run.queue.find(q => q.id === queueId);
         if (saved.state === 'started') Object.assign(saved, { state: 'offered', offeredAt: new Date().toISOString() });
@@ -2036,14 +2058,17 @@ export class Workflow {
     const plan = db => {
       const run = getRun(db, this.session, runId), queue = run.queue || [];
       let changed = false;
+      const dropped = [];
       for (const q of queue) {
+        // A start whose result was unknown and later turned out refused gave its entry nothing: it waits again.
+        if (q.state === 'started' && Object.values(run.operations).findLast(x => x.queueId === q.id)?.state === 'refused') { Object.assign(q, { state: 'queued', order: ++db.sequence }); changed = true; }
         if (!['queued', 'offered'].includes(q.state)) continue;
         const head = currentHolder(run, q.actorId), item = q.work ? run.items[q.work] : null;
         if (head && head.id !== q.actorId && !head.retired) { q.actorId = head.id; changed = true; }
         if (!head || head.retired || run.cancelled || item && (item.done || item.cancelled)) { Object.assign(q, { state: 'dropped', droppedAt: new Date(now).toISOString(), droppedReason: '頭領已停用、Run 已取消或工作已結案' }); changed = true; }
         else if (q.state === 'offered' && !offerValid(q, now)) {
           q.expiredOffers = (q.expiredOffers || 0) + 1; changed = true;
-          if (q.expiredOffers >= MAX_EXPIRED) Object.assign(q, { state: 'dropped', droppedAt: new Date(now).toISOString(), droppedReason: `連續 ${MAX_EXPIRED} 次保留名額未啟動` });
+          if (q.expiredOffers >= MAX_EXPIRED) { Object.assign(q, { state: 'dropped', droppedAt: new Date(now).toISOString(), droppedReason: `連續 ${MAX_EXPIRED} 次保留名額未啟動` }); dropped.push({ id: q.id, actorId: q.actorId, role: q.role, work: q.work, phase: q.phase, dropped: q.droppedReason }); }
           else Object.assign(q, { state: 'queued', order: ++db.sequence });
         }
       }
@@ -2052,23 +2077,23 @@ export class Workflow {
       const reserved = Object.values(db.runs).flatMap(r => r.queue || []).filter(q => offerValid(q, now)).length;
       let free = executorLimit(db) - executors.size - reserved;
       const working = work => active.filter(x => x.position === 'executor' && x.runId === runId && x.work === work).length;
-      const rank = q => [['plan-review', 'verification'].includes(q.phase) ? 0 : q.phase === 'planning' ? 1 : 2, working(q.work), q.order ?? q.sequence];
-      const order = (a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
+      const rank = q => [q.expiredOffers ? 1 : 0, ['plan-review', 'verification'].includes(q.phase) ? 0 : q.phase === 'planning' ? 1 : 2, working(q.work), q.order ?? q.sequence];
+      const order = (a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3]; };
       const chosen = [];
-      for (const q of queue.filter(q => q.state === 'queued').sort(order)) {
+      for (const q of queue.filter(q => q.state === 'queued' && !(run.members[q.actorId]?.swap && !run.members[q.actorId].swap.finishedAt)).sort(order)) {
         if (free <= 0) break;
         q.state = 'offered'; q.offeredAt = new Date(now).toISOString(); free--; changed = true;
         chosen.push({ id: q.id, actorId: q.actorId, role: q.role, work: q.work, phase: q.phase });
       }
-      return { changed, chosen };
+      return { changed, chosen, dropped };
     };
     if (!plan(readDb()).changed) return [];
-    const offered = transaction(db => plan(db).chosen);
-    return offered.map(q => {
+    const { chosen: offered, dropped } = transaction(db => { const { chosen, dropped } = plan(db); return { chosen, dropped }; });
+    return [...dropped, ...offered.map(q => {
       const body = `執行者名額已保留給你的排隊委派 ${q.id}（${q.role}${q.work ? ` ${q.work}` : ''}，${q.phase}），保留 ${OFFER_MS / 60000} 分鐘。請執行 edict queue start ${q.id} --run ${runId} --session <ID> 啟動；不再需要時執行 edict queue cancel ${q.id} --run ${runId} --session <ID>。逾時未啟動時名額讓給下一筆、此委派排到隊尾，連續 ${MAX_EXPIRED} 次逾時即移出佇列。`;
       try { const sent = this.message(runId, q.actorId, undefined, body, undefined, undefined, 'slot'); return { ...q, notice: sent.state }; }
       catch (error) { return { ...q, notice: 'failed', error: error.message }; }
-    });
+    })];
   }
   // Members named by ID or role key (a role key means its current head); heads: every current head below the root.
   swapTargets(runId, names = [], { heads = false } = {}) {
@@ -2092,14 +2117,17 @@ export class Workflow {
     if (cancel) return { members: this.mutate(runId, run => memberIds.map(id => {
       const m = run.members[id];
       if (!m?.swap || m.swap.finishedAt || m.retired) return { memberId: id, state: 'none' };
+      if (Object.values(run.operations).some(op => op.memberId === id && op.stopRequested && op.state !== 'settled')) fail(`成員 ${id} 的停止已送出 Orca，不能取消換手；等停止確認後由 relay 換手`);
       delete m.swap; return { memberId: id, state: 'cancelled' };
     })), next: '已取消尚未完成的換手安排；已啟動的新成員不受影響' };
     this.mutate(runId, run => {
       for (const id of memberIds) {
         const m = run.members[id];
         if (!m || m.retired) fail(`成員 ${id} 不存在或已停用`);
-        m.swap = { requestedAt: new Date().toISOString(), interrupt, force };
-        if (force) for (const op of Object.values(run.operations)) if (op.memberId === id && op.state === 'accepted' && op.dispatchId) op.stopRequested = true;
+        let stopped = false;
+        if (force) for (const op of Object.values(run.operations)) if (op.memberId === id && op.state === 'accepted' && op.dispatchId) { op.stopRequested = true; stopped = true; }
+        // force means "a stop cut this member's work short"; a member with nothing running had nothing cut short.
+        m.swap = { requestedAt: new Date().toISOString(), interrupt, force: stopped };
       }
     });
     const stops = force ? this.drainStops(runId) : [];
@@ -2126,6 +2154,7 @@ export class Workflow {
       const run = this.run(runId), member = run.members[id];
       if (!member.swap || member.swap.finishedAt || member.retired) continue;
       const row = { memberId: id, role: member.role, position: member.position };
+      if (member.swap.refused) { rows.push({ ...row, state: 'blocked', error: `Orca 拒絕啟動新成員：${member.swap.refused}；修正設定後再執行 team swap` }); continue; }
       // A replacement already started (or with an unknown start) must not be started twice.
       const pending = Object.values(run.operations).find(x => x.replacesMember === id && x.state !== 'refused');
       if (pending) { rows.push({ ...row, state: pending.state === 'unknown' ? 'unknown' : 'started', replacement: pending.memberId }); continue; }
@@ -2136,7 +2165,8 @@ export class Workflow {
       }
       // An executor that ended on its own finished its delegation; later delegations use the new settings, and
       // redoing this one would discard its delivery. Only a force-stopped executor has work left for a successor.
-      if (member.position === 'executor' && !member.swap.force) {
+      const last = Object.values(run.operations).filter(x => x.memberId === id && x.dispatchId).sort((a, b) => a.sequence - b.sequence).at(-1);
+      if (member.position === 'executor' && !member.swap.force && !(last?.interrupted && !last.result)) {
         this.mutate(runId, saved => { saved.members[id].swap.finishedAt = new Date().toISOString(); }, { active: false });
         rows.push({ ...row, state: 'finished' });
         continue;
@@ -2147,7 +2177,8 @@ export class Workflow {
         const started = this.replace(runId, id, { spec: SWAP_SPEC, generation }, { swap: true });
         rows.push({ ...row, state: started.confirmed === false ? 'unknown' : 'started', replacement: started.member?.id || null });
       } catch (error) {
-        const started = Object.values(this.run(runId).operations).find(x => x.replacesMember === id && x.state !== 'refused');
+        const ops = Object.values(this.run(runId).operations), started = ops.find(x => x.replacesMember === id && x.state !== 'refused');
+        if (!started && ops.some(x => x.replacesMember === id && x.state === 'refused')) this.mutate(runId, saved => { saved.members[id].swap.refused = error.message; }, { active: false });
         rows.push({ ...row, state: started ? 'unknown' : 'blocked', error: error.message, ...(started ? { replacement: started.memberId } : {}) });
       }
     }

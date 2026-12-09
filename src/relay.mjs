@@ -183,10 +183,10 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       try {
         const marks = () => workflow.run(runId).relayMarks || {};
         for (const row of workflow.recoverOrphans(runId, { skip: id => marks()[`orphan:${id}`] })) {
-          workflow.claimMark(runId, `orphan:${row.operationId}`);
+          if (row.state !== 'error') workflow.claimMark(runId, `orphan:${row.operationId}`);
           emit({ type: 'orphan-recover', ...row });
           if (['unknown', 'submitted', 'error'].includes(row.state)) alert('orphan', row.operationId,
-            `結果未知的操作 ${row.operationId} 的發起者已結束，relay 以 root 查核後仍無法判定${row.error ? `：${row.error}` : row.next ? `：${row.next}` : ''}。請在原對話以 edict recover --run ${runId} --operation ${row.operationId} --session <ID> 處理（可加 --resolve）。`);
+            `結果未知的操作 ${row.operationId} 的發起者已結束，relay 以 root 查核後仍無法判定${row.error ? `：${row.error}` : row.next ? `：${row.next}` : ''}。請在原對話以 edict recover --run ${runId} --operation ${row.operationId} --session <ID> 處理；仍無法判定時，訊息傳送用 --resolve delivered|not-delivered，啟動操作確認 Orca worker-list 沒有它後用 --resolve not-started --reason <依據>。`);
         }
       } catch (error) { roundError('orphan', error); }
       if (controller.signal.aborted) break;
@@ -194,7 +194,8 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       try {
         for (const row of workflow.offerSlots(runId)) {
           emit({ type: 'slot', ...row });
-          if (row.notice === 'failed') alert('slot', `${row.id}\n${row.error}`, `排隊委派 ${row.id}（${row.role}${row.work ? ` ${row.work}` : ''}）已保留名額，但通知頭領失敗：${row.error}。名額保留 15 分鐘後會讓給下一筆。`);
+          if (row.dropped) alert('slot-dropped', row.id, `排隊委派 ${row.id}（${row.role}${row.work ? ` ${row.work}` : ''}，${row.phase}）已移出佇列：${row.dropped}。仍需要時請該頭領重新 delegate。`);
+          else if (row.notice === 'failed') alert('slot', `${row.id}\n${row.error}`, `排隊委派 ${row.id}（${row.role}${row.work ? ` ${row.work}` : ''}）已保留名額，但通知頭領失敗：${row.error}。名額保留 15 分鐘後會讓給下一筆。`);
         }
       } catch (error) { roundError('slot', error); }
       if (controller.signal.aborted) break;

@@ -100,6 +100,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
     （結果未知的訊息傳送會核對 Orca 收件紀錄：找到唯一相符訊息即記為送達；Orca 重啟或交棒後同一請求 ID 無法重送）
   edict recover --run <RunID> --operation <ID> --resolve delivered --message <Orca訊息ID> --session <ID>
   edict recover --run <RunID> --operation <ID> --resolve not-delivered --reason <依據> --session <ID>
+  edict recover --run <RunID> --operation <ID> --resolve not-started --reason <依據> --session <ID>   （啟動結果未知且 Orca worker-list 沒有它）
     （僅原呼叫者；not-delivered 要求收件紀錄完整且沒有相符訊息，解除占用並讓原訊息改回待轉送）
 
 太子交棒（目前協調者 → 另一個對話）：
@@ -157,7 +158,7 @@ export const DOCTOR_INTERFACES = [
   ['inbox', '--run', '--terminal', '--limit'],
   ['request-show', '--request'],
 ].map(([command, ...flags]) => ({ args: ['orchestration', command], flags: [...flags, '--json', '--full'] }))
-  .concat({ args: ['worktree', 'show'], flags: ['--worktree', '--json'] }, { args: ['agent', 'launch'], flags: ['--agent', '--worktree', '--model', '--effort', '--prompt'] });
+  .concat({ args: ['worktree', 'show'], flags: ['--worktree', '--json'] }, { args: ['agent', 'launch'], flags: ['--agent', '--worktree', '--model', '--effort', '--prompt', '--json'] });
 async function doctor(id) {
   const state = readSession(id);
   console.log(`${PACKAGE.name} ${PACKAGE.version}；對話：${id}；Edict：${state?.active ? '已啟用' : '未啟用'}`);

@@ -92,3 +92,44 @@ test('sim: swap of a head mid-turn waits, then the relay replaces it after its t
   const swap = out.find(x => x.type === 'swap');
   assert.equal(swap?.state, 'started', JSON.stringify(out.filter(x => x.type !== 'settle')));
 });
+
+test('sim: a report to a head waiting for its swap goes to the replacement, not the old head', async t => {
+  const s = world(t);
+  // shangshu is reopened by a forwarded message and is mid-turn when the swap is arranged.
+  s.as(s.menxia); { const m = s.w.message(s.runId, s.shangshu, 'W-001', 'Coordinate', undefined, 1); s.root(); s.w.forward(s.runId, m.messageId); }
+  s.as(s.shangshu); s.w.message(s.runId, s.bingbu, 'W-001', 'Go', undefined, 1);
+  s.root(); assert.equal(s.w.swap(s.runId, [s.shangshu]).members[0].state, 'waiting');
+  s.done(s.shangshu);
+  s.as(s.bingbu); const report = s.w.message(s.runId, s.shangshu, 'W-001', 'Report', undefined, 1);
+  assert.equal(report.state, 'owner-required');
+  const oldDispatch = s.member(s.shangshu).dispatchId, sendsBefore = s.orca.log.filter(x => x.kind === 'send').length;
+  const first = await s.relayRound();
+  assert.equal(first.find(x => x.type === 'swap')?.state, 'started');
+  assert.equal(s.orca.log.filter(x => x.kind === 'send').length, sendsBefore, 'nothing was sent to the old head');
+  await s.relayRound();
+  const replacement = s.w.run(s.runId).members[s.shangshu].replacedBy;
+  const forward = s.orca.log.filter(x => x.kind === 'send').at(-1);
+  assert.notEqual(forward.dispatchId, oldDispatch);
+  assert.equal(forward.dispatchId, s.member(replacement).dispatchId);
+});
+
+test('sim: an unknown start Orca kept no record of is settled as not started, freeing its slot for the queue', async t => {
+  const s = world(t); setExecutorLimit(1);
+  s.as(s.bingbu);
+  const start = s.orca.start.bind(s.orca);
+  s.orca.start = () => { throw new Error('timeout'); };
+  assert.throws(() => s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1)), /timeout/);
+  s.orca.start = start;
+  const unknown = Object.values(s.w.run(s.runId).operations).find(x => x.operationKind === 'start' && x.state === 'unknown');
+  const queued = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(2));
+  assert.equal(queued.queued, true);
+  s.done(s.bingbu);
+  assert.deepEqual((await s.relayRound()).filter(x => x.type === 'slot'), []);
+  s.root();
+  assert.throws(() => s.w.resolve(s.runId, unknown.id, { outcome: 'not-delivered', reason: 'x' }), /not-started/);
+  assert.equal(s.w.resolve(s.runId, unknown.id, { outcome: 'not-started', reason: 'worker-list has no such Dispatch' }).state, 'refused');
+  const slot = (await s.relayRound()).find(x => x.type === 'slot');
+  assert.equal(slot?.id, queued.queueId);
+  s.as(s.bingbu);
+  assert.equal(s.w.startQueued(s.runId, queued.queueId).confirmed, true);
+});
