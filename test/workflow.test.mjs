@@ -2562,3 +2562,27 @@ test('file digests read in chunks match the digests already stored for delivered
     assert.equal(fileDigest(file), stored(bytes), `size ${size}`);
   }
 });
+
+test('root recovers a lost send only after its original head has ended', t => {
+  const f = fixture(t), started = f.launch('W-001', { writes: ['src/a.txt'], reads: [] });
+  const file = path.join(f.project, 'src/a.txt'); fs.writeFileSync(file, 'v1');
+  f.as(started.member); f.w.result('run-test', started.operation.id, { files: [file] });
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test'); f.as(f.bingbu);
+  f.runtime.send = () => { throw new Error('response lost'); };
+  assert.throws(() => f.w.message('run-test', started.member.id, 'W-001', 'Repair file', undefined, 1), /response lost/);
+  const op = Object.values(f.w.run('run-test').operations).findLast(x => x.operationKind === 'continuation');
+  f.runtime.request = () => ({ state: 'absent' });
+  f.runtime.mailbox = [];
+  // The sender still runs, so only it may check its own send.
+  f.root();
+  assert.throws(() => f.w.recover('run-test', op.id), /原呼叫身分/);
+  assert.throws(() => f.w.resolve('run-test', op.id, { outcome: 'not-delivered', reason: 'none seen' }), /原呼叫身分/);
+  f.runtime.rows.find(x => x.dispatchId === f.bingbu.dispatchId).state = 'succeeded';
+  f.w.sync('run-test');
+  f.w.recover('run-test', op.id);
+  const resolved = f.w.resolve('run-test', op.id, { outcome: 'not-delivered', reason: 'Run mailbox has no message after the request' });
+  assert.equal(f.w.run('run-test').operations[op.id].state, 'refused');
+  assert.equal(f.w.run('run-test').operations[op.id].resolution.by, 'root');
+  assert.ok(resolved);
+});
