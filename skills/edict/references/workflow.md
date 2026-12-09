@@ -206,7 +206,7 @@ edict team ensure bingbu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --w
 edict team ensure xingbu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-head-work.json
 ```
 
-尚書只為分工表中有子工作的部門 `team ensure` 頭領；沒有分配到工作的部門不建立頭領。部門頭領已存在時，ensure 只把新工作項目加入其範圍，不另開頭領。
+尚書只為分工表中有子工作的部門 `team ensure` 頭領；沒有分配到工作的部門不建立頭領。某部門只有一兩個子工作時，尚書可直接 `delegate <部門角色>` 建立該部門的執行代理，不建立部門頭領；執行代理的成果與回報直接回到尚書，刑部驗收也可由尚書直接委派刑部 verification executor。頭領把分工表中寫入不重疊的子工作一次全部 delegate；名額不足時委派自動排隊，不等前一個結束再派下一個。部門頭領已存在時，ensure 只把新工作項目加入其範圍，不另開頭領。
 
 兵部頭領用 `/tmp/edict-implementation.json` 建立 executor：
 
@@ -283,7 +283,7 @@ files 必須是可讀取的實際檔案，位於該委派 writes 或 `EDICT_HOME
 
 項目有成果但驗收條件已無法成立時，work show、board 與太監的狀態為 Blocked，並以 `blockers` 與 `blockedReason` 說明：`changed-files` 列出交件後被改過的成果檔案與之後交件修改它們的項目；`undelivered-attempts` 列出已結束但沒有成功交付的必要嘗試。這項顯示以檔案修改時間先行篩選，刑部驗收時仍逐檔重新比對摘要。
 
-多個項目都要修改的共用檔案（例如各批素材都要接線的程式檔），由單一整合項目負責；素材項目只交自己的素材。必須由多個項目修改時，前一項交件後先完成驗收，再派下一項。實作委派的 writes 涵蓋其他未結案項目已交件的檔案時，派工回應會以 `overwrites` 列出那些項目（只提示，不阻擋派工）；改寫後那些交件無法再驗收。刑部頭領可直接查證，或委派刑部 verification executor 分工；verification 只保存審查證據並記錄驗收，不用 work result 冒充交付。驗收證據須含針對目前成果實際執行的測試或檢查輸出；只讀程式碼不足以核可。需要測試期間輸入不被改寫時，委派 verification executor：它的 reads 在執行期間占用，其他作者不能同時寫入。
+多個項目都要修改的共用檔案（例如各批素材都要接線的程式檔），由單一整合項目負責；素材項目只交自己的素材。同一項目內多位執行代理都要改的共用檔案，同樣交給一位整合執行代理在其他人交件後一次修改；門下審查時，多個子工作依序改同一共用檔案卻沒有整合者的方案應退回。必須由多個項目修改時，前一項交件後先完成驗收，再派下一項。實作委派的 writes 涵蓋其他未結案項目已交件的檔案時，派工回應會以 `overwrites` 列出那些項目（只提示，不阻擋派工）；改寫後那些交件無法再驗收。刑部頭領可直接查證，或委派刑部 verification executor 分工；verification 只保存審查證據並記錄驗收，不用 work result 冒充交付。驗收證據須含針對目前成果實際執行的測試或檢查輸出；只讀程式碼不足以核可。需要測試期間輸入不被改寫時，委派 verification executor：它的 reads 在執行期間占用，其他作者不能同時寫入。
 
 刑部用 `/tmp/edict-artifact-review.json`：
 

@@ -14,6 +14,8 @@ import { nativeWithReceipt, saveNativeReceipt, nativeReceipts, acknowledgeNative
 const departments = ['hubu', 'libu', 'bingbu', 'xingbu', 'gongbu', 'libu_hr'];
 // A department hands a delivery straight to 刑部 for acceptance and 刑部 returns rework straight to it, so the
 // deliver-verify-fix loop does not wait on a 尚書 turn each way; 尚書 still hears the outcome.
+// 尚書 may run a small department job itself: it delegates that department's executors without opening a head.
+const mayDelegate = (actor, role) => actor.position === 'head' && (actor.role === role || actor.role === 'shangshu' && departments.includes(role));
 const departmentRoutes = role => !departments.includes(role) ? [] : role === 'xingbu' ? ['shangshu', ...departments.filter(x => x !== 'xingbu')] : ['shangshu', 'xingbu'];
 const hash = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
 const fail = message => { throw new Error(message); };
@@ -1161,7 +1163,7 @@ export class Workflow {
       if (position === 'head') {
         const allowed = bootstrap || actor.role === 'zhongshu' && ['menxia', 'shangshu'].includes(role) || actor.role === 'menxia' && role === 'shangshu' || actor.role === 'shangshu' && departments.includes(role);
         if (!allowed) fail('禁止越級建立省部頭領');
-      } else if (actor.position !== 'head' || actor.role !== role) fail('只能建立自己省部的執行代理');
+      } else if (!mayDelegate(actor, role)) fail('只能建立自己省部的執行代理；尚書可直接派六部執行代理');
       if (!bootstrap && role !== 'zhongshu' && (!item || !item.plan)) fail('必須有中書送審方案');
       if (!bootstrap && !['zhongshu', 'menxia'].includes(role) && !approval(run, item)) fail('缺少門下對目前方案的正式核可');
       if (item && actor.scopes[0] !== '*' && !actor.scopes.includes(work)) fail('頭領沒有此工作項目的委派');
@@ -2078,7 +2080,7 @@ export class Workflow {
   }
   enqueue(runId, role, work, data, reason) {
     const entry = this.mutate(runId, (run, actor, db) => {
-      if (actor.position !== 'head' || actor.role !== role) fail('只能建立自己省部的執行代理');
+      if (!mayDelegate(actor, role)) fail('只能建立自己省部的執行代理；尚書可直接派六部執行代理');
       run.queue ??= [];
       const entry = { id: randomUUID(), actorId: actor.id, role, work: work || null, phase: executorPhase(role, data), data, state: 'queued',
         queuedAt: new Date().toISOString(), sequence: ++db.sequence, reason };

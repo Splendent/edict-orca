@@ -416,3 +416,21 @@ test('sim: a department and 刑部 pass deliveries and rework straight to each o
   s.as(s.bingbu);
   assert.throws(() => s.w.message(s.runId, libu, 'W-001', 'Hi', undefined, 1), /越級/);
 });
+
+test('sim: 尚書 runs a small department job without a department head, through 刑部 acceptance to closure', async t => {
+  const s = world(t);
+  s.as(s.shangshu); const op = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1));
+  assert.equal(s.w.run(s.runId).members[op.member.id].supervisor, s.shangshu);
+  // Other heads still delegate only their own role.
+  s.as(s.bingbu);
+  assert.throws(() => s.w.launch(s.runId, 'libu', 'executor', 'W-001', files(2)), /自己省部/);
+  const file = path.join(s.w.run(s.runId).project, 'src', 'f1'); fs.writeFileSync(file, 'x');
+  s.as(op.member.id); const delivered = s.w.result(s.runId, op.operation.id, { files: [file] }).result;
+  s.done(op.member.id); s.done(s.shangshu);
+  s.as(s.shangshu); const check = s.w.launch(s.runId, 'xingbu', 'executor', 'W-001', { spec: 'Verify f1', generation: 1, phase: 'verification', reads: ['src/f1'] });
+  const proof = path.join(s.w.run(s.runId).project, 'src', 'proof'); fs.writeFileSync(proof, 'ok');
+  s.as(check.member.id); s.w.review(s.runId, 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: delivered.digest, verdict: 'approved', evidence: [proof] });
+  s.done(check.member.id);
+  s.as(s.menxia); s.w.review(s.runId, 'W-001', { generation: 1, kind: 'closure-confirmation', digest: delivered.digest, verdict: 'approved', evidence: [proof] });
+  assert.equal(s.w.run(s.runId).items['W-001'].done, true);
+});
