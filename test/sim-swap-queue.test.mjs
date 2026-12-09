@@ -113,23 +113,48 @@ test('sim: a report to a head waiting for its swap goes to the replacement, not 
   assert.equal(forward.dispatchId, s.member(replacement).dispatchId);
 });
 
-test('sim: an unknown start Orca kept no record of is settled as not started, freeing its slot for the queue', async t => {
+test('sim: a lost start Orca never made is settled by the relay from the task list, and its slot goes to the queue', async t => {
   const s = world(t); setExecutorLimit(1);
   s.as(s.bingbu);
   const start = s.orca.start.bind(s.orca);
   s.orca.start = () => { throw new Error('timeout'); };
   assert.throws(() => s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1)), /timeout/);
   s.orca.start = start;
-  const unknown = Object.values(s.w.run(s.runId).operations).find(x => x.operationKind === 'start' && x.state === 'unknown');
+  const lost = Object.values(s.w.run(s.runId).operations).find(x => x.operationKind === 'start' && x.state === 'unknown');
   const queued = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(2));
   assert.equal(queued.queued, true);
   s.done(s.bingbu);
-  assert.deepEqual((await s.relayRound()).filter(x => x.type === 'slot'), []);
+  // Too early to judge: a slow start must not be taken for a missing one; nothing is written.
+  const sequence = () => JSON.parse(fs.readFileSync(path.join(process.env.EDICT_HOME, 'workflow.json'), 'utf8')).sequence;
+  await s.relayRound();
+  const before = sequence();
+  assert.deepEqual((await s.relayRound()).filter(x => ['slot', 'orphan-recover'].includes(x.type)), []);
+  assert.equal(sequence(), before, 'an idle round over a young lost start writes nothing');
   s.root();
-  assert.throws(() => s.w.resolve(s.runId, unknown.id, { outcome: 'not-delivered', reason: 'x' }), /not-started/);
-  assert.equal(s.w.resolve(s.runId, unknown.id, { outcome: 'not-started', reason: 'worker-list has no such Dispatch' }).state, 'refused');
-  const slot = (await s.relayRound()).find(x => x.type === 'slot');
-  assert.equal(slot?.id, queued.queueId);
+  s.w.mutate(s.runId, run => { run.operations[lost.id].submittedAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
+  const out = await s.relayRound();
+  assert.equal(out.find(x => x.type === 'orphan-recover')?.state, 'refused', JSON.stringify(out));
+  assert.equal(out.find(x => x.type === 'slot')?.id, queued.queueId);
+  assert.equal(out.some(x => x.type === 'alert' && x.kind === 'orphan'), false);
   s.as(s.bingbu);
   assert.equal(s.w.startQueued(s.runId, queued.queueId).confirmed, true);
+});
+
+test('sim: a lost start Orca did make is found by its task title and bound, even when the title is long', async t => {
+  const s = world(t);
+  s.as(s.bingbu);
+  const start = s.orca.start.bind(s.orca);
+  s.orca.start = (...args) => { start(...args); throw new Error('response lost'); };
+  const spec = { ...files(1), title: 'A very long delegation title that pushes the Orca task title well past its eighty character limit' };
+  assert.throws(() => s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', spec), /response lost/);
+  s.orca.start = start;
+  const lost = Object.values(s.w.run(s.runId).operations).find(x => x.operationKind === 'start' && x.state === 'unknown');
+  const title = [...s.orca.dispatches.values()].at(-1).title;
+  assert.ok(title.length <= 80 && title.endsWith(lost.memberId.slice(0, 8)), title);
+  s.done(s.bingbu);
+  s.w.mutate(s.runId, run => { run.operations[lost.id].submittedAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
+  const out = await s.relayRound();
+  const op = s.w.run(s.runId).operations[lost.id];
+  assert.equal(op.state, 'accepted', JSON.stringify(out.filter(x => x.type !== 'settle')));
+  assert.equal(s.member(lost.memberId).dispatchId, [...s.orca.dispatches.values()].at(-1).dispatchId);
 });

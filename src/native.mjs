@@ -299,6 +299,13 @@ export class NativeRuntime {
     if (!Array.isArray(data.messages)) throw new Error('Orca inbox 回應缺少訊息清單；未核對送達');
     return { messages: data.messages, complete: data.messages.length < limit && (data.count === undefined || data.count === data.messages.length) };
   }
+  // Every task of the Run with its title; the list is unpaged, so a missing array means the answer is unusable.
+  tasks(runId) {
+    const data = this.call(['orchestration', 'task-list', '--run', runId]);
+    if (!Array.isArray(data?.tasks)) throw new Error('Orca task-list 回應缺少任務清單；未判定啟動結果');
+    // The full record (Edict always asks for --full) names the title task_title; the concise view calls it title.
+    return data.tasks.map(row => ({ id: row.id, title: row.task_title ?? row.title ?? null }));
+  }
   request(requestId) {
     return this.call(['orchestration', 'request-show', '--request', requestId]);
   }

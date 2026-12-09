@@ -186,7 +186,7 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
           if (row.state !== 'error') workflow.claimMark(runId, `orphan:${row.operationId}`);
           emit({ type: 'orphan-recover', ...row });
           if (['unknown', 'submitted', 'error'].includes(row.state)) alert('orphan', row.operationId,
-            `結果未知的操作 ${row.operationId} 的發起者已結束，relay 以 root 查核後仍無法判定${row.error ? `：${row.error}` : row.next ? `：${row.next}` : ''}。請在原對話以 edict recover --run ${runId} --operation ${row.operationId} --session <ID> 處理；仍無法判定時，訊息傳送用 --resolve delivered|not-delivered，啟動操作確認 Orca worker-list 沒有它後用 --resolve not-started --reason <依據>。`);
+            `結果未知的操作 ${row.operationId} 的發起者已結束，relay 以 root 查核後仍無法判定${row.error ? `：${row.error}` : row.next ? `：${row.next}` : ''}。請在原對話以 edict recover --run ${runId} --operation ${row.operationId} --session <ID> 處理（訊息傳送可加 --resolve）。`);
         }
       } catch (error) { roundError('orphan', error); }
       if (controller.signal.aborted) break;

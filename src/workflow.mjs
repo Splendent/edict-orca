@@ -25,6 +25,15 @@ export function fileDigest(file) {
 }
 const validId = value => typeof value === 'string' && value.trim().length > 0;
 const displayText = value => String(value).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/gu, ' ').trim().slice(0, 72);
+export const TASK_TITLE_LIMIT = 80;
+const memberTag = memberId => `｜${memberId.slice(0, 8)}`;
+export function taskTitle(label, memberId) {
+  const tag = memberTag(memberId), body = label.endsWith(tag) ? label.slice(0, -tag.length) : label;
+  return body.length + tag.length <= TASK_TITLE_LIMIT ? body + tag : `${body.slice(0, TASK_TITLE_LIMIT - tag.length - 1)}…${tag}`;
+}
+// A start whose answer was lost is judged from Orca's task list only after this long, so a slow start is never taken
+// for one that did not happen.
+export const START_SETTLE_MS = 15 * 60 * 1000;
 function memberSummary(run, member) {
   const operations = Object.values(run.operations).filter(x => x.memberId === member.id);
   const nativeOperation = operations.findLast(x => x.dispatchId && x.dispatchId === member.dispatchId);
@@ -475,6 +484,7 @@ function reviewStep(run, item) {
 function designOnly(item) { return !item.writes.length && !item.result; }
 // Members whose latest Dispatch ended without finishing (Orca failed or abandoned it, for example on an Orca restart)
 // while their duty is still open. Nobody else wakes them, so the Run stops there until the root revives them.
+const startCheckable = op => ['start', 'replacement'].includes(op?.operationKind) && op.tagged === true && ['unknown', 'submitted'].includes(op.state) && !op.dispatchId;
 function interruptedMembers(run) {
   if (run.cancelled || run.enabled === false) return [];
   // A member with a pending swap is replaced by swapDue instead of being woken.
@@ -1160,7 +1170,7 @@ export class Workflow {
       const op = { id: randomUUID(), requestId: randomUUID(), memberId: member.id, actorId: actor.id, role, position, runId, work: work || null, generation: item?.generation || 0,
         revision: item?.revision || 0, writes, reads, extraReads, resources, worktree, root, ...shape, settings, state: 'submitted', sequence: ++db.sequence,
         spec: text(data.spec, 'spec'), title: data.title === undefined ? null : displayText(text(data.title, 'title')),
-        phase, operationKind: 'start', replaces: replaces?.id || null, planDigest: item?.plan?.digest || null };
+        phase, operationKind: 'start', replaces: replaces?.id || null, planDigest: item?.plan?.digest || null, tagged: true, submittedAt: new Date().toISOString() };
       if (entry) op.queueId = entry.id;
       run.members[member.id] = member; run.operations[op.id] = op;
       if (op.phase === 'implementation') item.authors.push(member.id);
@@ -1218,7 +1228,7 @@ export class Workflow {
         generation: item?.generation || 0, revision: item?.revision || 0, writes: scope.writes, reads: scope.reads, extraReads: scope.extraReads || [], resources: scope.resources,
         worktree: scope.worktree, root: scope.root, ...shape, settings, state: 'submitted', sequence: ++db.sequence,
         spec: `${text(data.spec, 'spec')}\n\n${handover}`, title: previous?.title || null, phase: target.position === 'head' ? 'coordination' : previous.phase,
-        operationKind: 'replacement', replacesMember: target.id, supersedes: previous?.id || null, replaces: null, planDigest: item?.plan?.digest || null };
+        operationKind: 'replacement', replacesMember: target.id, supersedes: previous?.id || null, replaces: null, planDigest: item?.plan?.digest || null, tagged: true, submittedAt: new Date().toISOString() };
       run.members[member.id] = member; run.operations[op.id] = op;
       if (op.phase === 'implementation') item.authors.push(member.id);
       run.history.push({ action: 'replace', member: target.id, by: member.id, operation: op.id, settings, ...(revive ? { revive: true } : {}), ...(swap ? { swap: true } : {}), sequence: db.sequence, actor: actor.id, at: new Date().toISOString() });
@@ -1229,14 +1239,14 @@ export class Workflow {
   preflightStart(prepared, run) {
     if (prepared.existing) return;
     const op = prepared.operation;
-    preflightNative(startArgs(run.id, op.settings, { worktree: op.worktree, title: memberSummary(run, prepared.member).label }, op.requestId));
+    preflightNative(startArgs(run.id, op.settings, { worktree: op.worktree, title: taskTitle(memberSummary(run, prepared.member).label, op.memberId) }, op.requestId));
   }
   startPrepared(runId, prepared) {
     const op = prepared.operation;
     const spec = workerSpec(op.role, op.spec, this.run(runId).project, { position: op.position, session: this.session, runId, memberId: op.memberId, work: op.work || undefined, phase: op.phase, stateHome: home() });
     let receipt;
     try { receipt = nativeWithReceipt({ kind: 'start', session: this.session, runId, operationId: op.id, requestId: op.requestId },
-      () => this.runtime.start(runId, op.settings, spec, { worktree: op.worktree, title: memberSummary(this.run(runId), prepared.member).label }, op.requestId)); }
+      () => this.runtime.start(runId, op.settings, spec, { worktree: op.worktree, title: taskTitle(memberSummary(this.run(runId), prepared.member).label, op.memberId) }, op.requestId)); }
     catch (error) {
       transaction(db => {
         const run = getRun(db, this.session, runId), stored = run.operations[op.id];
@@ -1512,7 +1522,7 @@ export class Workflow {
   }
   recover(runId, operationId) {
     const run = this.run(runId), actor = memberFor(run, this.runtime.identity(runId)), op = run.operations[operationId];
-    if (!mayRecover(run, actor, op)) fail('只能以原呼叫身分查核此操作；原發起者已結束時由 root 查核；不猜測或改 ID 重送');
+    if (!mayRecover(run, actor, op) && !(actor.id === 'root' && startCheckable(op))) fail('只能以原呼叫身分查核此操作；原發起者已結束時由 root 查核；不猜測或改 ID 重送');
     const request = this.runtime.request(op.requestId);
     const message = run.messages.find(x => x.id === operationId);
     const legacyCommand = /^(.+) orchestration send：spawnSync \1 ENAMETOOLONG；沒有改用其他 Orca 入口，也沒有重試$/u.exec(op.error || '')?.[1];
@@ -1569,6 +1579,7 @@ export class Workflow {
     // (the follow-up Dispatch Orca delivered to) can bind the member without resending anything.
     if (!receipt && op.state === 'unknown' && op.receipt) receipt = op.receipt;
     if (receipt) return this.recordReceipt(runId, operationId, receipt);
+    if (startCheckable(op)) return this.recoverStart(runId, op, request);
     if (op.operationKind !== 'continuation' || !['unknown', 'submitted'].includes(op.state)) return { request, operationId, state: op.state, next: '原生結果尚未核對；保留占用，不重新派工' };
     // Orca binds a retried request to the caller's terminal pane, so after a restart or coordinator handoff the same
     // request ID is refused as request_mismatch. The Run mailbox is the native record of whether the send landed.
@@ -1581,6 +1592,30 @@ export class Workflow {
       : op.state !== 'unknown' ? '收件紀錄沒有這則訊息，但操作仍在送出中；稍後再 recover'
       : '收件紀錄完整且沒有這則訊息；確認後以 recover --resolve not-delivered --reason <依據> 解除占用';
     return { request, operationId, state: op.state, delivery, next };
+  }
+  // A start whose answer was lost: Orca's request record only answers its original caller, but every task Edict starts
+  // carries the member tag at the end of its title. One matching task means the start landed and its Dispatch is bound;
+  // none, once START_SETTLE_MS has passed, means Orca never started it, so its slot is freed.
+  recoverStart(runId, op, request) {
+    const base = { request, operationId: op.id };
+    const age = Date.now() - Date.parse(op.submittedAt);
+    if (age < START_SETTLE_MS) return { ...base, state: op.state, next: `Orca 尚未回報此啟動；${Math.ceil((START_SETTLE_MS - age) / 60000)} 分鐘後 relay 依任務清單自動判定` };
+    const tag = memberTag(op.memberId), found = this.runtime.tasks(runId).filter(task => typeof task.title === 'string' && task.title.endsWith(tag));
+    if (found.length > 1) return { ...base, state: op.state, next: `Orca 有 ${found.length} 個標題相符的任務；保留占用，請在原對話核對` };
+    if (found.length === 1) {
+      const row = this.runtime.workers(runId).find(x => x.taskId === found[0].id);
+      if (!row) return { ...base, state: op.state, next: 'Orca 已建立任務但還沒有 Dispatch；relay 下一次查核再綁定' };
+      return this.recordReceipt(runId, op.id, { dispatchId: row.dispatchId, taskId: row.taskId, runId, source: 'orca-task-list' });
+    }
+    return transaction(db => {
+      const saved = getRun(db, this.session, runId), operation = saved.operations[op.id];
+      if (!['unknown', 'submitted'].includes(operation.state) || operation.dispatchId) fail('操作狀態已變更；重新 recover');
+      const resolution = { outcome: 'not-started', by: 'edict', at: new Date().toISOString(), evidence: `Orca 任務清單沒有標題以 ${tag} 結尾的任務`, request };
+      Object.assign(operation, { state: 'refused', effectsApplied: false, resolution });
+      if (saved.members[operation.memberId]) saved.members[operation.memberId].retired = true;
+      restoreAfterRefusal(saved, operation);
+      return { ...base, state: 'refused', effectsApplied: false, resolution, next: 'Orca 沒有這次啟動，已判定未啟動並釋放名額；排隊委派會重新排隊' };
+    });
   }
   // Native mailbox rows that carry exactly this continuation: same target Dispatch, subject and body, not bound to another operation.
   deliveryEvidence(runId, op) {
@@ -1609,7 +1644,7 @@ export class Workflow {
   resolve(runId, operationId, { outcome, message, reason } = {}) {
     const run = this.run(runId), actor = memberFor(run, this.runtime.identity(runId)), op = run.operations[operationId];
     if (!mayRecover(run, actor, op)) fail('只能以原呼叫身分裁決此操作；原發起者已結束時由 root 裁決');
-    if (['start', 'replacement'].includes(op.operationKind)) return this.resolveStart(runId, operationId, { outcome, message, reason, actor });
+    if (['start', 'replacement'].includes(op.operationKind)) fail('啟動操作由 recover 依 Orca 任務清單自動判定，不需人工裁決');
     if (!['delivered', 'not-delivered'].includes(outcome)) fail('--resolve 只接受 delivered 或 not-delivered');
     if (op.operationKind !== 'continuation' || op.state !== 'unknown') fail('只有結果未知的訊息傳送可以人工裁決；先執行 recover');
     const request = this.runtime.request(op.requestId);
@@ -1645,25 +1680,6 @@ export class Workflow {
       }
       return { operationId, state: 'refused', effectsApplied: false, resolution,
         next: reopened ? '原訊息已改回待轉送；relay 或 team forward 會以新的請求 ID 送出' : '已標為未送出並解除占用；需要時重新傳送' };
-    });
-  }
-  // A start Orca never confirmed holds an executor slot and blocks its caller's replacement; recover cannot settle it
-  // when Orca kept no record of the request. The human checks Orca's worker list and settles it as not started.
-  resolveStart(runId, operationId, { outcome, message, reason, actor }) {
-    if (outcome !== 'not-started') fail('啟動操作只接受 --resolve not-started');
-    if (message) fail('not-started 不接受 --message');
-    const why = text(reason, 'reason');
-    const request = this.runtime.request(this.run(runId).operations[operationId].requestId);
-    if (request.state === 'completed') fail('Orca 已記錄此請求完成；改用 recover 核對收據');
-    return transaction(db => {
-      const saved = getRun(db, this.session, runId), operation = saved.operations[operationId];
-      if (operation.state !== 'unknown' || operation.dispatchId) fail('只有沒有 Dispatch 的未知啟動可以裁決為未啟動；先執行 recover');
-      const resolution = { outcome, reason: why, by: actor.id, at: new Date().toISOString(), request };
-      Object.assign(operation, { state: 'refused', effectsApplied: false, resolution });
-      if (saved.members[operation.memberId]) saved.members[operation.memberId].retired = true;
-      restoreAfterRefusal(saved, operation);
-      return { operationId, state: 'refused', effectsApplied: false, resolution,
-        next: '已標為未啟動並解除占用；排隊委派會重新排隊，其他委派需要時重新送出' };
     });
   }
   // Records native worker rows and settles operations whose execution natively ended. Returns the operations that
@@ -2188,7 +2204,8 @@ export class Workflow {
   // them. recover only reads Orca's records by request ID and the mailbox, so the root runs it once for each.
   orphans(runId) {
     const run = this.run(runId);
-    return Object.values(run.operations).filter(op => op.state === 'unknown' && op.actorId && op.actorId !== 'root' && mayRecover(run, run.members.root, op));
+    return Object.values(run.operations).filter(op => op.state === 'unknown' && (startCheckable(op) ? Date.now() - Date.parse(op.submittedAt) >= START_SETTLE_MS
+      : op.actorId && op.actorId !== 'root' && mayRecover(run, run.members.root, op)));
   }
   recoverOrphans(runId, { skip = () => false } = {}) {
     return this.orphans(runId).filter(op => !skip(op.id)).map(op => {
