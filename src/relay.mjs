@@ -204,7 +204,8 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
           if (row.state === 'waiting') continue;
           emit({ type: 'swap', ...row });
           if (row.state === 'started') alert('swap', row.memberId, `換手完成：${row.role}（${row.position}）由新成員 ${row.replacement} 以目前設定接手。`);
-          else alert('swap-blocked', `${row.memberId}\n${row.state}\n${row.error ?? ''}`,
+          else if (row.state === 'finished') alert('swap', row.memberId, `換手完成：${row.role} 執行代理已完成原委派；之後的委派使用新設定。`);
+          else if (row.state !== 'finished') alert('swap-blocked', `${row.memberId}\n${row.state}`,
             `換手未完成：${row.role}（${row.position}）成員 ${row.memberId}，狀態 ${row.state}${row.error ? `：${row.error}` : ''}。${row.state === 'unknown' ? '新成員的啟動結果未知；由 root recover 該啟動操作，不重新換手。' : '處理原因後 relay 會在下一輪重試換手。'}`);
         }
       } catch (error) { roundError('swap', error); }

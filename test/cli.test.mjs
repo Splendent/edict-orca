@@ -38,6 +38,8 @@ test('every command and option the help text lists passes argument checks', () =
     ['queue', 'list', '--run', 'run-x', '--all', '--session', 'codex:args'],
     ['team', 'swap', 'zhongshu,shangshu', '--heads', '--agent', 'claude', '--model', 'm', '--effort', 'high', '--now', '--run', 'run-x', '--session', 'codex:args'],
     ['team', 'swap', 'bingbu', '--force', '--run', 'run-x', '--session', 'codex:args'],
+    ['team', 'swap', 'bingbu', '--cancel', '--run', 'run-x', '--session', 'codex:args'],
+    ['queue', 'cancel', 'q-1', '--run', 'run-x', '--session', 'codex:args'],
     ['handoff', 'export', '--to', 'claude', '--model', 'm', '--effort', 'high', '--run', 'run-x', '--session', 'codex:args'],
   ]) {
     const result = invoke(args);

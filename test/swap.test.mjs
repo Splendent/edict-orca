@@ -237,3 +237,28 @@ test('handoff --to opens the taker with the accept command in the project, and n
   assert.throws(() => f.w.handoffLaunch('/h/p.json', packet, {}), /--to/);
   assert.throws(() => f.w.handoffLaunch('/h/p.json', packet, { agent: 'claude', effort: 'high' }), /--model/);
 });
+
+test('review: an executor that finished on its own keeps its delivery and is not redone', t => {
+  const f = fixture(t), started = f.launch('W-001', { writes: ['src/a.txt'], reads: [] });
+  f.root();
+  f.w.swap('run-test', [started.member.id]);
+  const file = path.join(f.project, 'src/a.txt'); fs.writeFileSync(file, 'v1');
+  f.as(started.member); f.w.result('run-test', started.operation.id, { files: [file] });
+  settle(f, started.member.dispatchId);
+  const starts = f.runtime.calls.filter(x => x.settings).length;
+  const [row] = f.w.swapDue('run-test');
+  assert.equal(row.state, 'finished');
+  assert.equal(f.runtime.calls.filter(x => x.settings).length, starts);
+  assert.notEqual(f.w.run('run-test').items['W-001'].result, null);
+  assert.deepEqual(f.w.swapDue('run-test'), []);
+});
+
+test('review: a swap can be cancelled before it happens', t => {
+  const f = fixture(t); interrupting(f);
+  f.root();
+  f.w.swap('run-test', [f.bingbu.id]);
+  assert.equal(f.w.swap('run-test', [f.bingbu.id], { cancel: true }).members[0].state, 'cancelled');
+  settle(f, f.bingbu.dispatchId);
+  assert.deepEqual(f.w.swapDue('run-test'), []);
+  assert.notEqual(f.w.run('run-test').members[f.bingbu.id].retired, true);
+});

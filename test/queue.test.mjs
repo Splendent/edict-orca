@@ -139,3 +139,56 @@ test('queued delegations of a retired head are dropped instead of offered', t =>
   assert.deepEqual(f.w.offerSlots('run-test'), []);
   assert.equal(f.w.run('run-test').queue.find(q => q.id === queued.queueId).state, 'dropped');
 });
+
+test('review: a head replaced while its delegation waits hands the queue entry to its successor', t => {
+  const f = fixture(t); setExecutorLimit(1);
+  const first = f.launch('W-001', files(1));
+  const queued = f.launch('W-001', files(2));
+  settle(f, f.bingbu.dispatchId);
+  { let n = 0; f.runtime.send = () => ({ messageId: `n${++n}` }); }
+  const swapped = f.w.swap('run-test', [f.bingbu.id]).members[0];
+  assert.equal(swapped.state, 'started');
+  settle(f, first.member.dispatchId);
+  const [offer] = f.w.offerSlots('run-test');
+  assert.equal(offer?.id, queued.queueId);
+  assert.equal(offer.actorId, swapped.replacement);
+  f.as(f.w.run('run-test').members[swapped.replacement]);
+  assert.equal(f.w.startQueued('run-test', queued.queueId).confirmed, true);
+});
+
+test('review: an unwanted offer goes to the back, is dropped after three expiries, and can be cancelled', t => {
+  const f = fixture(t); setExecutorLimit(1);
+  const first = f.launch('W-001', files(1));
+  const a = f.launch('W-001', files(2)), b = f.launch('W-001', files(3));
+  settle(f, first.member.dispatchId);
+  { let n = 0; f.runtime.send = () => ({ messageId: `n${++n}` }); }
+  const expire = id => f.w.mutate('run-test', run => { run.queue.find(q => q.id === id).offeredAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
+  assert.equal(f.w.offerSlots('run-test')[0].id, a.queueId);
+  expire(a.queueId);
+  // a expired: b, now ahead of it, gets the slot.
+  assert.equal(f.w.offerSlots('run-test')[0].id, b.queueId);
+  f.as(f.bingbu);
+  assert.equal(f.w.cancelQueued('run-test', b.queueId).state, 'cancelled');
+  f.root();
+  for (let i = 0; i < 2; i++) { assert.equal(f.w.offerSlots('run-test')[0]?.id, a.queueId); expire(a.queueId); }
+  assert.deepEqual(f.w.offerSlots('run-test'), []);
+  const entry = f.w.run('run-test').queue.find(q => q.id === a.queueId);
+  assert.equal(entry.state, 'dropped');
+  assert.match(entry.droppedReason, /3 次/);
+});
+
+test('review: a start Orca refuses without effects keeps the entry startable', t => {
+  const f = fixture(t); setExecutorLimit(1);
+  const first = f.launch('W-001', files(1));
+  const queued = f.launch('W-001', files(2));
+  settle(f, first.member.dispatchId);
+  { let n = 0; f.runtime.send = () => ({ messageId: `n${++n}` }); }
+  f.w.offerSlots('run-test');
+  f.as(f.bingbu);
+  const start = f.runtime.start;
+  f.runtime.start = () => { throw Object.assign(new Error('refused'), { receipt: { ok: false, error: { data: { effectsApplied: false } } } }); };
+  assert.throws(() => f.w.startQueued('run-test', queued.queueId), /refused/);
+  assert.equal(f.w.run('run-test').queue.find(q => q.id === queued.queueId).state, 'offered');
+  f.runtime.start = start;
+  assert.equal(f.w.startQueued('run-test', queued.queueId).confirmed, true);
+});

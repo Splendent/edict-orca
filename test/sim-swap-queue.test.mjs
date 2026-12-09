@@ -1,0 +1,94 @@
+import test from 'node:test';
+process.env.EDICT_CHECK_INVARIANTS = '1';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Workflow, setExecutorLimit } from '../src/workflow.mjs';
+import { activate } from '../src/session.mjs';
+import { defaults } from '../src/config.mjs';
+import { runRelay } from '../src/relay.mjs';
+import { FakeOrca } from './fake-orca.mjs';
+
+// Same world as simulation.test.mjs: FakeOrca applies Orca's recorded rules (a head's Dispatch ends after each turn;
+// only the coordinator or a Dispatch's creator can reopen it).
+function world(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-sim-'));
+  const previous = process.env.EDICT_HOME;
+  process.env.EDICT_HOME = path.join(dir, 'state');
+  t.after(() => { if (previous === undefined) delete process.env.EDICT_HOME; else process.env.EDICT_HOME = previous; fs.rmSync(dir, { recursive: true, force: true }); });
+  const project = path.join(dir, 'project'); fs.mkdirSync(path.join(project, 'src'), { recursive: true });
+  const proof = path.join(dir, 'proof.txt'); fs.writeFileSync(proof, 'reviewed');
+  activate('codex:sim', defaults(), project);
+  const orca = new FakeOrca(), w = new Workflow('codex:sim', orca);
+  const runId = w.open('Simulated objective').id;
+  const member = id => w.run(runId).members[id];
+  const root = () => { orca.actor = { owner: true }; };
+  const as = id => { orca.actor = { owner: false, dispatchId: member(id).dispatchId }; };
+  const done = id => { orca.finish(member(id).dispatchId); root(); w.sync(runId); };
+  const relayRound = async () => { root(); const out = []; await runRelay(w, runId, { once: true, remindInterval: 0, output: row => out.push(row) }); return out; };
+  // An approved item with 三省 and 兵部 heads, all ended after their turns.
+  root();
+  w.add(runId, { id: 'W-001', title: 'feature', requirement: 'Implement', reads: ['src'], writes: ['src'], acceptance: ['works'] });
+  const zhongshu = w.launch(runId, 'zhongshu', 'head', undefined, { spec: 'Plan' }).member.id;
+  const menxia = w.launch(runId, 'menxia', 'head', undefined, { spec: 'Review' }).member.id;
+  const shangshu = w.launch(runId, 'shangshu', 'head', undefined, { spec: 'Dispatch' }).member.id;
+  as(zhongshu); const plan = w.plan(runId, 'W-001', { generation: 1, description: 'Write src', reads: ['src'], writes: ['src'], acceptance: ['works'] });
+  as(menxia); w.review(runId, 'W-001', { generation: 1, kind: 'plan-approval', digest: plan.digest, verdict: 'approved', evidence: [proof] });
+  as(shangshu); const bingbu = w.launch(runId, 'bingbu', 'head', 'W-001', { spec: 'Implement', generation: 1 }).member.id;
+  for (const id of [zhongshu, menxia, shangshu]) done(id);
+  return { orca, w, runId, member, root, as, done, relayRound, zhongshu, menxia, shangshu, bingbu };
+}
+const files = n => ({ spec: `Write src/f${n}`, generation: 1, reads: [`src/f${n}`], writes: [`src/f${n}`] });
+
+test('sim: a queued delegation is offered to its ended head, which reopens and starts it as its creator', async t => {
+  const s = world(t); setExecutorLimit(1);
+  s.as(s.bingbu);
+  const first = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1));
+  const queued = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(2));
+  assert.equal(queued.queued, true);
+  s.done(s.bingbu);
+  s.done(first.member.id);
+  const out = await s.relayRound();
+  const slot = out.find(x => x.type === 'slot');
+  assert.ok(slot && slot.notice !== 'failed', JSON.stringify(out.filter(x => x.type !== 'settle')));
+  // The notice reopened bingbu as a follow-up Dispatch; it starts the queued delegation from there.
+  s.as(s.bingbu);
+  const started = s.w.startQueued(s.runId, queued.queueId);
+  assert.equal(started.confirmed, true);
+  const startLog = s.orca.log.filter(x => x.kind === 'start').at(-1);
+  assert.equal(startLog.by, s.member(s.bingbu).dispatchId);
+});
+
+test('sim: swapping ended heads replaces each at once with the saved settings and keeps the hierarchy', async t => {
+  const s = world(t);
+  s.done(s.bingbu);
+  const result = s.w.swap(s.runId, [s.shangshu, s.bingbu]);
+  assert.deepEqual(result.members.map(x => x.state), ['started', 'started'], JSON.stringify(result.members));
+  const run = s.w.run(s.runId);
+  const newShangshu = result.members[0].replacement, newBingbu = result.members[1].replacement;
+  assert.equal(run.members[s.shangshu].retired, true);
+  // The department head now answers to the new shangshu, not the retired one.
+  assert.equal(run.members[newBingbu].supervisor, newShangshu);
+  // The new shangshu manages the department head now: it can delegate onward without errors.
+  s.done(newShangshu);
+  s.as(newShangshu);
+  const msg = s.w.message(s.runId, newBingbu, 'W-001', 'Continue', undefined, 1);
+  assert.ok(['delivered', 'owner-required'].includes(msg.state), JSON.stringify(msg));
+});
+
+test('sim: swap of a head mid-turn waits, then the relay replaces it after its turn ends', async t => {
+  const s = world(t);
+  s.root();
+  // bingbu is woken by its superior and is mid-turn.
+  s.as(s.shangshu);
+  s.w.message(s.runId, s.bingbu, 'W-001', 'Start the work', undefined, 1);
+  s.root();
+  const result = s.w.swap(s.runId, [s.bingbu], { interrupt: true });
+  assert.equal(result.members[0].state, 'waiting', JSON.stringify(result));
+  assert.notEqual(result.members[0].notice, 'failed', JSON.stringify(result));
+  s.done(s.bingbu);
+  const out = await s.relayRound();
+  const swap = out.find(x => x.type === 'swap');
+  assert.equal(swap?.state, 'started', JSON.stringify(out.filter(x => x.type !== 'settle')));
+});

@@ -231,7 +231,7 @@ edict delegate bingbu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work
 
 delegate 的 spec 須寫明執行代理可自行決定的事項，例如核可方案與既定標準範圍內的實作細節、命名、測試方式與檔案內部結構，執行代理據此直接完成，不逐項回問。原生 ask 只用於需要授權（超出 writes、resources 或核可方案）或需求取捨（需求互相衝突、驗收條件無法同時滿足）的情況；其餘疑問依 spec 與方案自行判斷，並在成果報告中說明所做的決定。
 
-尚書依方案分工表把子工作交給對應部門，部門頭領為每個標示「可並行」的子工作各 `delegate` 一位 executor，同一輪全部送出後再結束當輪，不等前一位完成才派下一位；每份委派的 title、writes 取自分工表該列；reads 可列需求授權內任何需要查閱的範圍；需要互斥資源（port、`git:`）時在委派的 resources 明列，省略即不占用。「需排隊」的子工作在其相依完成或衝突解除後再派。名額已滿時 delegate 回傳 `queued: true` 與佇列 ID：不要重送同一委派，繼續處理其他事；收到名額保留通知後執行 `edict queue start <佇列ID> --run <RunID> --session <ID>`。不把剩餘子工作併給已在執行的 executor。planning 只屬中書 executor；plan-review／verification 屬門下；coordination 屬尚書；部門 executor 使用 implementation 或 verification。verification 及管理角色沒有專案寫入授權；中書、門下與尚書不能用 implementation 冒充交付。
+尚書依方案分工表把子工作交給對應部門，部門頭領為每個標示「可並行」的子工作各 `delegate` 一位 executor，同一輪全部送出後再結束當輪，不等前一位完成才派下一位；每份委派的 title、writes 取自分工表該列；reads 可列需求授權內任何需要查閱的範圍；需要互斥資源（port、`git:`）時在委派的 resources 明列，省略即不占用。「需排隊」的子工作在其相依完成或衝突解除後再派。名額已滿時 delegate 回傳 `queued: true` 與佇列 ID：不要重送同一委派，繼續處理其他事；收到名額保留通知後執行 `edict queue start <佇列ID> --run <RunID> --session <ID>`；不再需要時執行 `edict queue cancel <佇列ID> --run <RunID> --session <ID>`，不要放著讓名額逾時。不把剩餘子工作併給已在執行的 executor。planning 只屬中書 executor；plan-review／verification 屬門下；coordination 屬尚書；部門 executor 使用 implementation 或 verification。verification 及管理角色沒有專案寫入授權；中書、門下與尚書不能用 implementation 冒充交付。
 
 ## 成員換手（team replace）
 
@@ -247,7 +247,7 @@ edict team replace "$EDICT_MEMBER_ID" --session "$EDICT_SESSION_ID" --run "$EDIC
 edict team swap zhongshu,shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --agent "$SELECTED_AGENT" --model "$SELECTED_MODEL" [--now]
 ```
 
-對象可寫成員 ID 或角色（角色代表其目前頭領），以逗號分隔；`--heads` 代表全部頭領。帶 `--agent`／`--model`／`--effort` 時，先把各成員所在職位的設定改成指定值（同 `config set --position`），模型仍須由使用者指定。仍在執行的頭領由 root 直接收到換手通知（不經業務路由），請它寫交接說明後回報 worker_done；`--now` 以 Orca `--interrupt` 打斷它目前的回合。執行代理不被打斷，完成委派後再換。使用者明確要求立刻換掉卡住或不回應的成員時，改加 `--force`：以 Orca 受控停止（worker-stop）結束其派工，Orca 確認已停止後立即換手；無法確認停止時回報 blocked，不在未確認時換手。`--force` 不寫交接說明，新成員從 work show 了解進度；不與 `--now` 同用。已安排換手的成員中斷時由換手接替，不自動叫回。已結束的成員立即換手；其餘由 relay 在各成員結束後自動 replace，完成或受阻時通知太子。
+對象可寫成員 ID 或角色（角色代表其目前頭領），以逗號分隔；`--heads` 代表全部頭領。帶 `--agent`／`--model`／`--effort` 時，先把各成員所在職位的設定改成指定值（同 `config set --position`），模型仍須由使用者指定。仍在執行的頭領由 root 直接收到換手通知（不經業務路由），請它寫交接說明後回報 worker_done；`--now` 以 Orca `--interrupt` 打斷它目前的回合。執行代理不被打斷，也不重做：它完成目前委派後換手即完成，之後的委派使用新設定。使用者明確要求立刻換掉卡住或不回應的成員時，改加 `--force`：以 Orca 受控停止（worker-stop）結束其派工，Orca 確認已停止後立即換手；無法確認停止時回報 blocked，不在未確認時換手。`--force` 不寫交接說明，新成員從 work show 了解進度；不與 `--now` 同用。已安排換手的成員中斷時由換手接替，不自動叫回。尚未完成的換手可用 `team swap <對象> --cancel` 取消；設定變更不隨之還原。已結束的成員立即換手；其餘由 relay 在各成員結束後自動 replace，完成或受阻時通知太子。
 
 `/tmp/edict-replace.json`（執行代理須帶所屬工作的目前 generation；頭領不需要）：
 
