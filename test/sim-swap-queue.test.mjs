@@ -392,3 +392,27 @@ test('sim: a delegation the item no longer needs after its start was judged not 
   s.w.review(s.runId, 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: delivered.digest, verdict: 'approved', evidence: [file] });
   assert.equal(s.w.run(s.runId).operations[lost.id].state, 'refused');
 });
+
+test('sim: a department and 刑部 pass deliveries and rework straight to each other, never between departments', async t => {
+  const s = world(t);
+  s.as(s.shangshu); const xingbu = s.w.launch(s.runId, 'xingbu', 'head', 'W-001', { spec: 'Verify', generation: 1 }).member.id;
+  s.as(s.shangshu); const libu = s.w.launch(s.runId, 'libu', 'head', 'W-001', { spec: 'Docs', generation: 1 }).member.id;
+  s.as(s.bingbu); const op = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1));
+  const file = path.join(s.w.run(s.runId).project, 'src', 'f1'); fs.writeFileSync(file, 'x');
+  s.as(op.member.id); s.w.result(s.runId, op.operation.id, { files: [file] });
+  s.done(op.member.id); s.done(s.bingbu); s.done(xingbu); s.done(libu);
+  // 兵部 → 刑部: Orca lets only the creator (尚書) or coordinator reopen 刑部, so the relay forwards it as is.
+  s.as(s.bingbu);
+  const ask = s.w.message(s.runId, xingbu, 'W-001', 'Please accept the delivery', undefined, 1);
+  assert.ok(['delivered', 'owner-required'].includes(ask.state), JSON.stringify(ask));
+  await s.relayRound();
+  assert.equal(s.w.run(s.runId).messages.find(x => x.id === ask.messageId).state, 'delivered');
+  s.done(xingbu);
+  // 刑部 → 兵部 rework, and 刑部 → 尚書 report.
+  s.as(xingbu);
+  assert.ok(['delivered', 'owner-required'].includes(s.w.message(s.runId, s.bingbu, 'W-001', 'Rework: f1 is empty', undefined, 1).state));
+  assert.ok(['delivered', 'owner-required'].includes(s.w.message(s.runId, s.shangshu, 'W-001', 'Accepted', undefined, 1, 'report').state));
+  // Departments still do not route among themselves.
+  s.as(s.bingbu);
+  assert.throws(() => s.w.message(s.runId, libu, 'W-001', 'Hi', undefined, 1), /越級/);
+});

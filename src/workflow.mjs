@@ -12,6 +12,9 @@ import { relayStatus } from './relay-heartbeat.mjs';
 import { nativeWithReceipt, saveNativeReceipt, nativeReceipts, acknowledgeNativeReceipts } from './workflow-receipts.mjs';
 
 const departments = ['hubu', 'libu', 'bingbu', 'xingbu', 'gongbu', 'libu_hr'];
+// A department hands a delivery straight to 刑部 for acceptance and 刑部 returns rework straight to it, so the
+// deliver-verify-fix loop does not wait on a 尚書 turn each way; 尚書 still hears the outcome.
+const departmentRoutes = role => !departments.includes(role) ? [] : role === 'xingbu' ? ['shangshu', ...departments.filter(x => x !== 'xingbu')] : ['shangshu', 'xingbu'];
 const hash = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
 const fail = message => { throw new Error(message); };
 // Same digest as hash(fs.readFileSync(file)), which hashes the Buffer's JSON form; stored digests use that form,
@@ -1424,7 +1427,7 @@ export class Workflow {
         original.state = 'forwarding';
       }
       const route = source.position === 'head' && target.position === 'executor' && target.supervisor === source.id ||
-        target.position === 'head' && ({ taizi: ['zhongshu'], zhongshu: ['menxia', 'shangshu', 'taizi'], menxia: ['zhongshu', 'shangshu'], shangshu: ['zhongshu', 'menxia', ...departments] }[source.role] || (departments.includes(source.role) ? ['shangshu'] : [])).includes(target.role);
+        target.position === 'head' && ({ taizi: ['zhongshu'], zhongshu: ['menxia', 'shangshu', 'taizi'], menxia: ['zhongshu', 'shangshu'], shangshu: ['zhongshu', 'menxia', ...departments] }[source.role] || departmentRoutes(source.role)).includes(target.role);
       if (!route && !revive && !swap && !slot) fail('不允許此跨省部或越級交接');
       if (item && !revive && (!source.scopes.includes('*') && !source.scopes.includes(work) || !target.scopes.includes('*') && !target.scopes.includes(work))) fail('交接不屬於來源及目標的共同工作範圍');
       if (target.position === 'executor' && (!item || !approval(run, item))) fail('實作續辦缺少有效核可');
