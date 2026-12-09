@@ -30,6 +30,23 @@ test('relay CLI exposes usage and rejects missing explicit run/session or extra 
     assert.match(result.stderr, /--run|--session|多餘/);
   }
 });
+test('every command and option the help text lists passes argument checks', () => {
+  const invoke = args => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { ...process.env, EDICT_HOME: path.join(os.tmpdir(), `edict-args-${process.pid}`) } });
+  for (const args of [
+    ['limits', '--executors', '4', '--session', 'codex:args'],
+    ['queue', 'start', 'q-1', '--run', 'run-x', '--session', 'codex:args'],
+    ['queue', 'list', '--run', 'run-x', '--all', '--session', 'codex:args'],
+    ['team', 'swap', 'zhongshu,shangshu', '--heads', '--agent', 'claude', '--model', 'm', '--effort', 'high', '--now', '--run', 'run-x', '--session', 'codex:args'],
+    ['team', 'swap', 'bingbu', '--force', '--run', 'run-x', '--session', 'codex:args'],
+    ['team', 'swap', 'bingbu', '--cancel', '--run', 'run-x', '--session', 'codex:args'],
+    ['queue', 'cancel', 'q-1', '--run', 'run-x', '--session', 'codex:args'],
+    ['handoff', 'export', '--to', 'claude', '--model', 'm', '--effort', 'high', '--run', 'run-x', '--session', 'codex:args'],
+  ]) {
+    const result = invoke(args);
+    // Later steps may still fail here (no session or Orca); the argument checks must not.
+    assert.doesNotMatch(result.stderr, /未知命令|不接受 --|多餘的命令參數/, args.join(' '));
+  }
+});
 const homes = new Map();
 function workspace(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-test-'));

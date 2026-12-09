@@ -85,10 +85,12 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
      hooks-review、approval、menu-prompt、native-failed（Orca 已判定失敗）與 idle；
      --unstick 只對 liveness=live 且沒有提示的 draft 送出一個 CR，不重送提示內容；其他發現只回報）
   edict team replace <成員ID> --run <RunID> --spec-file <JSON|-> --session <ID>
-  edict limits [--executors N] --session <ID>                             查看或設定本機同時工作的執行者上限（預設 6）
-  edict queue start <佇列ID> --run <RunID> --session <ID>                 啟動已保留名額的排隊委派
-  edict team swap <成員ID|角色>[,...] | --heads --run <RunID> [--agent A] [--model M] [--effort E] [--now | --force] --session <ID>
     （僅直接上級；原成員須已結束。新成員沿用原職務與範圍，使用目前角色設定，例如 config set 換代理後）
+  edict team swap <成員ID|角色>[,...] | --heads --run <RunID> [--agent A] [--model M] [--effort E] [--now | --force | --cancel] --session <ID>
+    （僅原對話；先存設定，頭領結束後由 relay 換手；執行代理完成委派後即改用新設定，--force 才停止並換手）
+  edict limits [--executors N] --session <ID>                             查看或設定本機同時工作的執行者上限（預設 6）
+  edict queue start|cancel <佇列ID> --run <RunID> --session <ID>          啟動或取消已排隊的委派
+  edict queue list --run <RunID> [--all] --session <ID>                   列出排隊中與已保留名額的委派
   edict revive --run <RunID> --session <ID>
     （僅原對話 owner；Orca 重啟等原因使成員的回合沒有完成就結束時使用。先 sync，再叫回這些成員（頭領優先），
      由原成員核對進度後繼續；叫回失敗的成員改由新成員接手。已叫回或已替換的成員會跳過，可重複執行）
@@ -143,7 +145,7 @@ function settings(config, role, options) {
 // The Orca commands and flags src/native.mjs calls (nativeArgs adds --json, and --full for orchestration).
 export const DOCTOR_INTERFACES = [
   ['worker-start', '--run', '--spec-file', '--worktree', '--agent', '--task-title', '--model', '--effort', '--retry-request'],
-  ['send', '--run', '--to', '--subject', '--type', '--body', '--retry-request'],
+  ['send', '--run', '--to', '--subject', '--type', '--body', '--interrupt', '--retry-request'],
   ['run-create', '--objective', '--retry-request'],
   ['run-use', '--id', '--retry-request'],
   ['run-show', '--id'],
@@ -155,7 +157,7 @@ export const DOCTOR_INTERFACES = [
   ['inbox', '--run', '--terminal', '--limit'],
   ['request-show', '--request'],
 ].map(([command, ...flags]) => ({ args: ['orchestration', command], flags: [...flags, '--json', '--full'] }))
-  .concat({ args: ['worktree', 'show'], flags: ['--worktree', '--json'] });
+  .concat({ args: ['worktree', 'show'], flags: ['--worktree', '--json'] }, { args: ['agent', 'launch'], flags: ['--agent', '--worktree', '--model', '--effort', '--prompt'] });
 async function doctor(id) {
   const state = readSession(id);
   console.log(`${PACKAGE.name} ${PACKAGE.version}；對話：${id}；Edict：${state?.active ? '已啟用' : '未啟用'}`);
@@ -194,7 +196,7 @@ export async function main(argv) {
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
     'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, full: { type: 'boolean' },
-    now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, to: { type: 'string' }, executors: { type: 'string' },
+    now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, cancel: { type: 'boolean' }, to: { type: 'string' }, executors: { type: 'string' },
   } });
   const [command, sub, role] = positionals;
   if (options.version) {
@@ -214,14 +216,16 @@ export async function main(argv) {
     update: ['session'],
     run: ['session', 'objective'],
     work: ['session', 'run', 'work', 'spec-file', 'operation', 'full'],
-    team: ['session', 'run', 'work', 'spec-file', 'note'],
+    team: ['session', 'run', 'work', 'spec-file', 'note', 'heads', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'now', 'force', 'cancel'],
     delegate: ['session', 'run', 'work', 'spec-file'],
     review: ['session', 'run', 'work', 'spec-file'],
     control: ['session', 'run', 'work'],
     sync: ['session', 'run'],
     revive: ['session', 'run'],
     recover: ['session', 'run', 'operation', 'resolve', 'message', 'reason'],
-    handoff: ['session', 'run', 'file', 'note'],
+    handoff: ['session', 'run', 'file', 'note', 'to', 'model', 'effort'],
+    limits: ['session', 'executors'],
+    queue: ['session', 'run', 'all'],
     relay: ['session', 'run', 'once', 'interval', 'log', 'unstick', 'remind-interval'],
     remind: ['session', 'run', 'text', 'id'],
     stalls: ['session', 'run', 'unstick'],
@@ -370,18 +374,20 @@ export async function main(argv) {
       print(workflow.dismiss(options.run, role, options.note)); return 0;
     }
     if (sub === 'swap') {
+      if (options.force && options.now) throw new Error('--force 直接停止成員，不與 --now 同用');
+      if (options.cancel && ['agent', 'model', 'effort', 'clear-model', 'clear-effort', 'now', 'force'].some(k => options[k] !== undefined)) throw new Error('--cancel 只取消換手安排，不與其他換手選項同用');
       const targets = workflow.swapTargets(options.run, role ? role.split(',').map(x => x.trim()).filter(Boolean) : [], { heads: !!options.heads });
       // One command for "switch these members to that model": save the settings for each member's position first,
       // so every replacement starts with them.
-      if (['agent', 'model', 'effort', 'clear-model', 'clear-effort'].some(k => options[k] !== undefined)) {
+      if (!options.cancel && ['agent', 'model', 'effort', 'clear-model', 'clear-effort'].some(k => options[k] !== undefined)) {
         assertWorkflowOwner(id);
         const state = readSession(id);
         for (const m of targets) state.config = settings(state.config, m.role, { ...options, position: m.position });
         writeSession(state);
       }
-      if (options.force && options.now) throw new Error('--force 直接停止成員，不與 --now 同用');
-      const result = workflow.swap(options.run, targets.map(m => m.id), { interrupt: !!options.now, force: !!options.force });
-      print(result); return result.members.some(x => x.state === 'blocked' || x.notice === 'failed') ? 1 : 0;
+      const result = workflow.swap(options.run, targets.map(m => m.id), { interrupt: !!options.now, force: !!options.force, cancel: !!options.cancel });
+      // A failed notice is reported but the swap stays arranged; the relay still replaces the member once it ends.
+      print(result); return result.members.some(x => x.state === 'blocked') ? 1 : 0;
     }
     if (sub === 'replace') {
       if (!role) throw new Error('用法：team replace <成員ID> --run <RunID> --spec-file <JSON>');
@@ -394,7 +400,8 @@ export async function main(argv) {
   }
   if (command === 'queue') {
     if (sub === 'list') { print((workflow.run(options.run).queue || []).filter(q => options.all || ['queued', 'offered'].includes(q.state))); return 0; }
-    if (sub !== 'start' || !role) throw new Error('用法：queue start <佇列ID> --run <RunID> --session <ID>｜queue list --run <RunID> [--all]');
+    if (sub === 'cancel' && role) { print(workflow.cancelQueued(options.run, role)); return 0; }
+    if (sub !== 'start' || !role) throw new Error('用法：queue start|cancel <佇列ID> --run <RunID> --session <ID>｜queue list --run <RunID> [--all]');
     const result = workflow.startQueued(options.run, role);
     print(result); return result.confirmed === false ? 1 : 0;
   }
@@ -414,6 +421,8 @@ export async function main(argv) {
   if (command === 'handoff') {
     if (sub === 'cancel') { print(workflow.handoffCancel(options.run)); return 0; }
     if (sub !== 'export') throw new Error('handoff 支援 export、accept、cancel');
+    if (!options.to && (options.model || options.effort)) throw new Error('--model／--effort 只能搭配 --to');
+    if (options.effort && !options.model) throw new Error('--effort 必須搭配 --model');
     const packet = workflow.handoffExport(options.run, options.note);
     const file = path.join(home(), 'handoffs', `${packet.id}.json`);
     atomicJSON(file, packet);
