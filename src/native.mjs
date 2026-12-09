@@ -60,6 +60,11 @@ export class NativeRuntime {
     }
     return value.result;
   }
+  // Opens a new agent conversation (chat or terminal, per the user's Orca setting) in an existing workspace.
+  launchAgent({ agent, model, effort, prompt, worktree }) {
+    return this.call(['agent', 'launch', '--agent', agent, ...(worktree ? ['--worktree', `path:${worktree}`] : []),
+      ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), '--prompt', prompt]);
+  }
   currentRun() {
     const data = this.call(['orchestration', 'run-current']);
     return data.run?.id || data.runId || null;

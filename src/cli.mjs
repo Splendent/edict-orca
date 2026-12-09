@@ -85,7 +85,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
      hooks-review、approval、menu-prompt、native-failed（Orca 已判定失敗）與 idle；
      --unstick 只對 liveness=live 且沒有提示的 draft 送出一個 CR，不重送提示內容；其他發現只回報）
   edict team replace <成員ID> --run <RunID> --spec-file <JSON|-> --session <ID>
-  edict team swap <成員ID|角色>[,...] | --heads --run <RunID> [--agent A] [--model M] [--effort E] [--now] --session <ID>
+  edict team swap <成員ID|角色>[,...] | --heads --run <RunID> [--agent A] [--model M] [--effort E] [--now | --force] --session <ID>
     （僅直接上級；原成員須已結束。新成員沿用原職務與範圍，使用目前角色設定，例如 config set 換代理後）
   edict revive --run <RunID> --session <ID>
     （僅原對話 owner；Orca 重啟等原因使成員的回合沒有完成就結束時使用。先 sync，再叫回這些成員（頭領優先），
@@ -100,6 +100,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
 
 太子交棒（目前協調者 → 另一個對話）：
   edict handoff export --run <RunID> [--note <交接說明>] --session <ID>   產生一次性交棒檔
+  edict handoff export --run <RunID> --to <代理> [--model M] [--effort E] --session <ID>   產生交棒檔並在 Orca 開啟接手對話
   edict handoff accept --file <交棒檔>                                    在接手對話執行 Orca run-use 並核對
   edict handoff cancel --run <RunID> --session <ID>                       撤回尚未接手的交棒
 
@@ -191,7 +192,7 @@ export async function main(argv) {
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
     'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, full: { type: 'boolean' },
-    now: { type: 'boolean' }, heads: { type: 'boolean' },
+    now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, to: { type: 'string' },
   } });
   const [command, sub, role] = positionals;
   if (options.version) {
@@ -370,7 +371,8 @@ export async function main(argv) {
         for (const m of targets) state.config = settings(state.config, m.role, { ...options, position: m.position });
         writeSession(state);
       }
-      const result = workflow.swap(options.run, targets.map(m => m.id), { interrupt: !!options.now });
+      if (options.force && options.now) throw new Error('--force 直接停止成員，不與 --now 同用');
+      const result = workflow.swap(options.run, targets.map(m => m.id), { interrupt: !!options.now, force: !!options.force });
       print(result); return result.members.some(x => x.state === 'blocked' || x.notice === 'failed') ? 1 : 0;
     }
     if (sub === 'replace') {
@@ -402,6 +404,15 @@ export async function main(argv) {
     const file = path.join(home(), 'handoffs', `${packet.id}.json`);
     atomicJSON(file, packet);
     const { token, ...summary } = packet;
+    if (options.to) {
+      let launch, launchError;
+      try { launch = workflow.handoffLaunch(file, packet, { agent: options.to, model: options.model, effort: options.effort }); }
+      catch (error) { launchError = { message: error.message, code: error.code ?? null, receipt: error.receipt ?? null }; }
+      print({ ...summary, file, launch: launch ?? null, launchError: launchError ?? null,
+        next: launch ? `已在 Orca 開啟接手對話（${options.to}${options.model ? ` ${options.model}` : ''}），它會執行 handoff accept。本對話先處理完已收到的喚醒訊息；接手後本對話對此 Run 的命令會被 Orca 拒絕，relay 在下一輪自行結束。`
+          : `開啟接手對話失敗或結果未知：${launchError.message}。先在 Orca 確認是否已出現新的對話分頁；沒有時才請使用者自行開新對話並執行 handoff accept --file ${JSON.stringify(file)}，不要重複啟動。` });
+      return launch ? 0 : 1;
+    }
     print({ ...summary, file, next: `請使用者開啟另一個 Orca 對話（尚未協調任何 Run），在該對話執行 edict handoff accept --file ${JSON.stringify(file)}。接手後本對話對此 Run 的命令會被 Orca 拒絕；交棒前先處理完已收到的喚醒訊息。本對話的 relay 不隨交棒移轉：接手對話完成接手時會在背景啟動自己的 relay，本對話的 relay 在下一輪發現不再是 owner 後自行結束。` });
     return 0;
   }

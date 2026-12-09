@@ -441,6 +441,10 @@ function mayRecover(run, actor, op) {
   const origin = run.members[op.actorId];
   return !origin || origin.retired || !Object.values(run.operations).some(x => x.memberId === origin.id && ['submitted', 'accepted', 'unknown'].includes(x.state));
 }
+// Codex invokes skills with $; Claude Code and the others with /. A non-default EDICT_HOME is named so the taker uses it.
+export function handoffPrompt(agent, file, env = process.env) {
+  return `${agent === 'codex' ? '$edict' : '/edict'} handoff accept ${JSON.stringify(file)}${env.EDICT_HOME ? `（EDICT_HOME=${path.resolve(env.EDICT_HOME)}）` : ''}`;
+}
 // A member with a start, a delegation or a message still in flight or unresolved has not ended.
 const busy = (run, member) => Object.values(run.operations).some(x => x.memberId === member.id && ['submitted', 'accepted', 'unknown'].includes(x.state));
 const SWAP_NOTICE = '換手通知：原對話已安排由新成員以新設定接手你的職務。請立即把目前進度、未完成事項與下一步寫成交接說明（放在你的報告），不要再開始新的工作或委派，然後回報 worker_done 結束。你的下屬會由新成員接管。';
@@ -473,7 +477,8 @@ function designOnly(item) { return !item.writes.length && !item.result; }
 // while their duty is still open. Nobody else wakes them, so the Run stops there until the root revives them.
 function interruptedMembers(run) {
   if (run.cancelled || run.enabled === false) return [];
-  return Object.values(run.members).filter(m => !m.retired && ['head', 'executor'].includes(m.position)).flatMap(member => {
+  // A member with a pending swap is replaced by swapDue instead of being woken.
+  return Object.values(run.members).filter(m => !m.retired && !m.swap && ['head', 'executor'].includes(m.position)).flatMap(member => {
     const ops = Object.values(run.operations).filter(op => op.memberId === member.id);
     if (ops.some(op => ['submitted', 'accepted', 'unknown', 'forwarding'].includes(op.state))) return [];
     const last = ops.filter(op => op.dispatchId).sort((a, b) => a.sequence - b.sequence).at(-1);
@@ -892,6 +897,13 @@ export class Workflow {
     return { kind: 'edict-handoff', version: 1, id: exported.handoff.id, token, session: this.session, edictHome: path.resolve(home()), runId,
       createdAt: exported.handoff.createdAt, note: exported.handoff.note, objective: exported.objective, project: exported.project,
       items: exported.items, heads: exported.heads, pending: exported.pending };
+  }
+  // Opens the conversation that takes over, with the accept command as its first input. A lost launch reply is not
+  // retried as a fresh launch (that could open two takers); the caller reports it instead.
+  handoffLaunch(file, packet, { agent, model, effort }) {
+    if (!agent) fail('--to 必須指定代理，例如 claude 或 codex');
+    if (effort && !model) fail('--effort 必須搭配 --model');
+    return this.runtime.launchAgent({ agent, model, effort, worktree: packet.project, prompt: handoffPrompt(agent, file) });
   }
   handoffCancel(runId) {
     return this.mutate(runId, (run, actor, db) => {
@@ -1959,17 +1971,22 @@ export class Workflow {
   }
   // The root arranges swaps in one step: each member is marked, a running head is asked for its handover (directly,
   // with --interrupt when now), and the relay replaces each one with the current settings once it has ended.
-  swap(runId, memberIds, { interrupt = false } = {}) {
+  // force (only on the user's explicit request) stops running members with Orca's guarded stop instead of waiting:
+  // the member is replaced once Orca confirms it stopped, never on an unconfirmed stop.
+  swap(runId, memberIds, { interrupt = false, force = false } = {}) {
     if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以安排換手');
     this.mutate(runId, run => {
       for (const id of memberIds) {
         const m = run.members[id];
         if (!m || m.retired) fail(`成員 ${id} 不存在或已停用`);
-        m.swap = { requestedAt: new Date().toISOString(), interrupt };
+        m.swap = { requestedAt: new Date().toISOString(), interrupt, force };
+        if (force) for (const op of Object.values(run.operations)) if (op.memberId === id && op.state === 'accepted' && op.dispatchId) op.stopRequested = true;
       }
     });
+    const stops = force ? this.drainStops(runId) : [];
     const notices = memberIds.map(id => {
       const run = this.run(runId), member = run.members[id];
+      if (force) return { memberId: id, notice: 'stop' };
       // An executor is never told to stop early: it finishes its delegated work and is replaced afterwards.
       if (member.position !== 'head' || !busy(run, member)) return { memberId: id, notice: 'none' };
       try {
@@ -1979,7 +1996,7 @@ export class Workflow {
     });
     const replaced = this.swapDue(runId, { only: memberIds });
     const members = notices.map(row => ({ ...row, ...(replaced.find(x => x.memberId === row.memberId) || {}) }));
-    return { members, next: members.every(x => x.state === 'started') ? '已全部由新成員接手'
+    return { members, ...(force ? { stops } : {}), next: members.every(x => x.state === 'started') ? '已全部由新成員接手'
       : 'relay 會在各成員結束後自動換手並通知你；state=blocked 的成員依 error 處理' };
   }
   // Replaces every member with a pending swap that has ended. A member still running is left for a later round.
@@ -1993,7 +2010,11 @@ export class Workflow {
       // A replacement already started (or with an unknown start) must not be started twice.
       const pending = Object.values(run.operations).find(x => x.replacesMember === id && x.state !== 'refused');
       if (pending) { rows.push({ ...row, state: pending.state === 'unknown' ? 'unknown' : 'started', replacement: pending.memberId }); continue; }
-      if (busy(run, member)) { rows.push({ ...row, state: 'waiting' }); continue; }
+      if (busy(run, member)) {
+        const unconfirmed = Object.values(run.operations).find(x => x.memberId === id && x.stopRequested && x.stopAttempt?.state === 'unconfirmed');
+        rows.push(unconfirmed ? { ...row, state: 'blocked', error: `Orca 無法確認已停止：${unconfirmed.stopAttempt.error || '未知原因'}；確認該終端後再處理，不在未確認時換手` } : { ...row, state: 'waiting' });
+        continue;
+      }
       const previous = Object.values(run.operations).findLast(x => x.memberId === id && x.state === 'settled');
       const generation = previous?.work ? run.items[previous.work]?.generation : undefined;
       try {

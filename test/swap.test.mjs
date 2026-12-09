@@ -186,3 +186,54 @@ test('relay tells the root once when it cannot settle an orphaned send', async t
   assert.match(alerts[0].remind, /edict recover/);
   assert.equal(f.w.run('run-test').operations[op.id].state, 'unknown');
 });
+
+test('swap --force stops a running head with a guarded stop and replaces it once Orca confirms', t => {
+  const f = fixture(t), sent = interrupting(f), stops = [];
+  f.runtime.stop = dispatchId => { stops.push(dispatchId); f.runtime.rows.find(x => x.dispatchId === dispatchId).state = 'stopped'; return { dispatchId, state: 'stopped' }; };
+  f.root();
+  const result = f.w.swap('run-test', [f.bingbu.id], { force: true });
+  assert.equal(sent.length, 0);
+  assert.deepEqual(stops, [f.bingbu.dispatchId]);
+  assert.equal(result.members[0].notice, 'stop');
+  assert.equal(result.members[0].state, 'started');
+  assert.equal(f.w.run('run-test').members[f.bingbu.id].retired, true);
+});
+
+test('swap --force never replaces on an unconfirmed stop', t => {
+  const f = fixture(t);
+  f.runtime.stop = () => { throw Object.assign(new Error('stop_unknown'), { code: 'stop_unknown' }); };
+  f.root();
+  const result = f.w.swap('run-test', [f.bingbu.id], { force: true });
+  assert.equal(result.members[0].state, 'blocked');
+  assert.match(result.members[0].error, /無法確認已停止/);
+  assert.notEqual(f.w.run('run-test').members[f.bingbu.id].retired, true);
+  assert.equal(Object.values(f.w.run('run-test').operations).some(x => x.replacesMember === f.bingbu.id), false);
+});
+
+test('a member waiting for its swap is replaced, not woken, after an interruption', t => {
+  const f = fixture(t);
+  settle(f, f.bingbu.dispatchId);
+  // Mark its last Dispatch as cut off mid-turn, as the stall check does when Orca fails it.
+  f.w.mutate('run-test', run => {
+    const last = Object.values(run.operations).filter(x => x.memberId === f.bingbu.id && x.dispatchId).at(-1);
+    last.interrupted = { state: 'failed', stage: 'settled', at: new Date().toISOString() };
+  });
+  assert.equal(f.w.interrupted('run-test').some(x => x.memberId === f.bingbu.id), true);
+  f.w.mutate('run-test', run => { run.members[f.bingbu.id].swap = { requestedAt: new Date().toISOString() }; });
+  assert.equal(f.w.interrupted('run-test').some(x => x.memberId === f.bingbu.id), false);
+});
+
+test('handoff --to opens the taker with the accept command in the project, and names a custom EDICT_HOME', async t => {
+  const { handoffPrompt } = await import('../src/workflow.mjs');
+  const f = fixture(t), launches = [];
+  f.runtime.launchAgent = request => { launches.push(request); return { outcome: { kind: 'chat' } }; };
+  const packet = { project: f.project };
+  assert.deepEqual(f.w.handoffLaunch('/h/p.json', packet, { agent: 'claude', model: 'claude-opus-5-5' }), { outcome: { kind: 'chat' } });
+  assert.equal(launches[0].worktree, f.project);
+  assert.equal(launches[0].model, 'claude-opus-5-5');
+  assert.match(launches[0].prompt, /^\/edict handoff accept "\/h\/p\.json"/);
+  assert.equal(handoffPrompt('codex', '/h/p.json', {}), '$edict handoff accept "/h/p.json"');
+  assert.match(handoffPrompt('claude', '/h/p.json', { EDICT_HOME: '/x/edict' }), /EDICT_HOME=/);
+  assert.throws(() => f.w.handoffLaunch('/h/p.json', packet, {}), /--to/);
+  assert.throws(() => f.w.handoffLaunch('/h/p.json', packet, { agent: 'claude', effort: 'high' }), /--model/);
+});

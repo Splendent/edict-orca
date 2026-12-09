@@ -170,7 +170,7 @@ edict config set bingbu --session "$EDICT_SESSION_ID" --position executor --inhe
 edict team swap zhongshu,shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --agent claude --model "$SELECTED_MODEL" --now
 ```
 
-它先改各成員所在職位的設定，再請仍在執行的頭領寫交接後結束（`--now` 以 Orca `--interrupt` 打斷目前的回合），relay 在每位成員結束後自動換手並通知太子。`--heads` 代表全部頭領。發起者已結束、結果未知的操作由 relay 以 root 身分自動 recover 一次，無法判定時通知太子。
+它先改各成員所在職位的設定，再請仍在執行的頭領寫交接後結束（`--now` 以 Orca `--interrupt` 打斷目前的回合），relay 在每位成員結束後自動換手並通知太子。`--heads` 代表全部頭領。成員卡住不回應時，經使用者明確同意可改用 `--force`：以 Orca 受控停止結束其派工，Orca 確認停止後立即換手，無法確認時不換。發起者已結束、結果未知的操作由 relay 以 root 身分自動 recover 一次，無法判定時通知太子。
 
 修改設定不更換執行中的代理；續辦沿用原成員設定快照。要讓既有職務改用新設定，或原成員上下文已用盡，由直接上級在原成員結束後執行 `edict team replace <成員ID>`：新成員沿用原職務、scope 與委派範圍，以目前設定啟動，原成員停用，下屬改由新頭領管理。完整 v2 設定可在首次 init 時用 `--import-config` 匯入，已有設定不得再匯入覆寫。
 
@@ -178,7 +178,7 @@ edict team swap zhongshu,shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RU
 
 原對話上下文接近上限，或要改用其他代理協調時，可把太子職責交給同一台機器上的另一個 Orca 對話：
 
-1. 原對話執行 `/edict handoff`，代理以 `edict handoff export --run <RunID>` 產生一次性交棒檔（存於 EDICT_HOME，權限 600）。
+1. 原對話執行 `/edict handoff`，代理以 `edict handoff export --run <RunID>` 產生一次性交棒檔（存於 EDICT_HOME，權限 600）。加 `--to <代理> [--model <模型>]` 時，CLI 以 Orca `agent launch` 在同一專案開啟接手對話並送入 accept 指令，第 2 步自動完成。
 2. 開一個尚未協調任何 Run 的新對話，執行 `/edict handoff accept <交棒檔>`。CLI 以 Orca `run-use` 接手並核對身分，原對話之後對此 Run 的命令由 Orca 拒絕（`consumer_fenced`）。
 3. 在途 worker 不需重派；之後的提問與 `worker_done` 送到接手對話。
 
