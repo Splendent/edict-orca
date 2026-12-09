@@ -432,6 +432,15 @@ function memberFor(run, identity) {
   if (!member || member.dispatchId !== identity.dispatchId || member.retired) fail('原生呼叫者沒有有效團隊成員綁定');
   return member;
 }
+// Only the original caller may check its operation, except that root takes over once that caller is gone:
+// recover only reads Orca records by request ID and mailbox, so it never resends.
+function mayRecover(run, actor, op) {
+  if (!op) return false;
+  if (op.actorId === actor.id) return true;
+  if (actor.id !== 'root') return false;
+  const origin = run.members[op.actorId];
+  return !origin || origin.retired || !Object.values(run.operations).some(x => x.memberId === origin.id && ['submitted', 'accepted', 'unknown'].includes(x.state));
+}
 function currentHolder(run, memberId) {
   let member = run.members[memberId];
   for (const seen = new Set(); member?.retired && member.replacedBy && !seen.has(member.id);) { seen.add(member.id); member = run.members[member.replacedBy]; }
@@ -1450,7 +1459,7 @@ export class Workflow {
   }
   recover(runId, operationId) {
     const run = this.run(runId), actor = memberFor(run, this.runtime.identity(runId)), op = run.operations[operationId];
-    if (!op || op.actorId !== actor.id) fail('只能以原呼叫身分查核此操作；不猜測或改 ID 重送');
+    if (!mayRecover(run, actor, op)) fail('只能以原呼叫身分查核此操作；原發起者已結束時由 root 查核；不猜測或改 ID 重送');
     const request = this.runtime.request(op.requestId);
     const message = run.messages.find(x => x.id === operationId);
     const legacyCommand = /^(.+) orchestration send：spawnSync \1 ENAMETOOLONG；沒有改用其他 Orca 入口，也沒有重試$/u.exec(op.error || '')?.[1];
@@ -1547,7 +1556,7 @@ export class Workflow {
   resolve(runId, operationId, { outcome, message, reason } = {}) {
     if (!['delivered', 'not-delivered'].includes(outcome)) fail('--resolve 只接受 delivered 或 not-delivered');
     const run = this.run(runId), actor = memberFor(run, this.runtime.identity(runId)), op = run.operations[operationId];
-    if (!op || op.actorId !== actor.id) fail('只能以原呼叫身分裁決此操作');
+    if (!mayRecover(run, actor, op)) fail('只能以原呼叫身分裁決此操作；原發起者已結束時由 root 裁決');
     if (op.operationKind !== 'continuation' || op.state !== 'unknown') fail('只有結果未知的訊息傳送可以人工裁決；先執行 recover');
     const request = this.runtime.request(op.requestId);
     if (request.state === 'completed') fail('Orca 已記錄此請求完成；改用 recover 核對收據');
