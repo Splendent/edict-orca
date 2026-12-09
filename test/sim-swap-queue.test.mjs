@@ -158,3 +158,53 @@ test('sim: a lost start Orca did make is found by its task title and bound, even
   assert.equal(op.state, 'accepted', JSON.stringify(out.filter(x => x.type !== 'settle')));
   assert.equal(s.member(lost.memberId).dispatchId, [...s.orca.dispatches.values()].at(-1).dispatchId);
 });
+
+// A start whose answer is lost, made old enough for the relay to judge it.
+function loseStart(s, data, { lands = false } = {}) {
+  s.as(s.bingbu);
+  const start = s.orca.start.bind(s.orca);
+  s.orca.start = (...args) => { if (lands) start(...args); throw new Error('response lost'); };
+  assert.throws(() => s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', data), /response lost/);
+  s.orca.start = start;
+  const lost = Object.values(s.w.run(s.runId).operations).find(x => x.operationKind === 'start' && x.state === 'unknown');
+  s.root();
+  s.w.mutate(s.runId, run => { run.operations[lost.id].submittedAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
+  return lost;
+}
+
+test('sim: a lost start in a new child worktree is bound with its worktree, so the executor can deliver', async t => {
+  const s = world(t);
+  const lost = loseStart(s, { ...files(1), worktree: 'new-child' }, { lands: true });
+  s.done(s.bingbu);
+  await s.relayRound();
+  const op = s.w.run(s.runId).operations[lost.id];
+  assert.equal(op.state, 'accepted');
+  assert.equal(op.root, `/fake-worktrees/wt-${op.dispatchId}`);
+});
+
+test('sim: a task Orca created without a Dispatch is judged not started once the wait is over', async t => {
+  const s = world(t);
+  const lost = loseStart(s, files(1));
+  const tasks = s.orca.tasks.bind(s.orca);
+  s.orca.tasks = () => [...tasks(), { id: 'task-orphan', status: 'failed', title: `兵部郎中｜W-001｜${lost.memberId.slice(0, 8)}` }];
+  s.done(s.bingbu);
+  const out = await s.relayRound();
+  assert.equal(out.find(x => x.type === 'orphan-recover')?.state, 'refused', JSON.stringify(out));
+  assert.match(s.w.run(s.runId).operations[lost.id].resolution.evidence, /沒有 Dispatch/);
+});
+
+test('sim: a start still submitted while its caller runs is not judged; once the caller ends it is', async t => {
+  const s = world(t);
+  s.as(s.shangshu); s.w.message(s.runId, s.bingbu, 'W-001', 'Go', undefined, 1);
+  s.as(s.bingbu);
+  const op = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1)).operation;
+  // The caller's worker-start call is taken to be still in flight: the operation never left submitted.
+  s.root();
+  s.w.mutate(s.runId, run => { Object.assign(run.operations[op.id], { state: 'submitted', dispatchId: null, submittedAt: new Date(Date.now() - 16 * 60 * 1000).toISOString() }); run.members[op.memberId].dispatchId = null; });
+  const tasks = s.orca.tasks.bind(s.orca);
+  s.orca.tasks = () => tasks().filter(x => !x.title?.endsWith(op.memberId.slice(0, 8)));
+  assert.deepEqual((await s.relayRound()).filter(x => x.type === 'orphan-recover'), []);
+  s.done(s.bingbu);
+  const out = await s.relayRound();
+  assert.equal(out.find(x => x.type === 'orphan-recover')?.state, 'refused', JSON.stringify(out.filter(x => x.type !== 'settle')));
+});

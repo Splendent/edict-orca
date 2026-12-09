@@ -30,8 +30,10 @@ test('relay CLI exposes usage and rejects missing explicit run/session or extra 
     assert.match(result.stderr, /--run|--session|多餘/);
   }
 });
-test('every command and option the help text lists passes argument checks', () => {
-  const invoke = args => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { ...process.env, EDICT_HOME: path.join(os.tmpdir(), `edict-args-${process.pid}`) } });
+test('every command and option the help text lists passes argument checks', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-args-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const invoke = args => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { ...process.env, EDICT_HOME: home } });
   for (const args of [
     ['limits', '--executors', '4', '--session', 'codex:args'],
     ['queue', 'start', 'q-1', '--run', 'run-x', '--session', 'codex:args'],

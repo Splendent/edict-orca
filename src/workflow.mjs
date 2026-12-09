@@ -484,7 +484,17 @@ function reviewStep(run, item) {
 function designOnly(item) { return !item.writes.length && !item.result; }
 // Members whose latest Dispatch ended without finishing (Orca failed or abandoned it, for example on an Orca restart)
 // while their duty is still open. Nobody else wakes them, so the Run stops there until the root revives them.
-const startCheckable = op => ['start', 'replacement'].includes(op?.operationKind) && op.tagged === true && ['unknown', 'submitted'].includes(op.state) && !op.dispatchId;
+const startCheckable = op => ['start', 'replacement'].includes(op?.operationKind) && ['unknown', 'submitted'].includes(op?.state) && !op.dispatchId;
+// Why a lost start cannot be judged yet, or null. A slow start must not be taken for a missing one, and a start still
+// "submitted" may be inside a worker-start call whose caller is still running (or the root's own call), so it waits
+// for that caller to end, or an hour at most. Starts from before submittedAt existed are old enough.
+function startWait(run, op) {
+  const age = op.submittedAt ? Date.now() - Date.parse(op.submittedAt) : Infinity, caller = run.members[op.actorId];
+  if (age < START_SETTLE_MS) return `Orca 尚未回報此啟動；${Math.ceil((START_SETTLE_MS - age) / 60000)} 分鐘後 relay 依任務清單自動判定`;
+  if (op.state === 'submitted' && age < 4 * START_SETTLE_MS && (op.actorId === 'root' || caller && !caller.retired && Object.values(run.operations).some(x => x.id !== op.id && x.memberId === caller.id && ['submitted', 'accepted', 'unknown'].includes(x.state))))
+    return '發起者的啟動指令可能仍在執行；等它結束後再判定';
+  return null;
+}
 function interruptedMembers(run) {
   if (run.cancelled || run.enabled === false) return [];
   // A member with a pending swap is replaced by swapDue instead of being woken.
@@ -1594,27 +1604,29 @@ export class Workflow {
     return { request, operationId, state: op.state, delivery, next };
   }
   // A start whose answer was lost: Orca's request record only answers its original caller, but every task Edict starts
-  // carries the member tag at the end of its title. One matching task means the start landed and its Dispatch is bound;
-  // none, once START_SETTLE_MS has passed, means Orca never started it, so its slot is freed.
+  // carries the member tag at the end of its title. One matching task with a Dispatch means the start landed and the
+  // Dispatch is bound; no Dispatch, once the wait in startWait is over, means nothing runs, so its slot is freed.
   recoverStart(runId, op, request) {
-    const base = { request, operationId: op.id };
-    const age = Date.now() - Date.parse(op.submittedAt);
-    if (age < START_SETTLE_MS) return { ...base, state: op.state, next: `Orca 尚未回報此啟動；${Math.ceil((START_SETTLE_MS - age) / 60000)} 分鐘後 relay 依任務清單自動判定` };
+    const base = { request, operationId: op.id }, wait = startWait(this.run(runId), op);
+    if (wait) return { ...base, state: op.state, next: wait };
     const tag = memberTag(op.memberId), found = this.runtime.tasks(runId).filter(task => typeof task.title === 'string' && task.title.endsWith(tag));
-    if (found.length > 1) return { ...base, state: op.state, next: `Orca 有 ${found.length} 個標題相符的任務；保留占用，請在原對話核對` };
-    if (found.length === 1) {
-      const row = this.runtime.workers(runId).find(x => x.taskId === found[0].id);
-      if (!row) return { ...base, state: op.state, next: 'Orca 已建立任務但還沒有 Dispatch；relay 下一次查核再綁定' };
-      return this.recordReceipt(runId, op.id, { dispatchId: row.dispatchId, taskId: row.taskId, runId, source: 'orca-task-list' });
-    }
+    // shortcut: the 8-hex tag can repeat (about 1 in 4 billion per pair); two matches stay held for the root to check.
+    if (found.length > 1) return { ...base, state: op.state, next: `Orca 有 ${found.length} 個標題以 ${tag} 結尾的任務；保留占用，請在原對話以 recover 核對` };
+    const row = found.length ? this.runtime.workers(runId).find(x => x.taskId === found[0].id) : null;
+    // worker-list names the worktree the same way a start receipt's worktree effect does (worktree show accepts both).
+    if (row) return this.recordReceipt(runId, op.id, { dispatchId: row.dispatchId, taskId: row.taskId, runId, source: 'orca-task-list',
+      ...(row.resource?.worktreeId ? { effects: [{ kind: 'worktree', id: row.resource.worktreeId }] } : {}) });
+    // A title cut before titles kept the tag may have lost it: such a start is only bound, never judged not started.
+    if (!op.tagged && !found.length) return { ...base, state: op.state, next: '此啟動早於任務標題標記，任務清單找不到時無法判定；保留占用' };
     return transaction(db => {
       const saved = getRun(db, this.session, runId), operation = saved.operations[op.id];
       if (!['unknown', 'submitted'].includes(operation.state) || operation.dispatchId) fail('操作狀態已變更；重新 recover');
-      const resolution = { outcome: 'not-started', by: 'edict', at: new Date().toISOString(), evidence: `Orca 任務清單沒有標題以 ${tag} 結尾的任務`, request };
+      const evidence = found.length ? `Orca 建立了任務 ${found[0].id} 但沒有 Dispatch` : `Orca 任務清單沒有標題以 ${tag} 結尾的任務`;
+      const resolution = { outcome: 'not-started', by: 'edict', at: new Date().toISOString(), evidence, request };
       Object.assign(operation, { state: 'refused', effectsApplied: false, resolution });
       if (saved.members[operation.memberId]) saved.members[operation.memberId].retired = true;
       restoreAfterRefusal(saved, operation);
-      return { ...base, state: 'refused', effectsApplied: false, resolution, next: 'Orca 沒有這次啟動，已判定未啟動並釋放名額；排隊委派會重新排隊' };
+      return { ...base, state: 'refused', effectsApplied: false, resolution, next: '沒有執行中的派工，已判定未啟動並釋放名額；排隊委派會重新排隊' };
     });
   }
   // Native mailbox rows that carry exactly this continuation: same target Dispatch, subject and body, not bound to another operation.
@@ -2204,8 +2216,8 @@ export class Workflow {
   // them. recover only reads Orca's records by request ID and the mailbox, so the root runs it once for each.
   orphans(runId) {
     const run = this.run(runId);
-    return Object.values(run.operations).filter(op => op.state === 'unknown' && (startCheckable(op) ? Date.now() - Date.parse(op.submittedAt) >= START_SETTLE_MS
-      : op.actorId && op.actorId !== 'root' && mayRecover(run, run.members.root, op)));
+    return Object.values(run.operations).filter(op => startCheckable(op) ? !startWait(run, op)
+      : op.state === 'unknown' && op.actorId && op.actorId !== 'root' && mayRecover(run, run.members.root, op));
   }
   recoverOrphans(runId, { skip = () => false } = {}) {
     return this.orphans(runId).filter(op => !skip(op.id)).map(op => {

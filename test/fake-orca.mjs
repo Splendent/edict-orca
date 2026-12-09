@@ -81,6 +81,7 @@ export class FakeOrca {
   restart() { for (const x of this.dispatches.values()) if (x.state === 'ready') Object.assign(x, { state: 'failed', lost: true }); }
   // A failed Dispatch whose terminal is still open is not reported as ended (Edict's executionSettled needs exit evidence).
   workers() { return [...this.dispatches.values()].map(x => ({ dispatchId: x.dispatchId, taskId: x.taskId, runId: x.runId, state: x.state,
+    resource: { worktreeId: `wt-${x.dispatchId}` },
     ...(x.terminalCreate ? { stage: 'terminal_create', agentTerminalHandle: null }
       : x.lost ? { stage: 'terminal_missing', hostScope: { kind: 'local' }, observation: { status: 'missing' } }
       : x.state === 'failed' ? { stage: 'agent_readiness', projection: { liveness: { verdict: 'unverifiable' } } } : {}) })); }
@@ -94,6 +95,11 @@ export class FakeOrca {
   }
   dispatch(id) { const x = this.dispatches.get(id); return { id: x.dispatchId, taskId: x.taskId, runId: x.runId, followUpOf: x.followUpOf }; }
   request() { return { state: 'absent' }; }
+  worktreeRoot(receipt) {
+    const id = receipt.effects?.find(x => x.kind === 'worktree')?.id;
+    if (!id) throw new Error('派工收據缺少工作樹身分；未確認成果位置');
+    return `${this.worktreeBase ?? '/fake-worktrees'}/${id}`;
+  }
   // Orca keeps the title Edict gave, cut to 80 characters the way a live Run showed ("…" endings, 77 + "...").
   tasks() { return [...this.dispatches.values()].filter(x => !x.followUpOf).map(x => ({ id: x.taskId, status: x.state, title: x.title && x.title.length > 80 ? `${x.title.slice(0, 77)}...` : x.title })); }
 }

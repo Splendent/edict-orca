@@ -30,7 +30,7 @@ export function startArgs(runId, settings, options, requestId) {
   if (options.name) args.push('--name', options.name);
   return args;
 }
-export const nativeArgs = args => [...args, ...(args[0] === 'orchestration' ? ['--json', '--full'] : ['--json'])];
+export const nativeArgs = (args, full = true) => [...args, ...(args[0] === 'orchestration' && full ? ['--json', '--full'] : ['--json'])];
 export const preflightNative = args => preflightOrca(orcaCommand(), nativeArgs(args));
 
 export class NativeRuntime {
@@ -41,12 +41,12 @@ export class NativeRuntime {
     if (typeof data.worktree?.path !== 'string' || !path.isAbsolute(data.worktree.path)) throw new Error('原生工作樹路徑未確認');
     return data.worktree.path;
   }
-  call(args, input) {
+  call(args, input, { full = true } = {}) {
     let result;
     // nativeFailure marks failures to reach Orca (spawn failure, unparsable response, or a refused/unavailable
     // connection code), so a polling caller can retry them. A semantic ok:false refusal (for example an ended Run)
     // and argv preflight are not marked.
-    try { result = runOrca(orcaCommand(), nativeArgs(args), input === undefined ? {} : { input }); }
+    try { result = runOrca(orcaCommand(), nativeArgs(args, full), input === undefined ? {} : { input }); }
     catch (error) { if (error?.code !== 'EDICT_ARGV_TOO_LONG') error.nativeFailure = true; throw error; }
     let value;
     try { value = JSON.parse(result.stdout); }
@@ -301,10 +301,11 @@ export class NativeRuntime {
   }
   // Every task of the Run with its title; the list is unpaged, so a missing array means the answer is unusable.
   tasks(runId) {
-    const data = this.call(['orchestration', 'task-list', '--run', runId]);
+    // The concise view (id, status, title) is enough; --full adds every spec, about 10 KB a task.
+    const data = this.call(['orchestration', 'task-list', '--run', runId], undefined, { full: false });
     if (!Array.isArray(data?.tasks)) throw new Error('Orca task-list 回應缺少任務清單；未判定啟動結果');
-    // The full record (Edict always asks for --full) names the title task_title; the concise view calls it title.
-    return data.tasks.map(row => ({ id: row.id, title: row.task_title ?? row.title ?? null }));
+    // The full record names the title task_title; the concise view calls it title.
+    return data.tasks.map(row => ({ id: row.id, title: row.title ?? row.task_title ?? null }));
   }
   request(requestId) {
     return this.call(['orchestration', 'request-show', '--request', requestId]);
