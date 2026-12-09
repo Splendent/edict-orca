@@ -85,6 +85,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
      hooks-review、approval、menu-prompt、native-failed（Orca 已判定失敗）與 idle；
      --unstick 只對 liveness=live 且沒有提示的 draft 送出一個 CR，不重送提示內容；其他發現只回報）
   edict team replace <成員ID> --run <RunID> --spec-file <JSON|-> --session <ID>
+  edict team swap <成員ID|角色>[,...] | --heads --run <RunID> [--agent A] [--model M] [--effort E] [--now] --session <ID>
     （僅直接上級；原成員須已結束。新成員沿用原職務與範圍，使用目前角色設定，例如 config set 換代理後）
   edict revive --run <RunID> --session <ID>
     （僅原對話 owner；Orca 重啟等原因使成員的回合沒有完成就結束時使用。先 sync，再叫回這些成員（頭領優先），
@@ -190,6 +191,7 @@ export async function main(argv) {
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
     'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, full: { type: 'boolean' },
+    now: { type: 'boolean' }, heads: { type: 'boolean' },
   } });
   const [command, sub, role] = positionals;
   if (options.version) {
@@ -357,6 +359,19 @@ export async function main(argv) {
     if (sub === 'dismiss') {
       if (!role || !options.note) throw new Error('用法：team dismiss <交接ID> --run <RunID> --note <原因>');
       print(workflow.dismiss(options.run, role, options.note)); return 0;
+    }
+    if (sub === 'swap') {
+      const targets = workflow.swapTargets(options.run, role ? role.split(',').map(x => x.trim()).filter(Boolean) : [], { heads: !!options.heads });
+      // One command for "switch these members to that model": save the settings for each member's position first,
+      // so every replacement starts with them.
+      if (['agent', 'model', 'effort', 'clear-model', 'clear-effort'].some(k => options[k] !== undefined)) {
+        assertWorkflowOwner(id);
+        const state = readSession(id);
+        for (const m of targets) state.config = settings(state.config, m.role, { ...options, position: m.position });
+        writeSession(state);
+      }
+      const result = workflow.swap(options.run, targets.map(m => m.id), { interrupt: !!options.now });
+      print(result); return result.members.some(x => x.state === 'blocked' || x.notice === 'failed') ? 1 : 0;
     }
     if (sub === 'replace') {
       if (!role) throw new Error('用法：team replace <成員ID> --run <RunID> --spec-file <JSON>');

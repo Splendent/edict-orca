@@ -164,6 +164,14 @@ edict config set bingbu --session "$EDICT_SESSION_ID" --position executor --agen
 edict config set bingbu --session "$EDICT_SESSION_ID" --position executor --inherit
 ```
 
+要讓執行中的成員改用新模型，用一個命令安排換手：
+
+```sh
+edict team swap zhongshu,shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --agent claude --model "$SELECTED_MODEL" --now
+```
+
+它先改各成員所在職位的設定，再請仍在執行的頭領寫交接後結束（`--now` 以 Orca `--interrupt` 打斷目前的回合），relay 在每位成員結束後自動換手並通知太子。`--heads` 代表全部頭領。發起者已結束、結果未知的操作由 relay 以 root 身分自動 recover 一次，無法判定時通知太子。
+
 修改設定不更換執行中的代理；續辦沿用原成員設定快照。要讓既有職務改用新設定，或原成員上下文已用盡，由直接上級在原成員結束後執行 `edict team replace <成員ID>`：新成員沿用原職務、scope 與委派範圍，以目前設定啟動，原成員停用，下屬改由新頭領管理。完整 v2 設定可在首次 init 時用 `--import-config` 匯入，已有設定不得再匯入覆寫。
 
 ## 太子交棒

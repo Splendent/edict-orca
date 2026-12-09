@@ -239,6 +239,14 @@ delegate 的 spec 須寫明執行代理可自行決定的事項，例如核可�
 edict team replace "$EDICT_MEMBER_ID" --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --spec-file /tmp/edict-replace.json
 ```
 
+使用者要求換代理或模型時，root 優先用一個命令安排換手，不逐一 config set、team send、replace：
+
+```sh
+edict team swap zhongshu,shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --agent "$SELECTED_AGENT" --model "$SELECTED_MODEL" [--now]
+```
+
+對象可寫成員 ID 或角色（角色代表其目前頭領），以逗號分隔；`--heads` 代表全部頭領。帶 `--agent`／`--model`／`--effort` 時，先把各成員所在職位的設定改成指定值（同 `config set --position`），模型仍須由使用者指定。仍在執行的頭領由 root 直接收到換手通知（不經業務路由），請它寫交接說明後回報 worker_done；`--now` 以 Orca `--interrupt` 打斷它目前的回合。執行代理不被打斷，完成委派後再換。已結束的成員立即換手；其餘由 relay 在各成員結束後自動 replace，完成或受阻時通知太子。
+
 `/tmp/edict-replace.json`（執行代理須帶所屬工作的目前 generation；頭領不需要）：
 
 ```json

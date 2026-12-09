@@ -178,6 +178,29 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
         }
       } catch (error) { roundError('interrupted', error); }
       if (controller.signal.aborted) break;
+      // An unknown operation whose caller has ended blocks its target and nobody else checks it: the root recovers it
+      // once (recover only reads Orca records, never resends) and is told when that could not settle it.
+      try {
+        const marks = () => workflow.run(runId).relayMarks || {};
+        for (const row of workflow.recoverOrphans(runId, { skip: id => marks()[`orphan:${id}`] })) {
+          workflow.claimMark(runId, `orphan:${row.operationId}`);
+          emit({ type: 'orphan-recover', ...row });
+          if (['unknown', 'submitted', 'error'].includes(row.state)) alert('orphan', row.operationId,
+            `結果未知的操作 ${row.operationId} 的發起者已結束，relay 以 root 查核後仍無法判定${row.error ? `：${row.error}` : row.next ? `：${row.next}` : ''}。請在原對話以 edict recover --run ${runId} --operation ${row.operationId} --session <ID> 處理（可加 --resolve）。`);
+        }
+      } catch (error) { roundError('orphan', error); }
+      if (controller.signal.aborted) break;
+      // Swaps the root arranged: each member is replaced with the current settings once it has ended.
+      try {
+        for (const row of workflow.swapDue(runId)) {
+          if (row.state === 'waiting') continue;
+          emit({ type: 'swap', ...row });
+          if (row.state === 'started') alert('swap', row.memberId, `換手完成：${row.role}（${row.position}）由新成員 ${row.replacement} 以目前設定接手。`);
+          else alert('swap-blocked', `${row.memberId}\n${row.state}\n${row.error ?? ''}`,
+            `換手未完成：${row.role}（${row.position}）成員 ${row.memberId}，狀態 ${row.state}${row.error ? `：${row.error}` : ''}。${row.state === 'unknown' ? '新成員的啟動結果未知；由 root recover 該啟動操作，不重新換手。' : '處理原因後 relay 會在下一輪重試換手。'}`);
+        }
+      } catch (error) { roundError('swap', error); }
+      if (controller.signal.aborted) break;
       try {
         for (const x of workflow.overdueStarts(runId)) alert('awaiting-start', x.messageId,
           `訊息未送達：${x.role || x.to}${x.work ? ` ${x.work}` : ''}（Dispatch ${x.dispatchId}）超過 ${x.readyBy} 仍在啟動${x.blockedReason ? `，停在 ${x.blockedReason}` : ''}，訊息 ${x.messageId} 還沒送進去。請到該終端處理啟動提示；啟動後會自動送達，啟動失敗時 relay 會恢復此成員。`);

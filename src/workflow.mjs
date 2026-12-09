@@ -441,6 +441,10 @@ function mayRecover(run, actor, op) {
   const origin = run.members[op.actorId];
   return !origin || origin.retired || !Object.values(run.operations).some(x => x.memberId === origin.id && ['submitted', 'accepted', 'unknown'].includes(x.state));
 }
+// A member with a start, a delegation or a message still in flight or unresolved has not ended.
+const busy = (run, member) => Object.values(run.operations).some(x => x.memberId === member.id && ['submitted', 'accepted', 'unknown'].includes(x.state));
+const SWAP_NOTICE = '換手通知：原對話已安排由新成員以新設定接手你的職務。請立即把目前進度、未完成事項與下一步寫成交接說明（放在你的報告），不要再開始新的工作或委派，然後回報 worker_done 結束。你的下屬會由新成員接管。';
+const SWAP_SPEC = '依原對話安排換手：以目前設定接手原成員的職務。原成員的交接說明在它最後的報告與訊息中。';
 function currentHolder(run, memberId) {
   let member = run.members[memberId];
   for (const seen = new Set(); member?.retired && member.replacedBy && !seen.has(member.id);) { seen.add(member.id); member = run.members[member.replacedBy]; }
@@ -1137,13 +1141,13 @@ export class Workflow {
   // A supervisor hands a settled member's assignment to a new native worker that uses the current role settings,
   // for example after config set switched the agent or model, or when the member's context is exhausted.
   // revive: the root replaces any interrupted member after waking it failed, since its supervisor may be interrupted too.
-  replace(runId, memberId, data, { revive = false } = {}) {
+  replace(runId, memberId, data, { revive = false, swap = false } = {}) {
     const prepared = this.mutate(runId, (run, actor, db, evidence) => {
       isHead(actor);
       const target = run.members[memberId];
       if (!target || target.id === 'root' || !['head', 'executor'].includes(target.position)) fail('找不到可換手的團隊成員');
       if (target.retired) fail('此成員已停用或已被換手');
-      if (target.supervisor !== actor.id && !(revive && actor.id === 'root')) fail('只有此成員的直接上級可以換手');
+      if (target.supervisor !== actor.id && !((revive || swap) && actor.id === 'root')) fail('只有此成員的直接上級可以換手');
       if (!target.dispatchId) fail('此成員尚未取得原生 Dispatch；先 recover 原操作');
       if (Object.values(run.operations).some(x => x.memberId === target.id && ['submitted', 'unknown', 'accepted'].includes(x.state))) fail('原成員仍在執行或結果未確認；等它回報結束並 sync 後再換手，不同時保留兩位執行者');
       if (Object.values(run.operations).some(x => x.actorId === target.id && ['submitted', 'unknown'].includes(x.state))) fail('原成員發起的操作結果未確認；須由原成員 recover 後再換手');
@@ -1173,7 +1177,7 @@ export class Workflow {
         operationKind: 'replacement', replacesMember: target.id, supersedes: previous?.id || null, replaces: null, planDigest: item?.plan?.digest || null };
       run.members[member.id] = member; run.operations[op.id] = op;
       if (op.phase === 'implementation') item.authors.push(member.id);
-      run.history.push({ action: 'replace', member: target.id, by: member.id, operation: op.id, settings, ...(revive ? { revive: true } : {}), sequence: db.sequence, actor: actor.id, at: new Date().toISOString() });
+      run.history.push({ action: 'replace', member: target.id, by: member.id, operation: op.id, settings, ...(revive ? { revive: true } : {}), ...(swap ? { swap: true } : {}), sequence: db.sequence, actor: actor.id, at: new Date().toISOString() });
       return { operation: op, member };
     }, { capacity: true, preflight: (prepared, run) => this.preflightStart(prepared, run) });
     return this.startPrepared(runId, prepared);
@@ -1305,9 +1309,9 @@ export class Workflow {
     if (action === 'cancel') result.stops = this.drainStops(runId);
     return result;
   }
-  message(runId, targetId, work, body, forwardId, expectedGeneration, kind = 'handoff', relay = false) {
-    if (!['handoff', 'report', 'revive'].includes(kind)) fail('訊息種類必須為 handoff 或 report');
-    const revive = kind === 'revive';
+  message(runId, targetId, work, body, forwardId, expectedGeneration, kind = 'handoff', relay = false, interrupt = false) {
+    if (!['handoff', 'report', 'revive', 'swap'].includes(kind)) fail('訊息種類必須為 handoff 或 report');
+    const revive = kind === 'revive', swap = kind === 'swap';
     const prepared = this.mutate(runId, (run, actor, db, evidence) => {
       isHead(actor);
       // A replaced member's duties moved to its replacement, so a message to it goes to whoever holds them now.
@@ -1316,6 +1320,8 @@ export class Workflow {
       if (target.retired) fail('目標成員已停用');
       // The root, as Orca's coordinator, may wake any interrupted member regardless of the business routes.
       if (revive && (actor.id !== 'root' || !interruptedMembers(run).some(x => x.member.id === to))) fail('只有原對話可以叫回派工中斷的成員');
+      // The root, as the one who arranged the swap, asks the member for its handover directly, like a revive.
+      if (swap && (actor.id !== 'root' || !target.swap)) fail('只有原對話可以通知已安排換手的成員');
       const item = work ? itemFor(run, work) : null;
       if (kind !== 'report') controlAllowed(run, item);
       if (kind === 'report' && target.position !== 'head') fail('只讀回報只能送既有頭領，不能啟動執行工作');
@@ -1332,7 +1338,7 @@ export class Workflow {
       }
       const route = source.position === 'head' && target.position === 'executor' && target.supervisor === source.id ||
         target.position === 'head' && ({ taizi: ['zhongshu'], zhongshu: ['menxia', 'shangshu', 'taizi'], menxia: ['zhongshu', 'shangshu'], shangshu: ['zhongshu', 'menxia', ...departments] }[source.role] || (departments.includes(source.role) ? ['shangshu'] : [])).includes(target.role);
-      if (!route && !revive) fail('不允許此跨省部或越級交接');
+      if (!route && !revive && !swap) fail('不允許此跨省部或越級交接');
       if (item && !revive && (!source.scopes.includes('*') && !source.scopes.includes(work) || !target.scopes.includes('*') && !target.scopes.includes(work))) fail('交接不屬於來源及目標的共同工作範圍');
       if (target.position === 'executor' && (!item || !approval(run, item))) fail('實作續辦缺少有效核可');
       const previous = Object.values(run.operations).findLast(x => x.memberId === target.id && ['accepted', 'settled'].includes(x.state));
@@ -1353,17 +1359,17 @@ export class Workflow {
         settings: previous.settings, phase: previous.phase, spec: record.body, title: previous.title, worktree: previous.worktree, root: previous.root,
         reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, ...shape,
         planDigest: item?.plan?.digest || null, work: work || null, generation: item?.generation || 0, revision: item?.revision || 0,
-        state: 'submitted', sequence: record.sequence, result: null, receipt: null, ...(revive ? { revive: true } : {}) };
+        state: 'submitted', sequence: record.sequence, result: null, receipt: null, ...(revive ? { revive: true } : {}), ...(interrupt ? { interrupt: true } : {}) };
       const previousResult = item?.result;
       // Only an implementation continuation owes a new delivery; a verification or other read-only one keeps the result.
       if (item && target.position === 'executor' && previous.phase === 'implementation') item.result = null;
       return { record, target, source, previousResult, actorId: actor.id };
     }, { active: kind !== 'report', capacity: true, preflight: prepared =>
-      preflightNative(sendArgs(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId, sendType(prepared))) });
+      preflightNative(sendArgs(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId, sendType(prepared), interrupt)) });
     let receipt;
     try { receipt = nativeWithReceipt({ kind: 'message', session: this.session, runId, operationId: prepared.record.id,
       requestId: prepared.record.requestId, previousResult: prepared.previousResult },
-      () => this.runtime.send(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId, sendType(prepared))); }
+      () => this.runtime.send(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId, sendType(prepared), interrupt)); }
     catch (error) {
       const ownerRequired = !forwardId && ownerRelayRequired(error);
       const refused = !ownerRequired && error.receipt?.ok === false && error.receipt.error?.data?.effectsApplied === false && error.receipt.error.data.spawn?.processStarted === false;
@@ -1937,6 +1943,80 @@ export class Workflow {
         : [members.some(x => x.state === 'failed') ? 'state=failed 的成員依 error 處理（例如先 recover 或處理待轉送訊息）後再執行 edict revive' : null,
           members.some(x => x.state === 'unknown' || x.startUnverified) ? '結果未確認的叫回或替換由 relay 追蹤；不要重送，必要時 recover' : null,
           unknown.length ? 'unknown 列出的操作結果未知，由原發起者 recover；它們的對象恢復後再執行 edict revive' : null].filter(Boolean).join('；') || '已叫回或替換；relay 會追蹤後續' };
+  }
+  // Members named by ID or role key (a role key means its current head); heads: every current head below the root.
+  swapTargets(runId, names = [], { heads = false } = {}) {
+    const run = this.run(runId), live = Object.values(run.members).filter(m => m.id !== 'root' && !m.retired && ['head', 'executor'].includes(m.position));
+    const found = new Map();
+    if (heads) for (const m of live.filter(m => m.position === 'head')) found.set(m.id, m);
+    for (const name of names) {
+      const matches = live.filter(m => m.id === name || m.position === 'head' && m.role === name);
+      if (!matches.length) fail(`找不到可換手的成員或角色頭領：${name}`);
+      for (const m of matches) found.set(m.id, m);
+    }
+    if (!found.size) fail('請指定要換手的成員 ID、角色，或 --heads');
+    return [...found.values()];
+  }
+  // The root arranges swaps in one step: each member is marked, a running head is asked for its handover (directly,
+  // with --interrupt when now), and the relay replaces each one with the current settings once it has ended.
+  swap(runId, memberIds, { interrupt = false } = {}) {
+    if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以安排換手');
+    this.mutate(runId, run => {
+      for (const id of memberIds) {
+        const m = run.members[id];
+        if (!m || m.retired) fail(`成員 ${id} 不存在或已停用`);
+        m.swap = { requestedAt: new Date().toISOString(), interrupt };
+      }
+    });
+    const notices = memberIds.map(id => {
+      const run = this.run(runId), member = run.members[id];
+      // An executor is never told to stop early: it finishes its delegated work and is replaced afterwards.
+      if (member.position !== 'head' || !busy(run, member)) return { memberId: id, notice: 'none' };
+      try {
+        const sent = this.message(runId, id, undefined, SWAP_NOTICE, undefined, undefined, 'swap', false, interrupt);
+        return { memberId: id, notice: sent.state, message: sent.id || null };
+      } catch (error) { return { memberId: id, notice: 'failed', error: error.message }; }
+    });
+    const replaced = this.swapDue(runId, { only: memberIds });
+    const members = notices.map(row => ({ ...row, ...(replaced.find(x => x.memberId === row.memberId) || {}) }));
+    return { members, next: members.every(x => x.state === 'started') ? '已全部由新成員接手'
+      : 'relay 會在各成員結束後自動換手並通知你；state=blocked 的成員依 error 處理' };
+  }
+  // Replaces every member with a pending swap that has ended. A member still running is left for a later round.
+  swapDue(runId, { only } = {}) {
+    const rows = [];
+    for (const id of Object.keys(this.run(runId).members)) {
+      if (only && !only.includes(id)) continue;
+      const run = this.run(runId), member = run.members[id];
+      if (!member.swap || member.retired) continue;
+      const row = { memberId: id, role: member.role, position: member.position };
+      // A replacement already started (or with an unknown start) must not be started twice.
+      const pending = Object.values(run.operations).find(x => x.replacesMember === id && x.state !== 'refused');
+      if (pending) { rows.push({ ...row, state: pending.state === 'unknown' ? 'unknown' : 'started', replacement: pending.memberId }); continue; }
+      if (busy(run, member)) { rows.push({ ...row, state: 'waiting' }); continue; }
+      const previous = Object.values(run.operations).findLast(x => x.memberId === id && x.state === 'settled');
+      const generation = previous?.work ? run.items[previous.work]?.generation : undefined;
+      try {
+        const started = this.replace(runId, id, { spec: SWAP_SPEC, generation }, { swap: true });
+        rows.push({ ...row, state: started.confirmed === false ? 'unknown' : 'started', replacement: started.member?.id || null });
+      } catch (error) {
+        const started = Object.values(this.run(runId).operations).find(x => x.replacesMember === id && x.state !== 'refused');
+        rows.push({ ...row, state: started ? 'unknown' : 'blocked', error: error.message, ...(started ? { replacement: started.memberId } : {}) });
+      }
+    }
+    return rows;
+  }
+  // Unknown operations whose caller has ended block replacement and sends to their target, and nobody else would check
+  // them. recover only reads Orca's records by request ID and the mailbox, so the root runs it once for each.
+  orphans(runId) {
+    const run = this.run(runId);
+    return Object.values(run.operations).filter(op => op.state === 'unknown' && op.actorId && op.actorId !== 'root' && mayRecover(run, run.members.root, op));
+  }
+  recoverOrphans(runId, { skip = () => false } = {}) {
+    return this.orphans(runId).filter(op => !skip(op.id)).map(op => {
+      try { const result = this.recover(runId, op.id); return { operationId: op.id, actorId: op.actorId, state: result.state ?? this.run(runId).operations[op.id].state, next: result.next || null }; }
+      catch (error) { return { operationId: op.id, actorId: op.actorId, state: 'error', error: error.message }; }
+    });
   }
   drainStops(runId) {
     if (!Object.values(this.run(runId).operations).some(op => op.stopRequested && op.state !== 'settled' && op.dispatchId &&
