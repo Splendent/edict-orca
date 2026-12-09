@@ -226,7 +226,8 @@ test('sim: while Orca cannot list tasks, the relay writes nothing and alerts not
   const lost = loseStart(s, files(1));
   s.done(s.bingbu);
   const tasks = s.orca.tasks.bind(s.orca);
-  s.orca.tasks = () => { throw new Error('connect ECONNREFUSED'); };
+  // NativeRuntime.call marks a failure to reach Orca as nativeFailure.
+  s.orca.tasks = () => { throw Object.assign(new Error('connect ECONNREFUSED'), { nativeFailure: true }); };
   const sequence = () => JSON.parse(fs.readFileSync(path.join(process.env.EDICT_HOME, 'workflow.json'), 'utf8')).sequence;
   await s.relayRound();
   const before = sequence();
@@ -279,4 +280,98 @@ test('sim: a receipt arriving after a start was judged not started undoes the ju
   assert.equal(run.operations[lost.id].state, 'accepted');
   assert.notEqual(run.members[lost.memberId].retired, true);
   assert.equal(run.queue.find(q => q.id === queued.queueId).state, 'started');
+});
+
+test('sim: the only queued delegation, judged not started, goes back to the queue and is offered again', async t => {
+  const s = world(t); setExecutorLimit(1);
+  s.as(s.bingbu);
+  const first = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(9));
+  const queued = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(2));
+  s.done(first.member.id); s.done(s.bingbu);
+  await s.relayRound();
+  s.as(s.bingbu);
+  const start = s.orca.start.bind(s.orca);
+  s.orca.start = () => { throw new Error('response lost'); };
+  assert.throws(() => s.w.startQueued(s.runId, queued.queueId), /response lost/);
+  s.orca.start = start;
+  s.root();
+  const lost = Object.values(s.w.run(s.runId).operations).find(x => x.queueId === queued.queueId);
+  s.w.mutate(s.runId, run => { run.operations[lost.id].submittedAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
+  const out = await s.relayRound();
+  assert.equal(s.w.run(s.runId).operations[lost.id].state, 'refused');
+  assert.equal(out.find(x => x.type === 'slot')?.id, queued.queueId, JSON.stringify(out.filter(x => x.type !== 'settle')));
+});
+
+test('sim: a late receipt for a delegation already re-delegated stops the stray worker instead of running two', async t => {
+  const s = world(t);
+  s.as(s.bingbu);
+  const start = s.orca.start.bind(s.orca);
+  let landed;
+  s.orca.start = (...args) => { landed = start(...args); throw new Error('response lost'); };
+  assert.throws(() => s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1)), /response lost/);
+  s.orca.start = start;
+  const lost = Object.values(s.w.run(s.runId).operations).find(x => x.operationKind === 'start' && x.state === 'unknown');
+  s.root();
+  s.w.mutate(s.runId, run => { run.operations[lost.id].submittedAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
+  const tasks = s.orca.tasks.bind(s.orca);
+  s.orca.tasks = (...a) => tasks(...a).filter(x => x.id !== landed.taskId);
+  s.done(s.bingbu);
+  await s.relayRound();
+  assert.equal(s.w.run(s.runId).operations[lost.id].state, 'refused');
+  s.as(s.bingbu);
+  const again = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(1));
+  s.root();
+  const late = s.w.recordReceipt(s.runId, lost.id, landed);
+  assert.equal(late.stray, true);
+  const run = s.w.run(s.runId);
+  assert.equal(run.members[lost.memberId].retired, true);
+  assert.equal(s.orca.dispatches.get(landed.dispatchId).state, 'stopped');
+  assert.deepEqual(Object.values(run.operations).filter(x => x.position === 'executor' && x.state === 'accepted').map(x => x.id), [again.operation.id]);
+});
+
+test('sim: a tagged start whose task title lost the tag is still found by its member line, never refused', async t => {
+  const s = world(t);
+  const lost = loseStart(s, files(1), { lands: true });
+  const tasks = s.orca.tasks.bind(s.orca);
+  s.orca.tasks = (...a) => tasks(...a).map(x => ({ ...x, title: x.title?.replace(/｜[0-9a-f]{8}$/, '…') }));
+  s.done(s.bingbu);
+  await s.relayRound();
+  assert.equal(s.w.run(s.runId).operations[lost.id].state, 'accepted');
+});
+
+test('sim: an error that is not a failed Orca read is reported once instead of retried in silence', async t => {
+  const s = world(t);
+  loseStart(s, files(1));
+  s.orca.tasks = () => { throw new Error('Orca task-list 回應缺少任務清單；未判定啟動結果'); };
+  s.done(s.bingbu);
+  const out = await s.relayRound();
+  assert.equal(out.filter(x => x.type === 'alert' && x.kind === 'orphan').length, 1, JSON.stringify(out.filter(x => x.type !== 'settle')));
+});
+
+test('sim: a late receipt for a queued delegation that was started again stops the stray worker', async t => {
+  const s = world(t); setExecutorLimit(1);
+  s.as(s.bingbu);
+  const first = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(9));
+  const queued = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(2));
+  s.done(first.member.id); s.done(s.bingbu);
+  await s.relayRound();
+  s.as(s.bingbu);
+  const start = s.orca.start.bind(s.orca);
+  let landed;
+  s.orca.start = (...args) => { landed = start(...args); throw new Error('response lost'); };
+  assert.throws(() => s.w.startQueued(s.runId, queued.queueId), /response lost/);
+  s.orca.start = start;
+  s.root();
+  const lost = Object.values(s.w.run(s.runId).operations).find(x => x.queueId === queued.queueId);
+  s.w.mutate(s.runId, run => { run.operations[lost.id].submittedAt = new Date(Date.now() - 16 * 60 * 1000).toISOString(); });
+  const tasks = s.orca.tasks.bind(s.orca);
+  s.orca.tasks = (...a) => tasks(...a).filter(x => x.id !== landed.taskId);
+  await s.relayRound();
+  s.as(s.bingbu);
+  const again = s.w.startQueued(s.runId, queued.queueId);
+  assert.equal(again.confirmed, true);
+  s.root();
+  assert.equal(s.w.recordReceipt(s.runId, lost.id, landed).stray, true);
+  assert.equal(s.orca.dispatches.get(landed.dispatchId).state, 'stopped');
+  assert.deepEqual(Object.values(s.w.run(s.runId).operations).filter(x => x.position === 'executor' && x.state === 'accepted').map(x => x.id), [again.operation.id]);
 });

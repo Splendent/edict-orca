@@ -838,13 +838,26 @@ function finalizeReceipt(run, operationId, receipt) {
   const digest = hash(receipt);
   if (!op.receiptHistory.some(x => x.digest === digest)) op.receiptHistory.push({ digest, receipt });
   if (op.state === 'forwarded') return { operation: op, confirmed: true, forwarded: true };
-  // A start Edict judged not started from Orca's task list, whose receipt still came: the worker runs after all, so the
-  // judgement is undone and the member binds as usual; a queue entry put back for it is taken again.
+  // A start Edict judged not started from Orca's task list, whose receipt still came: the worker runs after all. When
+  // nothing took its duty over it binds as usual (its queue entry is taken again); when a later start or replacement
+  // already covers the duty, it is bound only so that Orca's guarded stop ends it, never left running beside it.
   if (op.state === 'refused' && op.resolution?.by === 'edict' && receipt.dispatchId) {
+    const entry = op.queueId && (run.queue || []).find(q => q.id === op.queueId);
+    const successor = Object.values(run.operations).find(x => x.id !== op.id && x.sequence > op.sequence && x.state !== 'refused' && (
+      op.queueId ? x.queueId === op.queueId
+        : op.operationKind === 'replacement' ? x.replacesMember === op.replacesMember
+        : x.operationKind === 'start' && x.actorId === op.actorId && x.role === op.role && x.position === op.position && x.work === op.work));
+    if (successor || entry && !['queued', 'offered'].includes(entry.state)) {
+      // Binding it would redo a replacement's hand-over or add a second worker on the duty: it stays refused and only
+      // its Dispatch is recorded for drainStops, which asks Orca's guarded stop to end it.
+      Object.assign(op, { dispatchId: receipt.dispatchId, taskId: receipt.taskId ?? null, stopRequested: true, stray: successor?.id || entry.id });
+      const owner = run.members[op.memberId];
+      if (owner && !owner.dispatches.includes(receipt.dispatchId)) owner.dispatches.push(receipt.dispatchId);
+      return { operation: op, confirmed: false, cancelPending: true, stray: true };
+    }
     op.state = 'submitted'; delete op.effectsApplied; op.overturned = op.resolution; delete op.resolution;
     if (run.members[op.memberId]) run.members[op.memberId].retired = false;
-    const entry = op.queueId && (run.queue || []).find(q => q.id === op.queueId);
-    if (entry && ['queued', 'offered'].includes(entry.state)) Object.assign(entry, { state: 'started', startedAt: new Date().toISOString() });
+    if (entry) Object.assign(entry, { state: 'started', startedAt: new Date().toISOString() });
   }
   const message = run.messages.find(x => x.id === operationId);
   const normalized = { ...receipt };
@@ -1621,13 +1634,13 @@ export class Workflow {
     return { request, operationId, state: op.state, delivery, next };
   }
   // Orca's tasks that belong to the start's member, read before anything is written so a failed read changes nothing.
-  // The title tag is checked first in the concise list. When it cannot decide (two titles end with the same tag, or a
-  // start from before titles kept the tag, whose title Orca may have cut), the full list is read: the member line
-  // Edict writes after the delegation text names the member exactly, and quoted delegations only come before it.
+  // The title tag is checked first in the concise list. Unless exactly one title matches, the full list is read before
+  // anything is judged: the member line Edict writes after the delegation text names the member exactly (quoted
+  // delegations only come before it), so a repeated tag, a cut title or a title Orca changed cannot mislead.
   startEvidence(runId, op) {
     const tag = memberTag(op.memberId);
     let found = this.runtime.tasks(runId).filter(task => typeof task.title === 'string' && task.title.endsWith(tag));
-    if (found.length > 1 || !found.length && !op.tagged) found = this.runtime.tasks(runId, { full: true }).filter(task => specMember(task.spec, runId) === op.memberId);
+    if (found.length !== 1) found = this.runtime.tasks(runId, { full: true }).filter(task => specMember(task.spec, runId) === op.memberId);
     const row = found.length === 1 ? this.runtime.workers(runId).find(x => x.taskId === found[0].id) : null;
     return { found, row, tag };
   }
@@ -2109,7 +2122,9 @@ export class Workflow {
   // then the item with the fewest executors at work, then the oldest.
   offerSlots(runId) {
     // Read first and write only when something changes: a write bumps the state sequence, which the taijian reads as progress.
-    if (!(this.run(runId).queue || []).some(q => ['queued', 'offered'].includes(q.state))) return [];
+    const waiting = run => (run.queue || []).some(q => ['queued', 'offered'].includes(q.state) ||
+      q.state === 'started' && Object.values(run.operations).findLast(x => x.queueId === q.id)?.state === 'refused');
+    if (!waiting(this.run(runId))) return [];
     const evidence = prepareCapacityEvidence(readDb(), runId, this.runtime), now = Date.now();
     const plan = db => {
       const run = getRun(db, this.session, runId), queue = run.queue || [];
@@ -2251,7 +2266,7 @@ export class Workflow {
     return this.orphans(runId).filter(op => !skip(op.id)).map(op => {
       const row = { operationId: op.id, actorId: op.actorId, kind: op.operationKind, role: op.role, work: op.work || null, queued: !!op.queueId };
       try { const result = this.recover(runId, op.id); return { ...row, state: result.state ?? this.run(runId).operations[op.id].state, next: result.next || null, notStarted: !!result.notStarted }; }
-      catch (error) { return { ...row, state: 'error', error: error.message }; }
+      catch (error) { return { ...row, state: 'error', error: error.message, nativeFailure: !!error.nativeFailure }; }
     });
   }
   drainStops(runId) {
