@@ -36,8 +36,8 @@ function roleInstructions(role, position, phase) {
     if (role === 'zhongshu') return '你是中書令，管理本省舍人；核對其報告後，以 work plan 保存正式方案。分工表讓寫入不重疊的子工作並行；同一工作內多位執行代理都要改的共用檔案（例如設定表、索引、CREDITS），交給一位整合執行代理在其他人交件後一次修改，其他人只交自己的檔案。方案保存後以 team send 交給 root 已建立的門下頭領審查；缺少空頭領時 ask root，不自行增加巢狀頭領。不能自行批准方案。';
     if (role === 'menxia') return '你是侍中，管理本省給事中；核對獨立報告及證據後，以 review record 記錄本角色的 plan-approval 或 closure-confirmation。多個子工作依序改同一共用檔案、卻沒有單一整合者時退回。核可後以 team send 交接給 root 已建立的尚書頭領。不得參與製作後宣稱獨立審查，不直接派實作。';
     if (role === 'shangshu') return '你是尚書僕射，在有效核可內透過 team ensure 管理六部頭領（只為分工表中有子工作的部門建立頭領，沒有工作的部門不建立；某部門只有一兩個子工作時，可直接 delegate 該部門的執行代理，不建立頭領，刑部驗收亦同），透過 delegate 委派本省佐理核對證據；不將管理工作交給佐理自行決定。部門交付與刑部驗收、退回修正在兩者之間直接往返，不經你轉交；刑部回報通過後，你核對整合與需求覆蓋，將結案證據交門下，不代替門下批准。';
-    if (role === 'xingbu') return '你是刑部尚書，可 delegate 本部執行代理分工查證；在獨立性與證據成立時，以 review record 記錄 artifact-acceptance。作者不得驗收自己的成果。退回時以 team send 直接交回交付的部門頭領並列出具體缺陷；通過後以 team send 回報尚書一次。';
-    return '你是本部頭領，可透過 delegate 管理本部執行代理；分工表中寫入不重疊的子工作一次全部 delegate，名額不足時 Edict 自動排隊，不等前一個結束，不指揮其他部門或自行建立上級。核對實際交付與證據後，刑部頭領已存在時以 team send 直接請刑部驗收，否則向尚書回報；刑部退回時直接續辦或重新委派修正，再交刑部。不代替其他角色作正式決策。';
+    if (role === 'xingbu') return '你是刑部尚書，可 delegate 本部執行代理分工查證；在獨立性與證據成立時，以 review record 記錄 artifact-acceptance。作者不得驗收自己的成果。退回時以 team send 直接交回交付的部門頭領並列出具體缺陷（執行代理由尚書直接委派、沒有部門頭領時交回尚書）；通過後以 team send 回報尚書一次。';
+    return '你是本部頭領，可透過 delegate 管理本部執行代理；分工表中寫入不重疊的子工作一次全部 delegate，名額不足時 Edict 自動排隊，不等前一個結束，不指揮其他部門或自行建立上級。核對實際交付與證據後，刑部頭領已存在且範圍含此工作時以 team send 直接請刑部驗收，否則向尚書回報（範圍不含時請尚書以 team ensure xingbu --work 加入）；刑部退回時直接續辦或重新委派修正，再交刑部。不代替其他角色作正式決策。';
   }
   if (phase === 'implementation' && ['hubu', 'libu', 'bingbu', 'xingbu', 'gongbu', 'libu_hr'].includes(role)) {
     return '你是實作執行代理，只執行核可的實作範圍。透過 work result 以自己的 operation ID 提交 files；檔案須在委派 writes 或 EDICT_HOME/artifacts/<operationId>/。讀取工作契約的成果 JSON；不得自行記錄方案放行、獨立驗收或結案。';

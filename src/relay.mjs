@@ -185,9 +185,10 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
         for (const row of workflow.recoverOrphans(runId, { skip: id => marks()[`orphan:${id}`] })) {
           if (row.state !== 'error') workflow.claimMark(runId, `orphan:${row.operationId}`);
           emit({ type: 'orphan-recover', ...row });
+          if (row.notStarted && !row.queued && workflow.notifyLost(runId, row)) continue;
           if (row.notStarted && !row.queued) alert('not-started', row.operationId, row.kind === 'replacement'
             ? `接替 ${row.role} 的新成員（操作 ${row.operationId}）啟動回應遺失；依 Orca 任務清單判定未啟動，已釋放名額。換手會由 relay 重試；其他接替需要時重新執行。`
-            : `派工 ${row.operationId}（${row.role}${row.work ? ` ${row.work}` : ''}）的啟動回應遺失；依 Orca 任務清單判定未啟動，已釋放名額。仍需要時由頭領重新委派。`);
+            : `派工 ${row.operationId}（${row.role}${row.work ? ` ${row.work}` : ''}）的啟動回應遺失；依 Orca 任務清單判定未啟動，已釋放名額，但無法通知發出它的頭領；工作項目在補派前無法驗收，請轉告該頭領以相同範圍 delegate 並加上 "replaces":"${row.operationId}"。`);
           else if (row.state === 'error' && row.nativeFailure && ['start', 'replacement'].includes(row.kind)) continue;
           else if (['unknown', 'submitted', 'error'].includes(row.state)) alert('orphan', row.operationId,
             `結果未知的操作 ${row.operationId} 的發起者已結束，relay 以 root 查核後仍無法判定${row.error ? `：${row.error}` : row.next ? `：${row.next}` : ''}。請在原對話以 edict recover --run ${runId} --operation ${row.operationId} --session <ID> 處理（訊息傳送可加 --resolve）。`);

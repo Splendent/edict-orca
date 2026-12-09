@@ -686,10 +686,14 @@ function claim(db, candidate, ignoreMember, evidence) {
   }).filter(Boolean);
   if (conflicts.length) fail(`與在途工作的檔案或工具範圍衝突：${conflicts.slice(0, 3).join('；')}${conflicts.length > 3 ? `；另有 ${conflicts.length - 3} 項` : ''}。同一檔案只能有一位寫入者；verification 的 reads 在執行期間不能被改寫。若無實際重疊，改宣告不重疊的 writes、不同的資源名稱或工作樹，否則等對方結束`);
 }
-// An operation refused with no effect (by Orca, or judged not started from Orca's task list) started no work and owes
-// no delivery, whichever kind it is; the attempt that does the work is required in its place.
+// An operation refused with no effect (by Orca, or judged not started from Orca's task list) started no work. It owes
+// no delivery once a later attempt that may write everything it could (a swap or queue retry, a re-delegation) took
+// its place; until then it stays required, so a lost part of the item blocks acceptance instead of vanishing.
+const noEffect = x => x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false);
 function requiredOperations(run, item) {
-  return Object.values(run.operations).filter(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && !x.supersededBy && !['owner-required', 'forwarded'].includes(x.state) && !(x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false)));
+  const attempts = Object.values(run.operations).filter(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && !x.supersededBy && !['owner-required', 'forwarded'].includes(x.state));
+  // A refused continuation leaves its member's earlier delivery standing, so it never owes one itself.
+  return attempts.filter(x => !noEffect(x) || x.operationKind !== 'continuation' && !attempts.some(y => !noEffect(y) && y.sequence > x.sequence && subset(x.writes, y.writes)));
 }
 function resultBundle(run, item) {
   const contributions = requiredOperations(run, item).filter(x => x.result).map(x => x.result).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
@@ -763,8 +767,8 @@ function acceptanceBlockers(run, item) {
     const by = [...new Set(Object.values(run.operations).filter(x => x.work !== item.id && x.result && Date.parse(x.result.at) > since && x.result.files?.some(f => changed.includes(f.file))).map(x => x.work))];
     blockers.push({ kind: 'changed-files', files: changed, by });
   }
-  const attempts = required.filter(x => x.state === 'settled' && !delivered(x));
-  if (attempts.length) blockers.push({ kind: 'undelivered-attempts', operations: attempts.map(x => ({ operationId: x.id, memberId: x.memberId, nativeState: x.native?.state || x.native?.status || null, hasResult: !!x.result })) });
+  const attempts = required.filter(x => x.state === 'settled' && !delivered(x) || noEffect(x));
+  if (attempts.length) blockers.push({ kind: 'undelivered-attempts', operations: attempts.map(x => ({ operationId: x.id, memberId: x.memberId, nativeState: noEffect(x) ? '未啟動' : x.native?.state || x.native?.status || null, hasResult: !!x.result })) });
   return blockers;
 }
 // Open items whose delivered files the given writes may rewrite; a rewritten delivery can no longer be accepted.
@@ -781,7 +785,7 @@ function unacceptedOverlap(run, work, root, writes) {
 function blockerText(item, blockers) {
   return blockers.map(b => b.kind === 'changed-files'
     ? `成果中 ${b.files.length} 個檔案在交件後被改過（${b.files.slice(0, 3).map(x => path.basename(x)).join('、')}${b.files.length > 3 ? ' 等' : ''}${b.by.length ? `；之後由 ${b.by.slice(0, 5).join('、')} 交件修改` : ''}），刑部無法驗收原交件內容：請尚書以續辦請原作者重新提交目前版本，或此項已被其他項目取代時 edict control cancel --work ${item.id}`
-    : `${b.operations.length} 筆實作嘗試已結束但沒有成功交付（${b.operations.slice(0, 3).map(x => `${x.operationId.slice(0, 8)} ${x.nativeState || '未知'}${x.hasResult ? '' : '、無成果'}`).join('；')}${b.operations.length > 3 ? ' 等' : ''}）：由原委派頭領以新委派帶 replaces 取代該筆重試、續辦原成員，或不再需要時 edict control cancel --work ${item.id}`).join('；');
+    : `${b.operations.length} 筆實作嘗試未啟動或已結束但沒有成功交付（${b.operations.slice(0, 3).map(x => `${x.operationId.slice(0, 8)} ${x.nativeState || '未知'}${x.hasResult ? '' : '、無成果'}`).join('；')}${b.operations.length > 3 ? ' 等' : ''}）：由原委派頭領以新委派帶 replaces 取代該筆重試、續辦原成員，或不再需要時 edict control cancel --work ${item.id}`).join('；');
 }
 
 // A Dispatch that was starting when a message was sent to it: 'delivered' once Orca shows the agent past startup,
@@ -1401,8 +1405,8 @@ export class Workflow {
     return result;
   }
   message(runId, targetId, work, body, forwardId, expectedGeneration, kind = 'handoff', relay = false, interrupt = false) {
-    if (!['handoff', 'report', 'revive', 'swap', 'slot'].includes(kind)) fail('訊息種類必須為 handoff 或 report');
-    const revive = kind === 'revive', swap = kind === 'swap', slot = kind === 'slot';
+    if (!['handoff', 'report', 'revive', 'swap', 'slot', 'lost'].includes(kind)) fail('訊息種類必須為 handoff 或 report');
+    const revive = kind === 'revive', swap = kind === 'swap', slot = kind === 'slot', lost = kind === 'lost';
     const prepared = this.mutate(runId, (run, actor, db, evidence) => {
       isHead(actor);
       // A replaced member's duties moved to its replacement, so a message to it goes to whoever holds them now.
@@ -1413,6 +1417,7 @@ export class Workflow {
       if (revive && (actor.id !== 'root' || !interruptedMembers(run).some(x => x.member.id === to))) fail('只有原對話可以叫回派工中斷的成員');
       // The root, as the one who arranged the swap, asks the member for its handover directly, like a revive.
       if (swap && (actor.id !== 'root' || !target.swap)) fail('只有原對話可以通知已安排換手的成員');
+      if (lost && (actor.id !== 'root' || !Object.values(run.operations).some(x => noEffect(x) && x.resolution?.outcome === 'not-started' && currentHolder(run, x.actorId)?.id === to))) fail('只有原對話可以通知派工未啟動的頭領');
       if (slot && (actor.id !== 'root' || !(run.queue || []).some(q => currentHolder(run, q.actorId)?.id === to && q.state === 'offered'))) fail('只有原對話可以通知已保留名額的頭領');
       const item = work ? itemFor(run, work) : null;
       if (kind !== 'report') controlAllowed(run, item);
@@ -1430,7 +1435,7 @@ export class Workflow {
       }
       const route = source.position === 'head' && target.position === 'executor' && target.supervisor === source.id ||
         target.position === 'head' && ({ taizi: ['zhongshu'], zhongshu: ['menxia', 'shangshu', 'taizi'], menxia: ['zhongshu', 'shangshu'], shangshu: ['zhongshu', 'menxia', ...departments] }[source.role] || departmentRoutes(source.role)).includes(target.role);
-      if (!route && !revive && !swap && !slot) fail('不允許此跨省部或越級交接');
+      if (!route && !revive && !swap && !slot && !lost) fail('不允許此跨省部或越級交接');
       if (item && !revive && (!source.scopes.includes('*') && !source.scopes.includes(work) || !target.scopes.includes('*') && !target.scopes.includes(work))) fail('交接不屬於來源及目標的共同工作範圍');
       if (target.position === 'executor' && (!item || !approval(run, item))) fail('實作續辦缺少有效核可');
       const previous = Object.values(run.operations).findLast(x => x.memberId === target.id && ['accepted', 'settled'].includes(x.state));
@@ -2260,6 +2265,12 @@ export class Workflow {
     const run = this.run(runId);
     return Object.values(run.operations).filter(op => startCheckable(op) ? !startWait(run, op)
       : op.state === 'unknown' && op.actorId && op.actorId !== 'root' && mayRecover(run, run.members.root, op));
+  }
+  // Tells the head whose delegation was judged not started to delegate it again; false when it cannot be reached.
+  notifyLost(runId, row) {
+    if (row.actorId === 'root' || row.kind !== 'start') return false;
+    const body = `你的委派 ${row.operationId}（${row.role}${row.work ? ` ${row.work}` : ''}）啟動回應遺失，依 Orca 任務清單判定未啟動，已釋放名額。仍需要時以相同範圍 delegate 並加上 "replaces":"${row.operationId}"；工作項目在補派前無法驗收。`;
+    try { return this.message(runId, row.actorId, undefined, body, undefined, undefined, 'lost').state !== 'refused'; } catch { return false; }
   }
   recoverOrphans(runId, { skip = () => false } = {}) {
     return this.orphans(runId).filter(op => !skip(op.id)).map(op => {

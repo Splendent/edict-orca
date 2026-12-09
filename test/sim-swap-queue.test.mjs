@@ -209,16 +209,29 @@ test('sim: a start still submitted while its caller runs is not judged; once the
   assert.equal(out.find(x => x.type === 'orphan-recover')?.state, 'refused', JSON.stringify(out.filter(x => x.type !== 'settle')));
 });
 
-test('sim: a lost plain delegation judged not started is reported to the root once', async t => {
+test('sim: a lost plain delegation judged not started is told to its head once, which blocks acceptance until re-delegated', async t => {
   const s = world(t);
+  s.as(s.bingbu); const kept = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', files(2));
   const lost = loseStart(s, files(1));
   s.done(s.bingbu);
   const out = await s.relayRound();
   assert.equal(out.find(x => x.type === 'orphan-recover')?.notStarted, true);
-  const alerts = out.filter(x => x.type === 'alert' && x.kind === 'not-started');
-  assert.equal(alerts.length, 1, JSON.stringify(out.filter(x => x.type !== 'settle')));
-  assert.match(alerts[0].body, new RegExp(lost.id));
+  assert.equal(out.filter(x => x.type === 'alert' && x.kind === 'not-started').length, 0, JSON.stringify(out.filter(x => x.type !== 'settle')));
+  const notices = s.w.run(s.runId).messages.filter(x => x.kind === 'lost');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].to, s.bingbu);
+  assert.match(notices[0].body, new RegExp(`"replaces":"${lost.id}"`));
   assert.equal((await s.relayRound()).filter(x => x.type === 'alert').length, 0);
+  assert.equal(s.w.run(s.runId).messages.filter(x => x.kind === 'lost').length, 1);
+  // The other executor delivers; the lost part still blocks acceptance and is shown as a blocker.
+  const file = path.join(s.w.run(s.runId).project, 'src', 'f2'); fs.writeFileSync(file, 'x');
+  s.as(kept.member.id); const delivered = s.w.result(s.runId, kept.operation.id, { files: [file] }).result;
+  s.done(kept.member.id); s.done(s.bingbu);
+  const blockers = s.w.view(s.w.run(s.runId)).items.find(x => x.id === 'W-001').blockers;
+  assert.ok(blockers?.some(b => b.kind === 'undelivered-attempts' && b.operations.some(x => x.operationId === lost.id)), JSON.stringify(blockers));
+  s.as(s.shangshu); const xingbu = s.w.launch(s.runId, 'xingbu', 'head', 'W-001', { spec: 'Verify', generation: 1 }).member.id;
+  s.as(xingbu);
+  assert.throws(() => s.w.review(s.runId, 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: delivered.digest, verdict: 'approved', evidence: [file] }), /不能驗收/);
 });
 
 test('sim: while Orca cannot list tasks, the relay writes nothing and alerts nothing, then settles once it can', async t => {
@@ -344,12 +357,12 @@ test('sim: a queued delegation restarted after a not-started judgement replaces 
   assert.equal(s.w.run(s.runId).operations[lost.id].supersededBy, again.operation.id);
 });
 
-test('sim: a plain delegation judged not started is replaced with --replaces, as the alert asks', async t => {
+test('sim: a plain delegation judged not started is replaced with --replaces, as the notice asks', async t => {
   const s = world(t);
   const lost = loseStart(s, files(1));
   s.done(s.bingbu);
-  const alert = (await s.relayRound()).find(x => x.type === 'alert' && x.kind === 'not-started');
-  assert.match(alert.body, new RegExp(lost.id));
+  await s.relayRound();
+  assert.match(s.w.run(s.runId).messages.find(x => x.kind === 'lost').body, new RegExp(lost.id));
   s.as(s.bingbu);
   const again = s.w.launch(s.runId, 'bingbu', 'executor', 'W-001', { ...files(1), replaces: lost.id });
   assert.equal(again.confirmed, true);
