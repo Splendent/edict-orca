@@ -13,7 +13,8 @@ const hasHandle = (value, handle) => value && typeof value === 'object' &&
 
 export const HANDOFF_SUBJECT = 'Edict 工作交接';
 // type is omitted (Orca's default, status) for the coordinator's sends. Orca keeps a worker's status mail to its own
-// creator as a progress note and delivers nothing, so a worker's send goes as a question, which Orca always delivers.
+// creator as a progress note and delivers nothing, so a worker's send goes as a handoff: Orca delivers it, counts it as the
+// worker's report for the turn, and gives a finished Dispatch a follow-up task (refused for a question: dispatch_inactive).
 export function sendArgs(runId, dispatchId, body, requestId, type, interrupt = false) {
   return ['orchestration', 'send', '--run', runId, '--to', `dispatch:${dispatchId}`, '--subject', HANDOFF_SUBJECT, ...(type ? ['--type', type] : []), ...(interrupt ? ['--interrupt'] : []), '--body', body, '--retry-request', requestId];
 }

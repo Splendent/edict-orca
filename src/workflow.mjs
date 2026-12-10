@@ -713,7 +713,7 @@ function restorableResult(run, item) {
 }
 // A continuation found to have had no effect no longer owes a delivery, so the result its admission cleared comes back.
 // The coordinator (root) sends with Orca's default type; any other sender is an Orca worker (see sendArgs).
-const sendType = prepared => prepared.actorId === 'root' ? undefined : 'question';
+const sendType = prepared => prepared.actorId === 'root' ? undefined : 'handoff';
 function restoreAfterRefusal(run, op) {
   const item = op.work && run.items[op.work];
   if (item && restorableResult(run, item)) item.result = resultBundle(run, item);
