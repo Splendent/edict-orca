@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
 import { beat } from './relay-heartbeat.mjs';
+import { coordinatorEpoch } from './workflow.mjs';
 
 const message = error => String(error?.message ?? error);
 const UNREACHABLE_CODES = ['ENOENT', 'EACCES', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE'];
@@ -78,6 +79,7 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
     // Authenticate before opening a user-selected log file.
     if (workflow.run(runId).archived) throw new Error('此 Run 已封存，不能執行 relay');
     if (!workflow.runtime.identity(runId).owner) throw new Error('只有原對話 owner 可以執行 relay');
+    const epoch = coordinatorEpoch(workflow.run(runId));
     if (log) fd = fs.openSync(log, 'a', 0o600);
     do {
       roundBroken = false;
@@ -228,7 +230,8 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       // Heartbeat after a full round, so senders can tell whether owner-required messages will be forwarded.
       // A round that could not reach Orca does not count, so senders are told when the relay cannot forward anything.
       // A relay that just lost the Run must not overwrite the new coordinator's record.
-      if (!roundBroken && !controller.signal.aborted) try { beat(runId, interval, { once, session: workflow.session }); } catch (error) { emit({ type: 'round-error', phase: 'heartbeat', error: message(error), code: error?.code ?? null }); }
+      if (!controller.signal.aborted && coordinatorEpoch(workflow.run(runId)) !== epoch) { emit({ type: 'stopped', note: '此 Run 已由新的協調者接手；relay 結束' }); break; }
+      if (!roundBroken && !controller.signal.aborted) try { beat(runId, interval, { once, session: workflow.session, epoch }); } catch (error) { emit({ type: 'round-error', phase: 'heartbeat', error: message(error), code: error?.code ?? null }); }
       if (once || controller.signal.aborted) break;
       try { await setTimeout(interval * 1000, undefined, { signal: controller.signal }); }
       catch (error) { if (error.name !== 'AbortError') throw error; }

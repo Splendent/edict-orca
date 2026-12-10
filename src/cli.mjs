@@ -8,7 +8,7 @@ import { configure } from './configure.mjs';
 import { dispatchArgs, taskArgs, continueArgs, orcaCommand, runOrca, printResult } from './orca.mjs';
 import { ROOT, home, atomicJSON, activate, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
 import { updateInstallation } from './update.mjs';
-import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
+import { Workflow, coordinatorEpoch, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
 import { renderBoard } from './board.mjs';
 import { runRelay } from './relay.mjs';
 import { quietCodexStartup } from './agent-config.mjs';
@@ -18,9 +18,10 @@ import { relayBlocks, relayStatus, startRelay } from './relay-heartbeat.mjs';
 // since only the owner may run it. Failures never block the command itself.
 function autoRelay(workflow, runId, session) {
   try {
-    if (relayBlocks(relayStatus(runId), session)) return null;
-    if (workflow.run(runId).archived || !workflow.runtime.identity(runId).owner) return null;
-    return startRelay(runId, session);
+    const run = workflow.run(runId), epoch = coordinatorEpoch(run);
+    if (relayBlocks(relayStatus(runId), session, epoch)) return null;
+    if (run.archived || !workflow.runtime.identity(runId).owner) return null;
+    return startRelay(runId, session, { epoch });
   } catch (error) { return { started: false, error: error.message }; }
 }
 
@@ -325,7 +326,7 @@ export async function main(argv) {
     if (!options.session) throw new Error('relay 必須明確指定 --session');
     const current = relayStatus(options.run);
     // An auto-started relay finds its own pid in the record written by the command that spawned it.
-    if (!options.once && relayBlocks(current, id) && current.pid !== process.pid) throw new Error(`此 Run 的 relay 已在執行（程序 ${current.pid ?? '未知'}）；不另開第二個`);
+    if (!options.once && relayBlocks(current, id, coordinatorEpoch(workflow.run(options.run))) && current.pid !== process.pid) throw new Error(`此 Run 的 relay 已在執行（程序 ${current.pid ?? '未知'}）；不另開第二個`);
     const codexConfig = quietAgents(readSession(id)?.config);
     if (codexConfig?.changed || codexConfig?.error) console.log(JSON.stringify({ type: 'agent-config', ...codexConfig, note: codexConfig.error ? '無法關閉 Codex 啟動時的更新選單；新代理可能停在更新選單' : '已關閉 Codex 啟動時的更新選單，避免代理停在選單等人回應' }));
     return runRelay(workflow, options.run, { ...options, remindInterval: options['remind-interval'] ?? 30 });

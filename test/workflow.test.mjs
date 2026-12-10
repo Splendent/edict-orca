@@ -552,6 +552,28 @@ test('a running relay of another conversation does not block the new coordinator
   assert.equal(relayBlocks(relayStatus('run-test'), 'claude:next'), true, 'a record without a session predates the field and still blocks');
 });
 
+test('after a handoff, which keeps the session ID, the previous relay does not block the new coordinator', t => {
+  fixture(t);
+  beat('run-test', 30, { session: 'claude:root', epoch: null });
+  assert.equal(relayBlocks(relayStatus('run-test'), 'claude:root', null), true);
+  assert.equal(relayBlocks(relayStatus('run-test'), 'claude:root', 'handoff-1'), false);
+  beat('run-test', 30, { session: 'claude:root', epoch: 'handoff-1' });
+  assert.equal(relayBlocks(relayStatus('run-test'), 'claude:root', 'handoff-1'), true);
+  beat('run-test', 30, { session: 'claude:root' });
+  fs.writeFileSync(path.join(process.env.EDICT_HOME, 'relay', 'run-test.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(process.env.EDICT_HOME, 'relay', 'run-test.json'), 'utf8')), epoch: undefined }));
+  assert.equal(relayBlocks(relayStatus('run-test'), 'claude:root', 'handoff-1'), true, 'a record without an epoch predates the field and still blocks');
+});
+
+test('a relay whose Run another coordinator took over stops without overwriting the relay record', async t => {
+  const f = relayFixture(t), rows = [], run = f.w.run.bind(f.w);
+  let rounds = 0;
+  f.w.run = runId => { const value = run(runId); return ++rounds > 2 ? { ...value, history: [...value.history, { action: 'handoff-accept', id: 'handoff-next' }] } : value; };
+  beat('run-test', 30, { session: 'claude:root', epoch: 'handoff-next' });
+  await runRelay(f.w, 'run-test', { interval: 0.001, remindInterval: 0, output: row => rows.push(row) });
+  assert.equal(rows.at(-1).type, 'stopped');
+  assert.equal(relayStatus('run-test').epoch, 'handoff-next');
+});
+
 test('stalls sends one CR only for a live draft of this Dispatch with no prompt on screen, once per caller set', t => {
   const f = fixture(t), started = f.launch();
   f.root();
