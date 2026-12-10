@@ -2518,7 +2518,7 @@ test('taijian names the next step of a Review item and, once repeated, how to dr
 });
 
 
-test('a worker send goes as a question, and one Orca kept as a passive note is refused and frees the recipient', t => {
+test('a worker send goes as a handoff, and one Orca kept as a passive note is refused and frees the recipient', t => {
   const f = fixture(t), types = [];
   const note = { recorded: { taskId: 'task-1', dispatchId: 'dispatch-1', progressNote: 'note' }, messages: [], recipients: 0, next: 'Recorded as passive progress note' };
   let reply = note;
@@ -2533,7 +2533,7 @@ test('a worker send goes as a question, and one Orca kept as a passive note is r
   assert.equal(f.w.message('run-test', f.menxia.id, 'W-001', 'Review the plan', undefined, 1).state, 'delivered');
   f.root();
   f.w.message('run-test', f.zhongshu.id, undefined, 'Continue planning');
-  assert.deepEqual(types, ['question', 'question', undefined]);
+  assert.deepEqual(types, ['handoff', 'handoff', undefined]);
 });
 
 test('recover settles an unknown send whose completed request was kept as a passive note', t => {
