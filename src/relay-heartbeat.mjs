@@ -7,15 +7,17 @@ import { home, atomicJSON, ROOT } from './session.mjs';
 // A relay round leaves a heartbeat outside workflow.json (a state write would read as progress to the 太監).
 const file = runId => path.join(home(), 'relay', `${encodeURIComponent(runId)}.json`);
 
-export function beat(runId, interval, { once = false, now = Date.now(), pid = process.pid, session = null } = {}) {
+export function beat(runId, interval, { once = false, now = Date.now(), pid = process.pid, session = null, epoch = null } = {}) {
   fs.mkdirSync(path.dirname(file(runId)), { recursive: true, mode: 0o700 });
-  atomicJSON(file(runId), { pid, host: os.hostname(), at: new Date(now).toISOString(), interval, once, session });
+  atomicJSON(file(runId), { pid, host: os.hostname(), at: new Date(now).toISOString(), interval, once, session, epoch });
 }
 
 // After a handoff the previous coordinator's relay may still run until its next round finds it no longer owns the
-// Run; it must not stop the new coordinator from starting its own. Records without a session predate this field.
-export function relayBlocks(status, session) {
-  return status.running && (status.session == null || status.session === session);
+// Run; it must not stop the new coordinator from starting its own. The new coordinator keeps the session ID, so the
+// accepted handoff a relay started under (its epoch, see coordinatorEpoch) tells the two apart. Records without a
+// session or an epoch predate those fields and still block.
+export function relayBlocks(status, session, epoch = null) {
+  return status.running && (status.session == null || status.session === session && (status.epoch === undefined || status.epoch === epoch));
 }
 
 // A polling relay is alive while its process runs and it completed a round within three intervals (min 2 min).
@@ -33,24 +35,24 @@ export function relayStatus(runId, now = Date.now()) {
   if (!running) return { alive: false, running: false, at: data.at, reason: `relay 程序 ${data.pid} 已結束` };
   // Another host's process cannot be checked, so its late record no longer counts as running.
   const session = data.session ?? null;
-  if (!(age <= limit)) return { alive: false, running: !data.once && data.host === os.hostname(), at: data.at, pid: data.pid, session, reason: `relay 自 ${data.at} 起沒有完成新的一輪` };
-  return { alive: true, running: !data.once, at: data.at, pid: data.pid, session };
+  if (!(age <= limit)) return { alive: false, running: !data.once && data.host === os.hostname(), at: data.at, pid: data.pid, session, epoch: data.epoch, reason: `relay 自 ${data.at} 起沒有完成新的一輪` };
+  return { alive: true, running: !data.once, at: data.at, pid: data.pid, session, epoch: data.epoch };
 }
 
 // The relay is required for messages between heads, so the owner's own Edict commands start it in the background
 // when no relay process runs for the Run. Callers have already confirmed the caller owns the Run. The child
 // inherits this process's environment, which is how Orca recognizes it as the same coordinator.
 // EDICT_AUTO_RELAY=0 turns this off (tests, or a user who runs the relay by hand).
-export function startRelay(runId, session, { env = process.env } = {}) {
+export function startRelay(runId, session, { env = process.env, epoch = null } = {}) {
   if (env.EDICT_AUTO_RELAY === '0') return { started: false, reason: '已以 EDICT_AUTO_RELAY=0 停用自動啟動' };
   const status = relayStatus(runId);
-  if (relayBlocks(status, session)) return { started: false, reason: 'relay 已在執行', ...status };
+  if (relayBlocks(status, session, epoch)) return { started: false, reason: 'relay 已在執行', ...status };
   const log = path.join(home(), 'relay', `${encodeURIComponent(runId)}.log`);
   fs.mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
   const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'edict.mjs'), 'relay', '--run', runId, '--session', session, '--log', log],
     { detached: true, stdio: 'ignore', windowsHide: true, env });
   child.unref();
   // Record the child at once so a second command started before its first round does not spawn another.
-  beat(runId, 30, { pid: child.pid, session });
+  beat(runId, 30, { pid: child.pid, session, epoch });
   return { started: true, pid: child.pid, log };
 }

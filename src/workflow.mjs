@@ -456,6 +456,11 @@ function mayRecover(run, actor, op) {
   return !origin || origin.retired || !Object.values(run.operations).some(x => x.memberId === origin.id && ['submitted', 'accepted', 'unknown'].includes(x.state));
 }
 // Codex invokes skills with $; Claude Code and the others with /. A non-default EDICT_HOME is named so the taker uses it.
+// The accepted handoff the current coordinator took the Run with (null before any). A handoff keeps the session ID,
+// so this is what tells the relay of one coordinator from the next.
+export function coordinatorEpoch(run) {
+  return run.history.findLast(x => x.action === 'handoff-accept')?.id ?? null;
+}
 export function handoffPrompt(agent, file, env = process.env) {
   return `${agent === 'codex' ? '$edict' : '/edict'} handoff accept ${JSON.stringify(file)}${env.EDICT_HOME ? `（EDICT_HOME=${path.resolve(env.EDICT_HOME)}）` : ''}`;
 }
