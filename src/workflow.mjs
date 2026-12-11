@@ -694,6 +694,8 @@ function claim(db, candidate, ignoreMember, evidence) {
 // An operation refused with no effect (by Orca, or judged not started from Orca's task list) started no work. It owes
 // no delivery once a later attempt that may write everything it could (a swap or queue retry, a re-delegation) took
 // its place; until then it stays required, so a lost part of the item blocks acceptance instead of vanishing.
+// Orca keeps the objective a Run was created with; Edict's own copy is the one root amends with the user's words.
+const objectiveOf = (db, runId) => db.runs[runId]?.objective || Object.values(db.intents || {}).find(x => x.runId === runId)?.objective || null;
 const noEffect = x => x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false);
 // 刑部 checks of one plan revision, new or continued. Past the limit another check will not settle it: the direction
 // goes to the root (and the user), and only a changed plan, reviewed again by 門下, opens new rounds.
@@ -975,7 +977,7 @@ export class Workflow {
       run.handoff = { id: randomUUID(), tokenDigest: hash(token), state: 'pending', note: note === undefined ? null : text(note, 'note'), createdAt: at };
       run.history.push({ action: 'handoff-export', id: run.handoff.id, sequence: ++db.sequence, actor: actor.id, at });
       const view = this.view(run);
-      return { handoff: run.handoff, objective: db.intents && Object.values(db.intents).find(x => x.runId === runId)?.objective || null,
+      return { handoff: run.handoff, objective: db.intents && objectiveOf(db, runId),
         items: view.items.map(x => ({ id: x.id, title: x.title, status: x.status, generation: x.generation })),
         heads: Object.values(run.members).filter(x => x.position === 'head' && !x.retired).map(x => ({ role: x.role, memberId: x.id, dispatchId: x.dispatchId, scopes: x.scopes })),
         pending: handoffPending(run), project: run.project };
@@ -1062,6 +1064,17 @@ export class Workflow {
     try { writeSession(current); }
     catch (error) { return { ...this.run(runId), sessionIndexError: error.message }; }
     return this.run(runId);
+  }
+  setObjective(runId, value, userQuote) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以修改 Run 目標');
+      const objective = text(value, 'objective'), quote = text(userQuote, 'user-quote（修改 Run 目標須附使用者原話）');
+      const previous = objectiveOf(db, runId);
+      if (objective === previous) fail('新目標與目前目標相同；沒有修改');
+      run.objective = objective;
+      run.history.push({ action: 'objective-amend', previous, objective, userQuote: quote, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
+      return { runId, previous, objective, native: 'Orca run-show 仍顯示建立時的目標；Edict 的看板、太監提醒與交棒檔使用新目標' };
+    });
   }
   add(runId, data) {
     return this.mutate(runId, (run, actor) => {
@@ -1899,7 +1912,7 @@ export class Workflow {
     const db = readDb(), run = getRun(db, this.session, runId);
     if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以取得太監提醒');
     const previous = run.taijian || null, at = new Date().toISOString();
-    const objective = Object.values(db.intents || {}).find(x => x.runId === runId)?.objective || null;
+    const objective = objectiveOf(db, runId);
     const items = this.view(run).items.map(x => ({ id: x.id, title: x.title, status: x.status, blockedReason: x.blockedReason }));
     const pending = handoffPending(run), running = pending.inFlight.filter(x => x.position === 'executor');
     const attention = [
@@ -2392,7 +2405,7 @@ export function workflowBoard(session, runId) {
       node.children.forEach(mark);
     };
     view.hierarchy.forEach(mark);
-    return { runId: run.id, objective: Object.values(db.intents || {}).find(x => x.runId === run.id)?.objective || null,
+    return { runId: run.id, objective: objectiveOf(db, run.id),
       enabled: run.enabled, paused: run.paused, cancelled: run.cancelled, archived: run.archived || null,
       hierarchy: view.hierarchy, items: view.items.map(x => ({ id: x.id, title: x.title, status: x.status, generation: x.generation })),
       pending: handoffPending(run), reminders: (run.reminders || []).length, taijian: run.taijian || null,

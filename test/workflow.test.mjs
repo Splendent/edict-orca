@@ -1456,6 +1456,20 @@ test("root amends acceptance: dropping or rewording needs the user's words, addi
   assert.deepEqual(f.w.plan('run-test', 'W-001', { generation: 1, description: 'after amend', reads: ['src'], writes: ['src'], acceptance: ['Build passes'] }).acceptance, ['Build passes']);
 });
 
+test('root changes the Run objective with the user\'s words; the reminder and handoff use it', t => {
+  const f = fixture(t);
+  f.as(f.zhongshu);
+  assert.throws(() => f.w.setObjective('run-test', 'New goal', 'Do the new goal'), /只有目前協調此 Run 的對話/);
+  f.root();
+  assert.throws(() => f.w.setObjective('run-test', 'New goal'), /使用者原話/);
+  const changed = f.w.setObjective('run-test', 'New goal', 'Do the new goal');
+  assert.equal(changed.objective, 'New goal');
+  assert.throws(() => f.w.setObjective('run-test', 'New goal', 'again'), /相同/);
+  assert.equal(f.w.taijian('run-test').objective, 'New goal');
+  const record = f.w.run('run-test').history.at(-1);
+  assert.deepEqual([record.action, record.previous, record.userQuote], ['objective-amend', changed.previous, 'Do the new goal']);
+});
+
 test('only the root creates work items, and each records who created it', t => {
   const f = fixture(t);
   f.as(f.zhongshu);

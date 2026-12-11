@@ -53,6 +53,8 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
 
 原協調者建立 Run 及三省空頭領：
   edict run open --objective <目標> --session <ID>
+  edict run objective --run <RunID> --objective <新目標> --user-quote <使用者原話> --session <ID>
+    （僅原協調者；修改 Edict 記錄的 Run 目標並記入 history。Orca 原生 Run 保留建立時的目標）
   edict team ensure <zhongshu|menxia|shangshu> --run <RunID> --spec-file <JSON|-> --session <ID>
 
 頭領與執行代理的工作操作：
@@ -193,7 +195,7 @@ export async function main(argv) {
     'plan-file': { type: 'string' }, concurrency: { type: 'string' },
     worktree: { type: 'string' }, repo: { type: 'string' }, name: { type: 'string' },
     'base-branch': { type: 'string' }, title: { type: 'string' },
-    work: { type: 'string' }, operation: { type: 'string' }, position: { type: 'string' }, inherit: { type: 'boolean' }, objective: { type: 'string' },
+    work: { type: 'string' }, operation: { type: 'string' }, position: { type: 'string' }, inherit: { type: 'boolean' }, objective: { type: 'string' }, 'user-quote': { type: 'string' },
     file: { type: 'string' }, note: { type: 'string' },
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
@@ -216,7 +218,7 @@ export async function main(argv) {
     continue: ['session','spec-file','title','dry-run'],
     'dispatch-ready': ['session','plan-file','concurrency','dry-run'],
     update: ['session'],
-    run: ['session', 'objective'],
+    run: ['session', 'objective', 'run', 'user-quote'],
     work: ['session', 'run', 'work', 'spec-file', 'operation', 'full'],
     team: ['session', 'run', 'work', 'spec-file', 'note', 'heads', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'now', 'force', 'cancel'],
     delegate: ['session', 'run', 'work', 'spec-file'],
@@ -317,6 +319,10 @@ export async function main(argv) {
   }
   const workflow = new Workflow(id);
   if (command === 'run') {
+    if (sub === 'objective') {
+      if (!options.run || !options.objective || !options['user-quote']) throw new Error('用法：run objective --run <RunID> --objective <新目標> --user-quote <使用者原話>');
+      print(workflow.setObjective(options.run, options.objective, options['user-quote'])); return 0;
+    }
     if (sub !== 'open' || !options.objective) throw new Error('用法：run open --objective <工作目標>');
     const opened = workflow.open(options.objective);
     print({ ...opened, relay: autoRelay(workflow, opened.id, id) }); return 0;
