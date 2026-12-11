@@ -1506,6 +1506,43 @@ test('only the root creates work items, and each records who created it', t => {
   assert.equal(f.w.run('run-test').items['W-002'].createdBy, 'root');
 });
 
+test('翰林學士 takes the root errands straight, edits at most three claimed files, and sends 待詔 without a plan', t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.project, 'src', 'a.txt'), 'a');
+  f.root();
+  const hanlin = f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'Wait for errands from the root' }).member;
+  assert.equal(hanlin.title, '翰林學士');
+  assert.throws(() => f.w.launch('run-test', 'hanlin', 'head', 'W-001', { spec: 'x', generation: 1 }), /翰林學士不處理工作項目/);
+  f.w.message('run-test', hanlin.id, undefined, 'Check what src/a.txt says and fix its typo');
+  f.as(hanlin);
+  assert.throws(() => f.w.hanlinClaim('run-test', ['src']), /最多改 3 個檔案，不接受目錄/);
+  assert.throws(() => f.w.hanlinClaim('run-test', ['src/a.txt', 'src/b.txt', 'src/c.txt', 'src/d.txt']), /最多改 3 個檔案/);
+  assert.deepEqual(f.w.hanlinClaim('run-test', ['src/a.txt']).writes, ['src/a.txt']);
+  assert.deepEqual(f.w.hanlinClaim('run-test', ['src/b.txt', 'src/a.txt']).writes, ['src/a.txt', 'src/b.txt']);
+  assert.throws(() => f.w.hanlinClaim('run-test', ['src/c.txt', 'src/d.txt']), /最多改 3 個檔案/);
+  // The claimed files block any other writer until the errand settles.
+  f.as(f.bingbu);
+  assert.throws(() => f.launch(), /衝突/);
+  f.as(hanlin);
+  assert.throws(() => f.w.launch('run-test', 'bingbu', 'executor', undefined, { spec: 'x', writes: ['src/c.txt'] }), /只能建立自己省部的執行代理/);
+  assert.throws(() => f.w.launch('run-test', 'hanlin', 'executor', 'W-001', { spec: 'x', generation: 1 }), /翰林學士不處理工作項目/);
+  assert.throws(() => f.w.launch('run-test', 'hanlin', 'executor', undefined, { spec: 'x', writes: ['src/1', 'src/2', 'src/3', 'src/4'] }), /最多改 3 個檔案/);
+  const daizhao = f.w.launch('run-test', 'hanlin', 'executor', undefined, { spec: 'Rename the helper in src/c.txt', writes: ['src/c.txt'] });
+  assert.equal(daizhao.member.title, '待詔');
+  assert.deepEqual(daizhao.operation.writes, ['src/c.txt']);
+  const lookup = f.w.launch('run-test', 'hanlin', 'executor', undefined, { spec: 'Read the docs and report' });
+  assert.deepEqual(lookup.operation.writes, []);
+  for (const x of [lookup, daizhao]) f.runtime.rows.find(row => row.dispatchId === x.member.dispatchId).state = 'succeeded';
+  for (const row of f.runtime.rows.filter(x => x.dispatchId === hanlin.dispatchId)) row.state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  f.as(hanlin);
+  f.w.message('run-test', lookup.member.id, undefined, 'Also check the changelog');
+  // Once the errand settles its files are free for the full flow again.
+  f.as(f.bingbu);
+  assert.ok(f.launch().operation);
+  assert.throws(() => { f.as(f.zhongshu); f.w.message('run-test', hanlin.id, undefined, 'Plan this'); }, /不允許此跨省部或越級交接/);
+});
+
 test('刑部 gets at most three checks per plan revision, new or continued; a changed plan opens new rounds', t => {
   const f = fixture(t);
   const verify = () => {

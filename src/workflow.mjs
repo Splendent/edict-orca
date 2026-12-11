@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { home, readSession, requireActive, atomicJSON, writeSession, readJSON } from './session.mjs';
-import { ROLES, workerSpec } from './roles.mjs';
+import { ROLES, HANLIN_WRITE_LIMIT, workerSpec } from './roles.mjs';
 import { resolveSettings } from './config.mjs';
 import { geometry, mergeGeometry, overlapDetails } from './ranges.mjs';
 import { NativeRuntime, sendArgs, startArgs, preflightNative, nativeArgs, HANDOFF_SUBJECT } from './native.mjs';
@@ -224,6 +224,13 @@ function compactGeometry(db) {
 }
 // Built-in convention: git:<common dir> names the shared git metadata a commit or merge writes. It is canonicalised to
 // the real common dir so every spelling of one repository yields the same exclusive resource name.
+// 翰林學士 and its 待詔 skip plan and review, so what they may write is bounded here: a few named files, never a directory.
+function hanlinWrites(values, root) {
+  const writes = values === undefined || values?.length === 0 ? [] : safeRanges(values, 'writes');
+  if (writes.length > HANLIN_WRITE_LIMIT || writes.includes('*') || writes.some(x => fs.statSync(path.join(root, x), { throwIfNoEntry: false })?.isDirectory()))
+    fail(`翰林學士一次最多改 ${HANLIN_WRITE_LIMIT} 個檔案，不接受目錄或 *；超出時回報太子改走完整流程`);
+  return writes;
+}
 function resourceList(values, label) {
   return [...new Set(list(values, label).map(name => {
     if (!name.startsWith('git:')) return name;
@@ -1294,13 +1301,14 @@ export class Workflow {
       isHead(actor); const item = work ? itemFor(run, work) : null; controlAllowed(run, item);
       if (item) generationFor(item, data.generation);
       if (!ROLES[role] || !['head', 'executor'].includes(position)) fail('角色或職位無效');
-      const bootstrap = position === 'head' && actor.role === 'taizi' && ['zhongshu', 'menxia', 'shangshu'].includes(role) && !work;
+      const bootstrap = position === 'head' && actor.role === 'taizi' && [...THREE_HEADS, 'hanlin'].includes(role) && !work;
+      if (role === 'hanlin' && work) fail('翰林學士不處理工作項目；工作項目走中書、門下、尚書的完整流程');
       if (position === 'head') {
         const allowed = bootstrap || actor.role === 'zhongshu' && ['menxia', 'shangshu'].includes(role) || actor.role === 'menxia' && role === 'shangshu' || actor.role === 'shangshu' && departments.includes(role);
         if (!allowed) fail('禁止越級建立省部頭領');
       } else if (!mayDelegate(actor, role)) fail('只能建立自己省部的執行代理；尚書可直接派六部執行代理');
-      if (!bootstrap && role !== 'zhongshu' && (!item || !item.plan)) fail('必須有中書送審方案');
-      if (!bootstrap && !['zhongshu', 'menxia'].includes(role) && !approval(run, item)) fail('缺少門下對目前方案的正式核可');
+      if (!bootstrap && !['zhongshu', 'hanlin'].includes(role) && (!item || !item.plan)) fail('必須有中書送審方案');
+      if (!bootstrap && !['zhongshu', 'menxia', 'hanlin'].includes(role) && !approval(run, item)) fail('缺少門下對目前方案的正式核可');
       if (item && actor.scopes[0] !== '*' && !actor.scopes.includes(work)) fail('頭領沒有此工作項目的委派');
       if (position === 'head') {
         const existing = Object.values(run.members).find(x => x.role === role && x.position === 'head' && !x.retired);
@@ -1312,7 +1320,7 @@ export class Workflow {
       const phases = role === 'zhongshu' ? ['planning'] : role === 'menxia' ? ['plan-review', 'verification'] : role === 'shangshu' ? ['coordination'] : ['implementation', 'verification'];
       if (position === 'executor' && !phases.includes(phase)) fail('執行階段不屬於此角色');
       if (position === 'executor' && role === 'xingbu' && phase === 'verification' && item) verifyRoundsLeft(run, item);
-      const writes = position === 'head' || verification || role === 'zhongshu' || role === 'shangshu' ? [] : safeRanges(data.writes || item.plan.writes, 'writes');
+      const writes = position === 'executor' && role === 'hanlin' ? hanlinWrites(data.writes, run.project) : position === 'head' || verification || role === 'zhongshu' || role === 'shangshu' ? [] : safeRanges(data.writes || item.plan.writes, 'writes');
       const reads = position === 'head' ? [] : safeRanges(data.reads || item?.plan?.reads || item?.reads || ['*'], 'reads');
       const extraReads = position === 'head' ? [] : data.extraReads === undefined ? item?.plan?.extraReads || item?.extraReads || [] : extraReadList(data.extraReads);
       // Resources are exclusive claims, so a delegation holds only the ones it names; omission no longer inherits the plan's.
@@ -1346,8 +1354,8 @@ export class Workflow {
         phase, operationKind: 'start', replaces: replaces?.id || null, planDigest: item?.plan?.digest || null, tagged: true, submittedAt: new Date().toISOString() };
       if (entry) op.queueId = entry.id;
       run.members[member.id] = member; run.operations[op.id] = op;
-      if (op.phase === 'implementation') item.authors.push(member.id);
-      const overwrites = op.phase === 'implementation' ? unacceptedOverlap(run, work, root, writes) : [];
+      if (op.phase === 'implementation' && item) item.authors.push(member.id);
+      const overwrites = op.phase === 'implementation' && item ? unacceptedOverlap(run, work, root, writes) : [];
       return { operation: op, member, ...(overwrites.length ? { overwrites } : {}) };
     }, { capacity: true, preflight: (prepared, run) => this.preflightStart(prepared, run) });
   }
@@ -1490,6 +1498,20 @@ export class Workflow {
     const submitted = this.submitResult(runId, operationId, data), relayNotice = this.watchRelay(runId);
     return relayNotice ? { ...submitted, relayNotice } : submitted;
   }
+  // 翰林學士 edits files itself: its turn in progress holds them, so every later delegation's conflict check sees them,
+  // and they are free again once the turn settles. Claims within a turn add up; a new turn starts with none.
+  hanlinClaim(runId, values) {
+    return this.mutate(runId, (run, actor, db, evidence) => {
+      if (actor.role !== 'hanlin' || actor.position !== 'head') fail('只有翰林學士可以為自己的修改登記 writes');
+      const op = Object.values(run.operations).findLast(x => x.memberId === actor.id && ['submitted', 'accepted', 'unknown'].includes(x.state));
+      if (!op) fail('翰林學士目前沒有進行中的交辦');
+      const claims = { reads: [], extraReads: [], writes: hanlinWrites([...(op.writes || []), ...list(values, 'writes')], run.project), resources: [], root: run.project };
+      const shape = operationShape(claims);
+      claim(db, { runId, position: 'head', phase: op.phase, ...claims, ...shape }, actor.id, evidence);
+      Object.assign(op, { writes: claims.writes, root: op.root || run.project, ...shape });
+      return { operation: op.id, writes: claims.writes };
+    }, { capacity: true });
+  }
   submitResult(runId, operationId, data) {
     const files = evidence(data.files);
     return this.mutate(runId, (run, actor) => {
@@ -1567,13 +1589,15 @@ export class Workflow {
         original.state = 'forwarding';
       }
       const route = source.position === 'head' && target.position === 'executor' && target.supervisor === source.id ||
-        target.position === 'head' && ({ taizi: ['zhongshu'], zhongshu: ['menxia', 'shangshu', 'taizi'], menxia: ['zhongshu', 'shangshu'], shangshu: ['zhongshu', 'menxia', ...departments] }[source.role] || departmentRoutes(source.role)).includes(target.role);
+        target.position === 'head' && ({ taizi: ['zhongshu', 'hanlin'], zhongshu: ['menxia', 'shangshu', 'taizi'], menxia: ['zhongshu', 'shangshu'], shangshu: ['zhongshu', 'menxia', ...departments] }[source.role] || departmentRoutes(source.role)).includes(target.role);
       if (!route && !revive && !swap && !slot && !lost) fail('不允許此跨省部或越級交接');
       if (item && !revive && (!source.scopes.includes('*') && !source.scopes.includes(work) || !target.scopes.includes('*') && !target.scopes.includes(work))) fail('交接不屬於來源及目標的共同工作範圍');
-      if (target.position === 'executor' && (!item || !approval(run, item))) fail('實作續辦缺少有效核可');
+      // A 待詔 works on 翰林學士's own errands, which carry no item, plan or approval.
+      const errand = target.role === 'hanlin' && !item;
+      if (target.position === 'executor' && !errand && (!item || !approval(run, item))) fail('實作續辦缺少有效核可');
       const previous = Object.values(run.operations).findLast(x => x.memberId === target.id && ['accepted', 'settled'].includes(x.state));
       if (!previous) fail('沒有目標原委派');
-      if (target.position === 'executor' && (previous.work !== work || previous.generation !== item.generation || previous.revision !== item.revision)) fail('續辦不能跨工作、世代或已變更方案；須建立新的明確委派');
+      if (target.position === 'executor' && (errand ? previous.work : previous.work !== work || previous.generation !== item.generation || previous.revision !== item.revision)) fail('續辦不能跨工作、世代或已變更方案；須建立新的明確委派');
       if (target.position === 'executor' && previous.state !== 'settled') fail('實作代理仍在執行；先處理其原生回報並 sync，再續辦有界修正');
       if (target.position === 'executor' && target.role === 'xingbu' && previous.phase === 'verification' && !revive) verifyRoundsLeft(run, item);
       const unsettled = Object.values(run.operations).find(x => x.memberId === target.id && ['unknown', 'submitted'].includes(x.state));

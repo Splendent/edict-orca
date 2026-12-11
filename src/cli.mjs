@@ -60,7 +60,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict run carry --run <舊RunID> --session <ID>     立即搬移舊 Run 中在途工作已結束的項目
   edict run objective --run <RunID> --objective <新目標> --user-quote <使用者原話> --session <ID>
     （僅原協調者；修改 Edict 記錄的 Run 目標並記入 history。Orca 原生 Run 保留建立時的目標）
-  edict team ensure <zhongshu|menxia|shangshu> --run <RunID> --spec-file <JSON|-> --session <ID>
+  edict team ensure <zhongshu|menxia|shangshu|hanlin> --run <RunID> --spec-file <JSON|-> --session <ID>
 
 頭領與執行代理的工作操作：
   edict work add --run <RunID> --spec-file <JSON|-> --session <ID>
@@ -72,6 +72,8 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
     （--work 把 items、operations、messages、decisions 與 hierarchy 縮小到該工作項目；members、history 等其餘欄位不變）
   edict team ensure <角色> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict delegate <角色> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
+  edict delegate hanlin --run <RunID> --spec-file <JSON|-> --session <ID>   （翰林學士派待詔，不帶工作項目；writes 最多 3 個檔案）
+  edict claim --run <RunID> --writes <檔案,...> --session <ID>   （翰林學士登記本輪自己要改的檔案，最多 3 個）
   edict work result --run <RunID> --operation <ID> --spec-file <JSON|-> --session <ID>
   edict review record --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict team send <成員ID> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
@@ -206,7 +208,7 @@ export async function main(argv) {
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
     'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, full: { type: 'boolean' },
-    now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, cancel: { type: 'boolean' }, to: { type: 'string' }, executors: { type: 'string' },
+    writes: { type: 'string' }, now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, cancel: { type: 'boolean' }, to: { type: 'string' }, executors: { type: 'string' },
   } });
   const [command, sub, role] = positionals;
   if (options.version) {
@@ -228,6 +230,7 @@ export async function main(argv) {
     work: ['session', 'run', 'work', 'spec-file', 'operation', 'full'],
     team: ['session', 'run', 'work', 'spec-file', 'note', 'heads', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'now', 'force', 'cancel'],
     delegate: ['session', 'run', 'work', 'spec-file'],
+    claim: ['session', 'run', 'writes'],
     review: ['session', 'run', 'work', 'spec-file'],
     control: ['session', 'run', 'work'],
     sync: ['session', 'run'],
@@ -423,6 +426,10 @@ export async function main(argv) {
     if (sub !== 'start' || !role) throw new Error('用法：queue start|cancel <佇列ID> --run <RunID> --session <ID>｜queue list --run <RunID> [--all]');
     const result = workflow.startQueued(options.run, role);
     print(result); return result.confirmed === false ? 1 : 0;
+  }
+  if (command === 'claim') {
+    if (!options.writes) throw new Error('用法：claim --run <RunID> --writes <檔案,...> --session <ID>');
+    print(workflow.hanlinClaim(options.run, options.writes.split(',').map(x => x.trim()).filter(Boolean))); return 0;
   }
   if (command === 'delegate') {
     const result = workflow.launch(options.run, sub, 'executor', options.work, input());

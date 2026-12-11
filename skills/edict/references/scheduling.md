@@ -4,7 +4,7 @@
 
 ## 啟動與資源
 
-root 先用 run open 建立 Run，再以無 work 的 team ensure 建立中書、門下、尚書三個平行頭領。三省頭領的 scope 都是 `*`，不需要逐項授予；中書保存 plan 後以 team send 交給門下，門下核可後交給尚書。六部頭領由尚書以 `team ensure <部門> --work` 指派工作項目。缺少原 root 空頭領時應 ask root，不由中書巢狀建立尚書。
+root 先用 run open 建立 Run，再以無 work 的 team ensure 建立中書、門下、尚書三個平行頭領及翰林學士。三省頭領的 scope 都是 `*`，不需要逐項授予；中書保存 plan 後以 team send 交給門下，門下核可後交給尚書。六部頭領由尚書以 `team ensure <部門> --work` 指派工作項目。缺少原 root 空頭領時應 ask root，不由中書巢狀建立尚書。
 
 原生深度至少 3：root 到三省頭領為第 1 層，尚書到部尚書為第 2 層，部尚書到郎中為第 3 層。使用者在 Settings → Orchestration → Nested worker depth 確認。Edict 不自行修改 App 設定；深度不足、額度不足或能力不支援時，保留真實錯誤與操作，不增加深度、重開 Run 或換供應商繞過。
 

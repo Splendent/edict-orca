@@ -21,6 +21,8 @@ export function validateConfig(config) {
   checkKeys(config, ['version', 'roles', 'positionOverrides'], 'config');
   if (config.version !== 2) throw new Error('不支援的設定版本，必須為 2');
   checkKeys(config.roles, Object.keys(ROLES), 'roles');
+  // Configs saved before 翰林學士 existed lack it; it serves the root directly, so it starts with the root's settings.
+  if (config.roles && !Object.hasOwn(config.roles, 'hanlin') && config.roles.taizi) config.roles.hanlin = { ...config.roles.taizi };
   for (const role of Object.keys(ROLES)) {
     if (!Object.hasOwn(config.roles, role)) throw new Error(`roles 缺少角色：${role}`);
     settings(config.roles[role], role);
