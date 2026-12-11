@@ -458,6 +458,18 @@ function mayRecover(run, actor, op) {
 // Codex invokes skills with $; Claude Code and the others with /. A non-default EDICT_HOME is named so the taker uses it.
 // The accepted handoff the current coordinator took the Run with (null before any). A handoff keeps the session ID,
 // so this is what tells the relay of one coordinator from the next.
+// Once a handoff is exported the exporting conversation only waits: the taker decides from there on. Reads, sync and
+// the relay (verbatim forwards, settling, revives) go on; any command that decides, dispatches or forwards by hand
+// waits for the taker, or for handoff cancel.
+export function handoffFrozen(workflow, runId, command, sub) {
+  // A Run this conversation cannot read is left to the command, which reports its own error.
+  const run = readDb().runs[runId], handoff = run?.session === workflow.session ? run.handoff : null;
+  if (!['pending', 'accepting', 'unknown'].includes(handoff?.state)) return;
+  if (['sync', 'stalls', 'relay', 'handoff'].includes(command) || command === 'work' && sub === 'show' || command === 'remind' && ['list', 'show'].includes(sub)) return;
+  if (!workflow.runtime.identity(runId).owner) return;
+  throw new Error(`已匯出交棒（${handoff.id}），等待接手：原對話不再派工、轉送、審查或修改，收到的訊息留給接手對話處理。要自己繼續協調，先執行 edict handoff cancel --run ${runId}`);
+}
+
 export function coordinatorEpoch(run) {
   return run.history.findLast(x => x.action === 'handoff-accept')?.id ?? null;
 }
