@@ -1395,8 +1395,8 @@ test('root amends requirement resources, keeping a covered plan and clearing an 
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'port' }), /只有原對話/);
   f.root();
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 2, resources: ['vite-5217'], reason: 'port' }), /工作世代不符/);
-  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], acceptance: ['x'], reason: 'port' }), /只接受 generation、resources、reads、extraReads、reason/);
-  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, reason: 'nothing' }), /至少須提供 resources、reads 或 extraReads/);
+  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], title: 'x', reason: 'port' }), /只接受 generation、resources、reads、extraReads、acceptance、userQuote、reason/);
+  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, reason: 'nothing' }), /至少須提供 resources、reads、extraReads 或 acceptance/);
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'] }), /缺少 reason/);
   // The plan uses no resource, so it still fits and keeps its approval.
   const kept = f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'vite-5216 is used by W-002' });
@@ -1425,6 +1425,62 @@ test('an amendment that drops a resource the plan uses clears the plan', t => {
   f2.as(f2.bingbu); assert.throws(() => f2.launch(), /缺少門下對目前方案的正式核可/);
   f2.as(f2.menxia); f2.approve(proposal.digest);
   f2.as(f2.bingbu); assert.equal(f2.launch('W-001', { resources: ['vite-5217'] }).operation.resources[0], 'vite-5217');
+});
+
+test('a plan keeps every requirement acceptance condition word for word and may only add', t => {
+  const f = fixture(t);
+  f.as(f.zhongshu);
+  const plan = acceptance => f.w.plan('run-test', 'W-001', { generation: 1, description: `plan ${acceptance}`, reads: ['src'], writes: ['src'], acceptance });
+  assert.throws(() => plan(['Looks fine']), /原文保留需求的每一條.*缺少：「Check actual output」.*work amend/);
+  assert.throws(() => plan(['check actual output']), /缺少：「Check actual output」/);
+  assert.deepEqual(plan(['Check actual output', 'Build passes']).acceptance, ['Check actual output', 'Build passes']);
+  // An omitted acceptance takes the requirement's.
+  assert.deepEqual(plan(undefined).acceptance, ['Check actual output']);
+});
+
+test("root amends acceptance: dropping or rewording needs the user's words, adding clears a plan without it", t => {
+  const f = fixture(t);
+  f.root();
+  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, acceptance: ['Looks fine'], reason: 'reworded' }), /缺少 userQuote/);
+  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, acceptance: [], reason: 'none' }), /工作必須有驗收條件/);
+  assert.equal(f.w.run('run-test').items['W-001'].plan.digest, f.proposal.digest);
+  const added = f.w.amend('run-test', 'W-001', { generation: 1, acceptance: ['Check actual output', 'Build passes'], reason: 'user asked for a build check' });
+  assert.equal(added.amendment.userQuote, null);
+  assert.equal(added.amendment.clearedPlan.digest, f.proposal.digest);
+  assert.equal(f.w.run('run-test').items['W-001'].plan, null);
+  const quote = '使用者 12/11：輸出不用再核';
+  const dropped = f.w.amend('run-test', 'W-001', { generation: 1, acceptance: ['Build passes'], userQuote: quote, reason: 'user dropped it' });
+  assert.deepEqual(dropped.amendment.changes.acceptance, { from: ['Check actual output', 'Build passes'], to: ['Build passes'] });
+  assert.equal(f.w.run('run-test').history.at(-1).userQuote, quote);
+  f.as(f.zhongshu);
+  assert.deepEqual(f.w.plan('run-test', 'W-001', { generation: 1, description: 'after amend', reads: ['src'], writes: ['src'], acceptance: ['Build passes'] }).acceptance, ['Build passes']);
+});
+
+test('only the root creates work items, and each records who created it', t => {
+  const f = fixture(t);
+  f.as(f.zhongshu);
+  assert.throws(() => f.w.add('run-test', { id: 'W-009', title: 'Split', requirement: 'Split part', acceptance: ['Looser check'] }), /只有原對話（太子）可以建立工作項目.*分工表/);
+  f.root(); f.add('W-002');
+  assert.equal(f.w.run('run-test').items['W-002'].createdBy, 'root');
+});
+
+test('刑部 gets at most three checks per plan revision, new or continued; a changed plan opens new rounds', t => {
+  const f = fixture(t);
+  const verify = () => {
+    f.as(f.xingbu);
+    const v = f.w.launch('run-test', 'xingbu', 'executor', 'W-001', { spec: 'Verify src', generation: 1, phase: 'verification', reads: ['src'] });
+    f.runtime.rows.find(x => x.dispatchId === v.member.dispatchId).state = 'succeeded';
+    f.root(); f.w.sync('run-test');
+    return v;
+  };
+  verify(); verify(); const last = verify();
+  assert.throws(verify, /已派刑部驗收 3 次，達上限 3.*root 問使用者.*門下重審/);
+  f.as(f.xingbu);
+  assert.throws(() => f.w.message('run-test', last.member.id, 'W-001', 'Check again', undefined, 1), /達上限 3/);
+  f.as(f.zhongshu);
+  const next = f.w.plan('run-test', 'W-001', { generation: 1, description: 'Write src/result.txt another way', reads: ['src'], writes: ['src'], acceptance: ['Check actual output'] });
+  f.as(f.menxia); f.approve(next.digest);
+  assert.equal(verify().operation.revision, next.revision);
 });
 
 test('an amendment equal to the current requirement changes nothing', t => {
