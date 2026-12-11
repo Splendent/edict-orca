@@ -8,8 +8,9 @@
 
 | 角色 ID | 頭領／執行職位 | 責任 |
 | --- | --- | --- |
-| taizi | 原對話 root | 需求、使用者授權、三省空頭領啟動及控制；不代替門下批准 |
+| taizi | 原對話 root | 需求、使用者授權、三省與翰林學士空頭領啟動及控制；不代替門下批准 |
 | zhongshu | 中書令／中書舍人 | 調查、唯讀規劃、送審與方案修正 |
+| hanlin | 翰林學士／待詔 | 太子直接交辦的簡單、小或需要立刻回答的事：查證、查資料、最多 3 個檔案的小修改；不經方案與核可，超出範圍退回太子 |
 | menxia | 侍中／給事中 | 獨立方案審查與結案核對；正式放行及結案由頭領記錄 |
 | shangshu | 尚書僕射／左右司郎中 | 管理六部、調度、整合與交付核對 |
 | bingbu | 兵部尚書／兵部郎中 | 工程實作與測試 |
@@ -89,12 +90,13 @@ JSON 只接受 generation、resources、reads、extraReads、acceptance、userQu
 
 修訂後目前方案仍在授權內時（擴大 reads／extraReads，新的 resources 仍包含方案使用的每個資源，且方案的驗收條件仍包含修訂後需求的每一條），方案、門下核可、revision、在途 executor 與已交付成果全部保留，擴大後的 reads 只改變宣告。新的 resources 不再包含方案使用的資源，或新增的驗收條件不在方案內時，修訂會清除目前方案並遞增 revision，原有門下核可隨之失效；舊方案的 executor 之後提交的成果只封存，不計入交付，中書須依修訂後的需求重新 `work plan`，門下重新審查後才能派工。這種會清除方案的修訂，在本世代仍有在途或結果未確認的 executor 操作，或已有交付成果（已提交 work result 的 implementation，含已結束者）時拒絕；此時保留方案使用的資源，或以 `control cancel`／`restart` 重新授權。修訂內容（`changes` 內各欄位的原值與新值、原因、被清除的方案 digest，未清除時為 null）記錄在 `work show` 的 `history`。v0.4.0-beta.7 寫入的修訂紀錄格式為 `{field, from, to}`（只有 resources），v0.4.0-beta.8 起為 `{changes}`；既有資料可能同時含兩種格式，讀取時兩者都要處理。
 
-root 以無 work 的三次 ensure 建立平行頭領：
+root 以無 work 的四次 ensure 建立平行頭領：
 
 ```sh
 edict team ensure zhongshu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --spec-file /tmp/edict-head-empty.json
 edict team ensure menxia --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --spec-file /tmp/edict-head-empty.json
 edict team ensure shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --spec-file /tmp/edict-head-empty.json
+edict team ensure hanlin --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --spec-file /tmp/edict-head-empty.json
 ```
 
 `/tmp/edict-head-empty.json`：
@@ -103,7 +105,17 @@ edict team ensure shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" -
 {"spec":"依本角色指引讀取 work show。收到合法業務交接前只等待，不審查、不派實作，不自行建立另一位三省頭領。"}
 ```
 
-保存三次回應的 `member.id`、`member.dispatchId` 及 `operation.id`。三省頭領的 scope 都是 `*`，不需要逐項授予；業務以 team send 交接。若尚未有空頭領，透過原生 ask 請 root 建立，不由中書再巢狀建立，避免增加原生深度。
+保存四次回應的 `member.id`、`member.dispatchId` 及 `operation.id`。三省頭領的 scope 都是 `*`，不需要逐項授予；業務以 team send 交接。若尚未有空頭領，透過原生 ask 請 root 建立，不由中書再巢狀建立，避免增加原生深度。
+
+### 翰林學士
+
+翰林學士處理太子直接交辦的簡單、小或需要立刻回答的事，不建立工作項目，不經中書方案、門下核可與刑部驗收。root 以不帶 work 的 `team send` 交辦，正文寫要查或要改什麼；翰林學士以原生 worker_done 直接回報 root。中書、門下、尚書與六部都不能交辦給翰林學士，翰林學士也不能交接給它們。
+
+- 預設自己做：查證、讀程式碼或文件、回答問題。
+- 自己修改檔案前，先登記本輪要改的檔案：`edict claim --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --writes src/a.mjs,docs/b.md`。同一輪的登記累加，合計最多 3 個檔案，不接受目錄或 `*`；與任何 Run 的在途寫入衝突時拒絕。登記的檔案在本輪結束（worker_done 結算）後釋放，下一次交辦重新登記。
+- 同時有多件互不相關的事，或某件事要跑很久時，以 `edict delegate hanlin --spec-file <JSON>`（不帶 `--work`）派待詔：`{"spec":"...","writes":["src/a.mjs"]}`，writes 同樣最多 3 個檔案，唯讀查證省略 writes。待詔結束後，翰林學士可用不帶 work 的 `team send` 續辦。
+- 不 commit、merge、push，不新增套件依賴。修改後實際執行檢查或測試，回報附上輸出。
+- 超過 3 個檔案、改共用介面、需要方案或審查、或需要使用者取捨時，翰林學士不自行擴大，回報 root「需走完整流程」並說明原因；root 改交中書。
 
 ## 中書方案與門下放行
 

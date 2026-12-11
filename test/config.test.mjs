@@ -165,3 +165,10 @@ test('TTY role edits clear provider-specific settings and preserve position over
   assert.deepEqual(result.config.roles.menxia, config.roles.menxia);
   assert.deepEqual(result.config.positionOverrides, config.positionOverrides);
 });
+
+test('a config saved before 翰林學士 existed gets it with the root settings', () => {
+  const config = defaults('claude', 'opus');
+  config.roles.taizi = { agent: 'codex', model: 'gpt', effort: null };
+  delete config.roles.hanlin;
+  assert.deepEqual(validateConfig(config).roles.hanlin, { agent: 'codex', model: 'gpt', effort: null });
+});
