@@ -8,9 +8,9 @@ session 與 Run 是不同識別。每個新獨立目標由原對話執行 `run o
 
 以下五個階段是角色流程，使用者不需手動逐次轉交。具體 JSON 與命令見 [工作契約](workflow.md)。
 
-1. root 建立需求項目時照實填寫 writes、resources 與相依，不需事先比對其他項目：派工時 Edict 會檢查本機所有 Run 的在途操作，寫入或資源衝突就拒絕並列出衝突的工作與操作，等前一項結束後再派。互斥資源只填真正共用的東西（例如同一個 port），不沿用其他項目的資源名稱；寫入同一檔案或真正相依時才會排隊，一般讀取不造成排隊。已建立的項目只差資源時，用 `work amend` 修訂需求的 resources，不取消重建；writes 不能修訂。reads／extraReads 只是宣告，不會傳給 Orca 或代理，方案與委派可宣告需求以外的讀取範圍，不需要為讀取修訂需求。需要讀取其他工作樹時以 extraReads 宣告；會 commit 或 merge 的工作在 resources 宣告 `git:<common dir>`，詳見工作契約。root 建立需求項目及三省平行頭領：無 work 的 `team ensure zhongshu`、`team ensure menxia`、`team ensure shangshu`。三省頭領的 scope 都是 `*`，不需要逐項授予；門下與尚書在收到交接前只等待，不自行審查或派實作。
-2. 中書拆分真正獨立項目，必要時 `delegate zhongshu` 交舍人調查。中書頭領以 `work plan` 保存方案，方案須含分工表（項目內每個可獨立交付的子工作對應一位 executor 及其 writes，彼此寫入不重疊；只派一位時寫明理由），然後 `team send` 送審給既有門下。
-3. 門下頭領依原始需求、方案、分工表、證據及驗收，以 `review record` 保存 plan-approval；給事中可分工審查，但不能代替頭領的正式放行。退回時列出具體缺陷，交中書修正；同一缺陷第二次退回仍未解決時，停止退回，以原生 ask 把缺陷與雙方理由交原對話裁決，不強制批准。
+1. root 建立需求項目時照實填寫 writes、resources 與相依，不需事先比對其他項目：派工時 Edict 會檢查本機所有 Run 的在途操作，寫入或資源衝突就拒絕並列出衝突的工作與操作，等前一項結束後再派。互斥資源只填真正共用的東西（例如同一個 port），不沿用其他項目的資源名稱；寫入同一檔案或真正相依時才會排隊，一般讀取不造成排隊。已建立的項目只差資源時，用 `work amend` 修訂需求的 resources，不取消重建；writes 不能修訂。需求的驗收條件鎖定：方案只能原文保留並增加條件；要刪除或改寫，root 必須取得使用者同意，以 `work amend` 帶 acceptance 與使用者原話 userQuote 修訂。reads／extraReads 只是宣告，不會傳給 Orca 或代理，方案與委派可宣告需求以外的讀取範圍，不需要為讀取修訂需求。需要讀取其他工作樹時以 extraReads 宣告；會 commit 或 merge 的工作在 resources 宣告 `git:<common dir>`，詳見工作契約。root 建立需求項目及三省平行頭領：無 work 的 `team ensure zhongshu`、`team ensure menxia`、`team ensure shangshu`。三省頭領的 scope 都是 `*`，不需要逐項授予；門下與尚書在收到交接前只等待，不自行審查或派實作。
+2. 中書在方案的分工表內拆分子工作，不建立工作項目（`work add` 只限 root）；確實需要可分別結案的獨立項目時，以原生 ask 請 root 建立。必要時 `delegate zhongshu` 交舍人調查。中書頭領以 `work plan` 保存方案，方案須含分工表（項目內每個可獨立交付的子工作對應一位 executor 及其 writes，彼此寫入不重疊；只派一位時寫明理由），然後 `team send` 送審給既有門下。
+3. 門下頭領依原始需求、方案、分工表、證據及驗收，以 `review record` 保存 plan-approval；給事中可分工審查，但不能代替頭領的正式放行。退回時列出具體缺陷，交中書修正；同一缺陷第二次退回仍未解決時，停止退回，以原生 ask 把缺陷與雙方理由交原對話裁決，不強制批准。刑部驗收適用同一原則，並由工具強制：同一版方案最多派刑部驗收 3 次（新派與續辦合計），之後拒絕再派，由 root 問使用者。
 4. 核可後由門下 `team send` 交接給既有尚書。尚書建立相關六部頭領（某部門只有一兩個子工作時可不建頭領，直接 delegate 該部門執行代理），各部頭領依分工表為每個寫入不重疊的子工作各 `delegate` 一位本部 executor，同一輪全部送出。無關工作可先進行；共同介面與真正前置未齊者等待，不重建 Task 取代等待。
 5. implementation executor 提交實際成果；部門頭領直接請刑部獨立驗收，刑部退回時直接交回該部門，往返不經尚書；驗收證據須含針對目前成果實際執行的測試或檢查輸出，不只讀程式碼；刑部通過後回報尚書，尚書核對必要整合與需求覆蓋。`sync` 確認原生實作已成功結束、成果到齊，再由門下保存 closure-confirmation。只有門下合法確認才為 Done；門下結束後 root 收到完成通知，以 `work show` 核對 Done 後回報使用者，不需另送完成通知給尚書或中書。
 

@@ -695,6 +695,14 @@ function claim(db, candidate, ignoreMember, evidence) {
 // no delivery once a later attempt that may write everything it could (a swap or queue retry, a re-delegation) took
 // its place; until then it stays required, so a lost part of the item blocks acceptance instead of vanishing.
 const noEffect = x => x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false);
+// 刑部 checks of one plan revision, new or continued. Past the limit another check will not settle it: the direction
+// goes to the root (and the user), and only a changed plan, reviewed again by 門下, opens new rounds.
+export const VERIFY_ROUNDS = 3;
+function verifyRoundsLeft(run, item) {
+  const used = Object.values(run.operations).filter(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision &&
+    x.role === 'xingbu' && x.position === 'executor' && x.phase === 'verification' && !noEffect(x)).length;
+  if (used >= VERIFY_ROUNDS) fail(`${item.id} 目前方案（revision ${item.revision}）已派刑部驗收 ${used} 次，達上限 ${VERIFY_ROUNDS}；不再派驗收或續辦。以原生 ask 把歷次退回理由交 root，由 root 問使用者；要繼續須由中書依使用者決定修改方案並經門下重審`);
+}
 function requiredOperations(run, item) {
   const attempts = Object.values(run.operations).filter(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && !x.supersededBy && !['owner-required', 'forwarded'].includes(x.state));
   // A refused continuation leaves its member's earlier delivery standing, so it never owes one itself.
@@ -1057,10 +1065,12 @@ export class Workflow {
   }
   add(runId, data) {
     return this.mutate(runId, (run, actor) => {
-      roleIs(actor, 'taizi', 'zhongshu'); isHead(actor); controlAllowed(run);
+      // Only the root sets requirements and their acceptance; 中書 splits work inside a plan's 分工表, never into new items.
+      if (actor.role !== 'taizi') fail('只有原對話（太子）可以建立工作項目；中書在方案的分工表內拆分子工作，需要獨立項目時以原生 ask 請 root 建立');
+      isHead(actor); controlAllowed(run);
       const id = data.id || `W-${String(Object.keys(run.items).length + 1).padStart(3, '0')}`;
       if (run.items[id]) fail('工作項目已存在，不重建');
-      const item = { id, title: text(data.title, 'title'), requirement: text(data.requirement, 'requirement'), generation: 1, revision: 0,
+      const item = { id, title: text(data.title, 'title'), requirement: text(data.requirement, 'requirement'), createdBy: actor.id, generation: 1, revision: 0,
         reads: safeRanges(data.reads || ['*'], 'reads'), extraReads: extraReadList(data.extraReads), writes: safeRanges(data.writes || [], 'writes'), resources: resourceList(data.resources || [], 'resources'),
         acceptance: list(data.acceptance, 'acceptance'), paused: false, cancelled: false, done: false, plan: null, result: null, authors: [] };
       if (!item.acceptance.length) fail('工作必須有驗收條件');
@@ -1072,12 +1082,12 @@ export class Workflow {
   amend(runId, work, data) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有原對話（原協調者）可以修訂需求');
-      if (!data || typeof data !== 'object' || Array.isArray(data)) fail('需求修訂輸入必須是 JSON 物件，含 generation、reason 及 resources、reads 或 extraReads');
+      if (!data || typeof data !== 'object' || Array.isArray(data)) fail('需求修訂輸入必須是 JSON 物件，含 generation、reason 及 resources、reads、extraReads 或 acceptance');
       if (Object.hasOwn(data, 'writes')) fail('需求的 writes 不能修訂；需要新的寫入範圍時請建立新工作項目');
-      const fields = ['resources', 'reads', 'extraReads'];
-      const extra = Object.keys(data).filter(key => !['generation', 'reason', ...fields].includes(key));
-      if (extra.length) fail(`需求修訂只接受 generation、resources、reads、extraReads、reason；不接受 ${extra.join(', ')}`);
-      if (!fields.some(key => data[key] !== undefined)) fail('需求修訂至少須提供 resources、reads 或 extraReads');
+      const fields = ['resources', 'reads', 'extraReads', 'acceptance'];
+      const extra = Object.keys(data).filter(key => !['generation', 'reason', 'userQuote', ...fields].includes(key));
+      if (extra.length) fail(`需求修訂只接受 generation、resources、reads、extraReads、acceptance、userQuote、reason；不接受 ${extra.join(', ')}`);
+      if (!fields.some(key => data[key] !== undefined)) fail('需求修訂至少須提供 resources、reads、extraReads 或 acceptance');
       const item = itemFor(run, work);
       if (item.done || item.cancelled || run.cancelled || run.enabled === false) fail('工作已結案、取消或停用；需求修訂沒有套用');
       generationFor(item, data.generation);
@@ -1085,22 +1095,27 @@ export class Workflow {
       if (data.resources !== undefined) next.resources = resourceList(data.resources, 'resources');
       if (data.reads !== undefined) next.reads = safeRanges(data.reads, 'reads');
       if (data.extraReads !== undefined) next.extraReads = extraReadList(data.extraReads);
+      if (data.acceptance !== undefined) { next.acceptance = list(data.acceptance, 'acceptance'); if (!next.acceptance.length) fail('工作必須有驗收條件'); }
       const same = (key, value) => key === 'extraReads' ? JSON.stringify(sortedExtra(item.extraReads)) === JSON.stringify(sortedExtra(value)) : JSON.stringify(sorted(item[key])) === JSON.stringify(sorted(value));
       for (const key of Object.keys(next)) if (same(key, next[key])) delete next[key];
       if (!Object.keys(next).length) return { item, amendment: null, next: '修訂內容與目前需求相同；未變更需求、方案或核可' };
-      // A plan that still fits the amended authorization stays approved; only a plan the amendment no longer covers is cleared.
-      const plan = item.plan, keepPlan = !plan || (!next.resources || resourceSubset(plan.resources, next.resources));
+      // Dropping or rewording a condition the user set is the user's call, so it needs their words on record.
+      const removed = next.acceptance ? item.acceptance.filter(x => !next.acceptance.includes(x)) : [];
+      const userQuote = removed.length ? text(data.userQuote, 'userQuote（刪除或改寫驗收條件須附使用者原話）') : data.userQuote === undefined ? null : text(data.userQuote, 'userQuote');
+      // A plan that still fits the amended requirement stays approved; only a plan the amendment no longer covers is cleared.
+      const plan = item.plan, keepPlan = !plan || ((!next.resources || resourceSubset(plan.resources, next.resources)) &&
+        (!next.acceptance || next.acceptance.every(x => plan.acceptance.includes(x))));
       if (!keepPlan) {
         if (outstanding(run, item).some(x => x.position === 'executor')) fail('本世代仍有在途或未確認的執行代理操作；先 sync 或等其收斂再修訂需求');
         // Clearing the plan would orphan a delivered result (closure only counts the new revision), so refuse instead.
-        if (item.result || Object.values(run.operations).some(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && x.result)) fail('本世代已有交付成果，且修訂後的 resources 不再涵蓋目前方案；清除方案會使已完成成果失效。請保留方案使用的資源，或以 control cancel／restart 重新授權');
+        if (item.result || Object.values(run.operations).some(x => x.work === item.id && x.generation === item.generation && x.revision === item.revision && x.position === 'executor' && x.phase === 'implementation' && x.result)) fail('本世代已有交付成果，且修訂後的需求（resources 或驗收條件）不再涵蓋目前方案；清除方案會使已完成成果失效。請保留方案使用的資源與驗收條件，或以 control cancel／restart 重新授權');
       }
       const changes = Object.fromEntries(Object.entries(next).map(([key, value]) => [key, { from: item[key] || [], to: value }]));
       const clearedPlan = !keepPlan ? { revision: plan.revision, digest: plan.digest } : null;
       Object.assign(item, next);
       // Bump the revision with the cleared plan so stale same-revision executors take the archived-only result path.
       if (!keepPlan) { item.plan = null; item.result = null; item.revision++; }
-      const record = { action: 'amend', work, generation: item.generation, changes, reason, clearedPlan, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() };
+      const record = { action: 'amend', work, generation: item.generation, changes, reason, userQuote, clearedPlan, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() };
       run.history.push(record);
       return { item, amendment: record, next: clearedPlan ? '方案與核可已清除；中書須依修訂後的需求重新提交方案並由門下重新審查' : item.plan ? '目前方案與核可保持有效；委派可使用修訂後的授權' : '中書提交方案時可宣告修訂後的範圍' };
     });
@@ -1114,6 +1129,10 @@ export class Workflow {
         resources: resourceList(data.resources || [], 'resources'), acceptance: list(data.acceptance || item.acceptance, 'acceptance'), dependencies: list(data.dependencies || [], 'dependencies'), author: actor.id };
       // reads and extraReads are declarations, never passed to Orca or the agent; only writes and resources are bounded.
       if (!subset(plan.writes, item.writes) || !resourceSubset(plan.resources, item.resources)) fail('方案超出需求授權範圍（writes 或 resources）');
+      // The requirement's acceptance is fixed: a plan may add conditions but never drop or reword one; only root's
+      // amend, carrying the user's words, changes it.
+      const dropped = item.acceptance.filter(x => !plan.acceptance.includes(x));
+      if (dropped.length) fail(`方案的驗收條件必須原文保留需求的每一條，只能另外增加；缺少：${dropped.map(x => `「${x}」`).join('、')}。需要刪除或改寫時，以原生 ask 請 root 附使用者原話以 work amend 修訂需求驗收`);
       for (const dep of plan.dependencies) if (!run.items[dep] || dep === item.id) fail('工作相依無效');
       const visiting = new Set(), visited = new Set();
       function visit(id) {
@@ -1185,6 +1204,7 @@ export class Workflow {
       const verification = ['verification', 'plan-review'].includes(phase);
       const phases = role === 'zhongshu' ? ['planning'] : role === 'menxia' ? ['plan-review', 'verification'] : role === 'shangshu' ? ['coordination'] : ['implementation', 'verification'];
       if (position === 'executor' && !phases.includes(phase)) fail('執行階段不屬於此角色');
+      if (position === 'executor' && role === 'xingbu' && phase === 'verification' && item) verifyRoundsLeft(run, item);
       const writes = position === 'head' || verification || role === 'zhongshu' || role === 'shangshu' ? [] : safeRanges(data.writes || item.plan.writes, 'writes');
       const reads = position === 'head' ? [] : safeRanges(data.reads || item?.plan?.reads || item?.reads || ['*'], 'reads');
       const extraReads = position === 'head' ? [] : data.extraReads === undefined ? item?.plan?.extraReads || item?.extraReads || [] : extraReadList(data.extraReads);
@@ -1447,6 +1467,7 @@ export class Workflow {
       if (!previous) fail('沒有目標原委派');
       if (target.position === 'executor' && (previous.work !== work || previous.generation !== item.generation || previous.revision !== item.revision)) fail('續辦不能跨工作、世代或已變更方案；須建立新的明確委派');
       if (target.position === 'executor' && previous.state !== 'settled') fail('實作代理仍在執行；先處理其原生回報並 sync，再續辦有界修正');
+      if (target.position === 'executor' && target.role === 'xingbu' && previous.phase === 'verification' && !revive) verifyRoundsLeft(run, item);
       const unsettled = Object.values(run.operations).find(x => x.memberId === target.id && ['unknown', 'submitted'].includes(x.state));
       if (unsettled) fail(`目標仍有未確認操作 ${unsettled.id}（${unsettled.state}，${unsettled.operationKind || '委派'}，發起者 ${unsettled.actorId || '未記錄'}${unsettled.work ? `，工作 ${unsettled.work}` : ''}），不能再次傳送。由發起者執行 edict recover --run ${runId} --operation ${unsettled.id} --session <ID> 核對；發起者已不在時由 root 處理`);
       const claims = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], root: run.project };

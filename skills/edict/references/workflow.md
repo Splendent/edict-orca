@@ -28,6 +28,7 @@
 ```sh
 edict run open --session "$EDICT_SESSION_ID" --objective '完成已確認的工作目標'
 edict work add --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --spec-file /tmp/edict-work.json
+# 只有原對話（root）能建立工作項目；項目記錄 createdBy。中書在方案的分工表內拆分子工作。
 ```
 
 `/tmp/edict-work.json`：
@@ -72,7 +73,7 @@ root 照實填寫 writes／resources／相依即可，衝突由派工時的檢�
 
 ### root 修訂需求
 
-需求建立後，原對話可用 `work amend` 取代 resources，或擴大 reads 與 extraReads。writes、驗收等其他欄位不能用此命令變更：
+需求建立後，原對話可用 `work amend` 取代 resources 或驗收條件，或擴大 reads 與 extraReads。writes 等其他欄位不能用此命令變更：
 
 ```sh
 edict work amend --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-amend.json
@@ -84,9 +85,9 @@ edict work amend --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-00
 {"generation":1,"resources":["vite-5217"],"reads":["src","api","vite.config.ts","package.json"],"reason":"vite-5216 由 W-013 使用，改用獨立 port；實作須讀取 api 與建置設定"}
 ```
 
-JSON 只接受 generation、resources、reads、extraReads、reason，三個範圍欄位至少提供一項，省略的欄位不變。resources 為修訂後的完整清單，可任意取代。reads 與 extraReads 也是修訂後的完整清單，但只能擴大：新的 reads 必須涵蓋目前每個 reads，extraReads 必須保留目前每個根目錄並涵蓋其 reads，縮小一律拒絕。JSON 帶 writes 時拒絕；需要新的寫入範圍時建立新工作項目（`control restart` 保留原 writes，不能用來改寫入範圍）。以下情況拒絕且不改資料：呼叫者不是原對話、generation 與目前世代不符、項目已 Done 或已取消、Run 已取消或停用。內容與目前需求相同的欄位視為未修訂；全部相同時回傳 `amendment: null`，不變更需求、方案或核可，也不寫入 history。暫停中的項目或 Run 仍可修訂。
+JSON 只接受 generation、resources、reads、extraReads、acceptance、userQuote、reason，resources、reads、extraReads、acceptance 至少提供一項，省略的欄位不變。resources 為修訂後的完整清單，可任意取代。acceptance 也是修訂後的完整清單，不能為空；刪除或改寫任何一條原有條件時，userQuote 必須填使用者同意此變更的原話（例如 `"使用者 12/11：這條不用再核"`），只增加條件時可省略。驗收條件是使用者的要求，由 root 依使用者的話修訂，不代替使用者放寬。userQuote 與 reason 一起記錄在 history。reads 與 extraReads 也是修訂後的完整清單，但只能擴大：新的 reads 必須涵蓋目前每個 reads，extraReads 必須保留目前每個根目錄並涵蓋其 reads，縮小一律拒絕。JSON 帶 writes 時拒絕；需要新的寫入範圍時建立新工作項目（`control restart` 保留原 writes，不能用來改寫入範圍）。以下情況拒絕且不改資料：呼叫者不是原對話、generation 與目前世代不符、項目已 Done 或已取消、Run 已取消或停用。內容與目前需求相同的欄位視為未修訂；全部相同時回傳 `amendment: null`，不變更需求、方案或核可，也不寫入 history。暫停中的項目或 Run 仍可修訂。
 
-修訂後目前方案仍在授權內時（擴大 reads／extraReads，或新的 resources 仍包含方案使用的每個資源），方案、門下核可、revision、在途 executor 與已交付成果全部保留，擴大後的 reads 只改變宣告。新的 resources 不再包含方案使用的資源時，修訂會清除目前方案並遞增 revision，原有門下核可隨之失效；舊方案的 executor 之後提交的成果只封存，不計入交付，中書須依修訂後的需求重新 `work plan`，門下重新審查後才能派工。這種會清除方案的修訂，在本世代仍有在途或結果未確認的 executor 操作，或已有交付成果（已提交 work result 的 implementation，含已結束者）時拒絕；此時保留方案使用的資源，或以 `control cancel`／`restart` 重新授權。修訂內容（`changes` 內各欄位的原值與新值、原因、被清除的方案 digest，未清除時為 null）記錄在 `work show` 的 `history`。v0.4.0-beta.7 寫入的修訂紀錄格式為 `{field, from, to}`（只有 resources），v0.4.0-beta.8 起為 `{changes}`；既有資料可能同時含兩種格式，讀取時兩者都要處理。
+修訂後目前方案仍在授權內時（擴大 reads／extraReads，新的 resources 仍包含方案使用的每個資源，且方案的驗收條件仍包含修訂後需求的每一條），方案、門下核可、revision、在途 executor 與已交付成果全部保留，擴大後的 reads 只改變宣告。新的 resources 不再包含方案使用的資源，或新增的驗收條件不在方案內時，修訂會清除目前方案並遞增 revision，原有門下核可隨之失效；舊方案的 executor 之後提交的成果只封存，不計入交付，中書須依修訂後的需求重新 `work plan`，門下重新審查後才能派工。這種會清除方案的修訂，在本世代仍有在途或結果未確認的 executor 操作，或已有交付成果（已提交 work result 的 implementation，含已結束者）時拒絕；此時保留方案使用的資源，或以 `control cancel`／`restart` 重新授權。修訂內容（`changes` 內各欄位的原值與新值、原因、被清除的方案 digest，未清除時為 null）記錄在 `work show` 的 `history`。v0.4.0-beta.7 寫入的修訂紀錄格式為 `{field, from, to}`（只有 resources），v0.4.0-beta.8 起為 `{changes}`；既有資料可能同時含兩種格式，讀取時兩者都要處理。
 
 root 以無 work 的三次 ensure 建立平行頭領：
 
@@ -125,6 +126,8 @@ edict work plan --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001
   "dependencies": []
 }
 ```
+
+方案的 acceptance 必須逐字包含需求的每一條驗收條件，只能另外增加更具體的條件；省略時沿用需求。缺少或改寫了任何一條時，工具拒絕並列出缺少的條件。需求的條件需要刪除或改寫時，中書以原生 ask 請 root 帶使用者原話 `work amend`，不在方案裡自行替換。
 
 保存回傳的 `digest`、`revision` 與 generation。內容相同的方案重送（只差陣列順序也算相同）回傳目前方案，不遞增 revision，門下核可與在途 executor 保持有效；只有內容改變才產生新版本並需要重新審查。dependencies 使用工作項目 ID，需等相依項目 Done 才派工；不是原生 Task ID。dependencies 只列真正需要前一項成果的項目；能獨立驗收的項目不列為相依。共同介面由指定負責者提出，不讓多位作者各自假定。
 
@@ -178,6 +181,8 @@ edict review record --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W
 門下審查核對需求、介面、驗收條件與分工表：可拆成獨立輸出的工作卻只派一位 executor 且沒有理由，或子工作寫入重疊時，退回中書修正。不要求方案逐項比對其他在途項目；派工衝突由工具檢查。
 
 退回時在 reason 列出具體缺陷及修正條件，不以籠統的「不完整」退回。中書修正後只重審受影響部分。同一缺陷第二次退回仍未解決時，停止退回，以原生 ask 把缺陷、中書的理由與門下的理由交原對話（root）裁決；不強制批准，也不無限輪替退回。
+
+刑部驗收的輪數由工具限制：同一工作項目在同一版方案（同一 generation 與 revision）下，刑部 verification 執行代理的新派、續辦與換手合計最多 3 次（原生已證明無副作用的拒絕不計），第 4 次 `delegate` 或 `team send` 會被拒絕。再驗一次解決不了的問題是方向問題：驗收方以原生 ask 把歷次退回理由交 root，root 問使用者後，由中書依使用者的決定修改方案並經門下重審；方案內容改變後 revision 遞增，重新計算 3 次。內容相同的重送（只差 reads 宣告或陣列順序）不遞增 revision。刑部頭領自己查證不計次。
 
 `verdict` 只接受 approved／rejected。證據必須是有內容依據且可讀取的實際檔案；工具在記錄決策時保存其內容摘要供追查，之後不再比對，因此審查者可沿用同一報告路徑審查下一個項目，不影響已記錄的決策。`digest` 指方案或成果的回傳摘要，不是證據檔摘要，也不是自行填寫的版本號。方案內容變更後不可沿用舊放行。
 
