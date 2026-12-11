@@ -53,6 +53,13 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
 
 原協調者建立 Run 及三省空頭領：
   edict run open --objective <目標> --session <ID>
+  edict run open --objective <目標> --carry <舊RunID> --session <ID>
+    （建立新 Run 並搬入舊 Run 所有未結案工作項目：需求、驗收、方案原樣保留，舊 Run 已核可的方案連同核可一起搬；
+     已交付未結案的成果不搬，須重新驗收。仍有在途執行代理或未送達訊息的項目留在舊 Run、不再派新工作，
+     結束後由 relay 自動搬移；排隊中的委派取消，到新 Run 重新派）
+  edict run carry --run <舊RunID> --session <ID>     立即搬移舊 Run 中在途工作已結束的項目
+  edict run objective --run <RunID> --objective <新目標> --user-quote <使用者原話> --session <ID>
+    （僅原協調者；修改 Edict 記錄的 Run 目標並記入 history。Orca 原生 Run 保留建立時的目標）
   edict team ensure <zhongshu|menxia|shangshu> --run <RunID> --spec-file <JSON|-> --session <ID>
 
 頭領與執行代理的工作操作：
@@ -104,7 +111,8 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
     （僅原呼叫者；not-delivered 要求收件紀錄完整且沒有相符訊息，解除占用並讓原訊息改回待轉送）
 
 太子交棒（目前協調者 → 另一個對話）：
-  edict handoff export --run <RunID> [--note <交接說明>] --session <ID>   產生一次性交棒檔
+  edict handoff export --run <RunID> [--note <交接說明>] [--fresh-run] --session <ID>   產生一次性交棒檔
+    （--fresh-run：接手對話接手後建立新 Run，搬入未結案工作，同 run open --carry）
   edict handoff export --run <RunID> --to <代理> [--model M] [--effort E] --session <ID>   產生交棒檔並在 Orca 開啟接手對話
   edict handoff accept --file <交棒檔>                                    在接手對話執行 Orca run-use 並核對
   edict handoff cancel --run <RunID> --session <ID>                       撤回尚未接手的交棒
@@ -193,7 +201,7 @@ export async function main(argv) {
     'plan-file': { type: 'string' }, concurrency: { type: 'string' },
     worktree: { type: 'string' }, repo: { type: 'string' }, name: { type: 'string' },
     'base-branch': { type: 'string' }, title: { type: 'string' },
-    work: { type: 'string' }, operation: { type: 'string' }, position: { type: 'string' }, inherit: { type: 'boolean' }, objective: { type: 'string' },
+    work: { type: 'string' }, operation: { type: 'string' }, position: { type: 'string' }, inherit: { type: 'boolean' }, objective: { type: 'string' }, 'user-quote': { type: 'string' }, carry: { type: 'string' }, 'fresh-run': { type: 'boolean' },
     file: { type: 'string' }, note: { type: 'string' },
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
@@ -216,7 +224,7 @@ export async function main(argv) {
     continue: ['session','spec-file','title','dry-run'],
     'dispatch-ready': ['session','plan-file','concurrency','dry-run'],
     update: ['session'],
-    run: ['session', 'objective'],
+    run: ['session', 'objective', 'run', 'user-quote', 'carry'],
     work: ['session', 'run', 'work', 'spec-file', 'operation', 'full'],
     team: ['session', 'run', 'work', 'spec-file', 'note', 'heads', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'now', 'force', 'cancel'],
     delegate: ['session', 'run', 'work', 'spec-file'],
@@ -225,7 +233,7 @@ export async function main(argv) {
     sync: ['session', 'run'],
     revive: ['session', 'run'],
     recover: ['session', 'run', 'operation', 'resolve', 'message', 'reason'],
-    handoff: ['session', 'run', 'file', 'note', 'to', 'model', 'effort'],
+    handoff: ['session', 'run', 'file', 'note', 'to', 'model', 'effort', 'fresh-run'],
     limits: ['session', 'executors'],
     queue: ['session', 'run', 'all'],
     relay: ['session', 'run', 'once', 'interval', 'log', 'unstick', 'remind-interval'],
@@ -255,7 +263,9 @@ export async function main(argv) {
     if (path.resolve(home()) !== packet.edictHome) throw new Error(`交棒檔屬於 EDICT_HOME=${packet.edictHome}；請以同一 EDICT_HOME 執行，不另建狀態`);
     const workflow = new Workflow(target);
     const result = workflow.handoffAccept(packet);
-    print({ ...result, relay: autoRelay(workflow, result.runId, target), roleCard: TAIZI_DUTY,
+    // A fresh-Run handoff leaves the old Run with this conversation until its held items have moved.
+    const previousRelay = result.previousRunId ? autoRelay(workflow, result.previousRunId, target) : undefined;
+    print({ ...result, relay: autoRelay(workflow, result.runId, target), ...(previousRelay !== undefined ? { previousRelay } : {}), roleCard: TAIZI_DUTY,
       next: [`此對話之後每次 CLI 都帶 --session ${target}，並沿用 EDICT_HOME=${packet.edictHome}`,
         `先讀 context 與 active.md，再 sync --run ${result.runId} 核對原生狀態`,
         `以 orca orchestration inbox --terminal run:${result.runId} --limit 50 查看交棒前已處理的郵件`,
@@ -317,8 +327,13 @@ export async function main(argv) {
   }
   const workflow = new Workflow(id);
   if (command === 'run') {
+    if (sub === 'carry') { if (!options.run) throw new Error('用法：run carry --run <舊RunID>'); print(workflow.carry(options.run)); return 0; }
+    if (sub === 'objective') {
+      if (!options.run || !options.objective || !options['user-quote']) throw new Error('用法：run objective --run <RunID> --objective <新目標> --user-quote <使用者原話>');
+      print(workflow.setObjective(options.run, options.objective, options['user-quote'])); return 0;
+    }
     if (sub !== 'open' || !options.objective) throw new Error('用法：run open --objective <工作目標>');
-    const opened = workflow.open(options.objective);
+    const opened = workflow.open(options.objective, options.carry);
     print({ ...opened, relay: autoRelay(workflow, opened.id, id) }); return 0;
   }
   if (!options.run) throw new Error('必須指定原生 --run；不猜選最近工作');
@@ -425,7 +440,7 @@ export async function main(argv) {
     if (sub !== 'export') throw new Error('handoff 支援 export、accept、cancel');
     if (!options.to && (options.model || options.effort)) throw new Error('--model／--effort 只能搭配 --to');
     if (options.effort && !options.model) throw new Error('--effort 必須搭配 --model');
-    const packet = workflow.handoffExport(options.run, options.note);
+    const packet = workflow.handoffExport(options.run, options.note, { freshRun: !!options['fresh-run'] });
     const file = path.join(home(), 'handoffs', `${packet.id}.json`);
     atomicJSON(file, packet);
     const { token, ...summary } = packet;

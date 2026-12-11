@@ -54,6 +54,24 @@ function fixture(t) {
   return { w, runtime, run, dir };
 }
 
+test('a fresh-Run handoff: the taker takes the old Run, opens a new one and moves the open work into it', t => {
+  const f = fixture(t);
+  const packet = f.w.handoffExport(f.run, 'start clean', { freshRun: true });
+  assert.equal(packet.freshRun, true);
+  f.runtime.caller = 'new';
+  const accepted = f.w.handoffAccept(packet);
+  assert.equal(accepted.previousRunId, f.run);
+  assert.notEqual(accepted.runId, f.run);
+  assert.deepEqual(accepted.carried.items, ['W-001']);
+  assert.equal(f.w.run(accepted.runId).items['W-001'].requirement, 'Implement feature');
+  assert.equal(f.w.run(f.run).items['W-001'].movedTo, accepted.runId);
+  assert.equal(readSession(SESSION).runId, accepted.runId);
+  // The taker coordinates both Runs, so it can finish moving held items; the previous conversation has neither.
+  assert.doesNotThrow(() => assertWorkflowOwner(SESSION, f.runtime));
+  f.runtime.caller = 'old';
+  assert.throws(() => f.w.add(accepted.runId, { id: 'W-009', title: 'x', requirement: 'x', acceptance: ['x'] }), /未確認目前呼叫者/);
+});
+
 test('a handoff moves root duties to another conversation and Orca fences the previous one', t => {
   const f = fixture(t);
   const packet = f.w.handoffExport(f.run, 'context is nearly full');

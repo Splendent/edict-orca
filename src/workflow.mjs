@@ -476,6 +476,7 @@ function currentHolder(run, memberId) {
 function itemFor(run, id) { return run.items[id] || fail('工作項目不存在'); }
 function generationFor(item, value) { if (value !== item.generation) fail('工作世代不符或未指定；舊指令不能作用於重新授權的工作'); }
 function controlAllowed(run, item, active = true) {
+  if (item?.carryPending) fail(`${item.id} 等待移到 ${item.carryPending}：只讓在途工作結束，不再派新工作；之後在新 Run 處理`);
   if (!active || run.enabled === false || run.paused || run.cancelled || item?.paused || item?.cancelled || item?.done) fail('工作已停用、暫停、取消或結案，禁止推進');
 }
 function roleIs(actor, ...roles) { if (!roles.includes(actor.role)) fail(`此操作不屬於 ${actor.role} 的職權`); }
@@ -584,6 +585,59 @@ function outstanding(run, item) {
 function runSettled(run) {
   return !outstanding(run).length && !run.messages.some(x => ['submitted', 'unknown', 'forwarding', 'owner-required', 'awaiting-start'].includes(x.state)) &&
     Object.values(run.items).every(item => item.done || item.cancelled);
+}
+// What keeps an item in the old Run: an executor or a message still in flight would go on acting on the old Run, and
+// Orca cannot move a Dispatch to another Run. Messages with no item are talk between the old heads, which stay behind.
+function itemBlockers(run, id) {
+  return [...Object.values(run.operations).filter(x => x.work === id && x.position === 'executor' && ['submitted', 'unknown', 'accepted'].includes(x.state)).map(x => `執行代理 ${x.role}（操作 ${x.id}，${x.state}）`),
+    ...run.messages.filter(x => x.work === id && ['submitted', 'unknown', 'forwarding', 'awaiting-start'].includes(x.state)).map(x => `訊息 ${x.id}（${x.state}）`)];
+}
+// Moves every open item that has nothing in flight, with its requirement, locked acceptance and plan. A plan approved in
+// the old Run keeps that approval (same generation, revision and digest: nothing changed since 門下 approved it),
+// recorded with its source. Delivered results stay behind and are verified again. An item still busy is held in the old
+// Run (no new work) and moves on a later call, once its executors and messages have ended.
+function carryItems(db, from, to) {
+  if (from.archived) fail('舊 Run 已封存，不能搬移');
+  const at = new Date().toISOString(), moved = [], approved = [], droppedResults = [];
+  const copy = (item, source) => ({ ...structuredClone(item), result: null, authors: [], carryPending: undefined, carriedFrom: { run: from.id, work: item.id, generation: item.generation, revision: item.revision, ...source } });
+  const open = Object.values(from.items).filter(x => !x.done && !x.cancelled);
+  const waiting = new Map(open.map(x => [x.id, itemBlockers(from, x.id)]).filter(([, blockers]) => blockers.length));
+  // An item whose prerequisite still waits stays with it, so the new Run never meets a missing prerequisite.
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const item of open) {
+      const dep = (item.plan?.dependencies || []).find(x => waiting.has(x));
+      if (!waiting.has(item.id) && dep) { waiting.set(item.id, [`前置工作 ${dep} 仍在舊 Run`]); grew = true; }
+    }
+  }
+  for (const item of open) {
+    if (waiting.has(item.id)) { item.carryPending = to.id; continue; }
+    to.items[item.id] = copy(item);
+    const decision = approval(from, item);
+    if (decision) { to.decisions.push({ ...structuredClone(decision), id: randomUUID(), carriedFrom: { run: from.id, decision: decision.id } }); approved.push(item.id); }
+    if (item.result) droppedResults.push(item.id);
+    const note = `工作已移到 ${to.id}`;
+    for (const entry of from.queue || []) if (entry.work === item.id && ['queued', 'offered'].includes(entry.state)) Object.assign(entry, { state: 'cancelled', cancelledAt: at, cancelledBy: 'root', note });
+    for (const message of from.messages) if (message.work === item.id && message.state === 'owner-required') Object.assign(message, { state: 'dismissed', dismissed: { note, actor: 'root', at } });
+    Object.assign(item, { cancelled: true, movedTo: to.id }); delete item.carryPending;
+    moved.push(item.id);
+  }
+  // Closed items a moved plan depends on come along as they are, so the dependency check still finds them.
+  const dependencyOnly = [];
+  for (const id of moved) for (const dep of to.items[id].plan?.dependencies || []) if (!to.items[dep]) { to.items[dep] = copy(from.items[dep], { dependencyOnly: true }); dependencyOnly.push(dep); }
+  if (!to.carriedFrom) { to.carriedFrom = from.id; to.reminders = structuredClone(from.reminders || []); }
+  from.movedTo = to.id; from.carryTo = waiting.size ? to.id : null;
+  if (moved.length) {
+    from.history.push({ action: 'carried-out', to: to.id, items: moved, sequence: ++db.sequence, actor: 'root', at });
+    to.history.push({ action: 'carried-in', from: from.id, items: moved, approved, droppedResults, sequence: ++db.sequence, actor: 'root', at });
+  }
+  const oldHeads = Object.values(from.members).filter(x => x.position === 'head' && !x.retired).map(x => ({ memberId: x.id, role: x.role, dispatchId: x.dispatchId || null }));
+  return { from: from.id, to: to.id, items: moved, approved, droppedResults, dependencyOnly, waiting: [...waiting].map(([work, blockers]) => ({ work, blockers })), oldHeads };
+}
+function carryNote(carried) {
+  return [`新 Run ${carried.to} 須重建三省空頭領；舊 Run 的頭領（oldHeads）已無工作可派，確認閒置後關閉其終端`,
+    carried.droppedResults.length ? `已交付未結案的成果不搬移，須在新 Run 重新驗收：${carried.droppedResults.join('、')}` : null,
+    carried.waiting.length ? `仍有在途工作的項目留在舊 Run、不再派新工作，在途工作結束後由 relay 自動搬移（或執行 edict run carry --run ${carried.from}）：${carried.waiting.map(x => x.work).join('、')}` : null].filter(Boolean).join('；');
 }
 function otherOpenRuns(db, session, runId) {
   return Object.values(db.runs).filter(x => x.session === session && x.id !== runId && !x.archived && !runSettled(x)).map(x => x.id);
@@ -694,6 +748,8 @@ function claim(db, candidate, ignoreMember, evidence) {
 // An operation refused with no effect (by Orca, or judged not started from Orca's task list) started no work. It owes
 // no delivery once a later attempt that may write everything it could (a swap or queue retry, a re-delegation) took
 // its place; until then it stays required, so a lost part of the item blocks acceptance instead of vanishing.
+// Orca keeps the objective a Run was created with; Edict's own copy is the one root amends with the user's words.
+const objectiveOf = (db, runId) => db.runs[runId]?.objective || Object.values(db.intents || {}).find(x => x.runId === runId)?.objective || null;
 const noEffect = x => x.state === 'refused' && (x.effectsApplied === false || x.rawReceipt?.error?.data?.effectsApplied === false);
 // 刑部 checks of one plan revision, new or continued. Past the limit another check will not settle it: the direction
 // goes to the root (and the user), and only a changed plan, reviewed again by 門下, opens new rounds.
@@ -963,7 +1019,7 @@ export class Workflow {
   }
   // The current coordinator hands its root duties to another conversation. The packet carries a one-time token; the
   // receiving conversation proves the native takeover with run-use before Edict records the new root.
-  handoffExport(runId, note) {
+  handoffExport(runId, note, { freshRun = false } = {}) {
     const token = randomUUID();
     const exported = this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以交棒');
@@ -972,16 +1028,16 @@ export class Workflow {
       if (['accepting', 'unknown'].includes(run.handoff?.state)) fail('上一筆交棒的原生接手結果未確認；由接手對話以同一交棒檔再次 accept 核對，不另建交棒');
       const at = new Date().toISOString();
       if (run.handoff?.state === 'pending') run.history.push({ action: 'handoff-replaced', id: run.handoff.id, sequence: ++db.sequence, actor: actor.id, at });
-      run.handoff = { id: randomUUID(), tokenDigest: hash(token), state: 'pending', note: note === undefined ? null : text(note, 'note'), createdAt: at };
+      run.handoff = { id: randomUUID(), tokenDigest: hash(token), state: 'pending', note: note === undefined ? null : text(note, 'note'), freshRun: !!freshRun, createdAt: at };
       run.history.push({ action: 'handoff-export', id: run.handoff.id, sequence: ++db.sequence, actor: actor.id, at });
       const view = this.view(run);
-      return { handoff: run.handoff, objective: db.intents && Object.values(db.intents).find(x => x.runId === runId)?.objective || null,
+      return { handoff: run.handoff, objective: db.intents && objectiveOf(db, runId),
         items: view.items.map(x => ({ id: x.id, title: x.title, status: x.status, generation: x.generation })),
         heads: Object.values(run.members).filter(x => x.position === 'head' && !x.retired).map(x => ({ role: x.role, memberId: x.id, dispatchId: x.dispatchId, scopes: x.scopes })),
         pending: handoffPending(run), project: run.project };
     });
     return { kind: 'edict-handoff', version: 1, id: exported.handoff.id, token, session: this.session, edictHome: path.resolve(home()), runId,
-      createdAt: exported.handoff.createdAt, note: exported.handoff.note, objective: exported.objective, project: exported.project,
+      createdAt: exported.handoff.createdAt, note: exported.handoff.note, freshRun: exported.handoff.freshRun, objective: exported.objective, project: exported.project,
       items: exported.items, heads: exported.heads, pending: exported.pending };
   }
   // Opens the conversation that takes over, with the accept command as its first input. A lost launch reply is not
@@ -1044,11 +1100,26 @@ export class Workflow {
     session.handoffs = [...(session.handoffs || []), { id: accepted.handoff.id, runId, acceptedAt: accepted.handoff.acceptedAt, coordinator }];
     let sessionIndexError = null;
     try { writeSession(session); } catch (error) { sessionIndexError = error.message; }
-    return { ...accepted, runId, session: this.session, sessionIndexError };
+    const result = { ...accepted, runId, session: this.session, sessionIndexError };
+    // The exporter asked for a fresh Run: the taker, now coordinating the old Run, opens the new one and moves the work
+    // into it. Orca keeps the old Run bound to this conversation after run-create, so it can still finish moving later.
+    if (!accepted.handoff.freshRun) return result;
+    const objective = objectiveOf(readDb(), runId) || packet.objective;
+    try {
+      const opened = this.open(objective, runId);
+      return { ...result, previousRunId: runId, runId: opened.id, carried: opened.carried, note: opened.note };
+    } catch (error) {
+      return { ...result, freshRunError: error.message, next: `已接手舊 Run ${runId}，但建立新 Run 失敗；確認 Orca 沒有新 Run 後執行 edict run open --objective ${JSON.stringify(objective)} --carry ${runId}` };
+    }
   }
-  open(objective) {
+  open(objective, from) {
     assertWorkflowOwner(this.session, this.runtime);
     const session = requireActive(this.session), id = randomUUID();
+    if (from) {
+      if (!this.runtime.identity(from).owner) fail('只有目前協調舊 Run 的對話可以搬移它的工作');
+      if (getRun(readDb(), this.session, from).archived) fail('舊 Run 已封存，不能搬移');
+    }
+    let carried;
     transaction(db => { db.intents[id] = { session: this.session, objective: text(objective, 'objective'), state: 'submitted' }; });
     let runId;
     try { runId = nativeWithReceipt({ kind: 'open', session: this.session, requestId: id, project: session.project }, () => this.runtime.open(objective, id)); }
@@ -1056,12 +1127,36 @@ export class Workflow {
     transaction(db => {
       db.intents[id].state = 'accepted'; db.intents[id].runId = runId;
       db.runs[runId] ??= newRun(runId, this.session, session.project);
+      if (from) {
+        // Checked again inside the commit: the old Run may have moved on while Orca created the new one.
+        carried = carryItems(db, getRun(db, this.session, from), db.runs[runId]);
+      }
     });
     const current = readSession(this.session);
     current.runId = runId;
     try { writeSession(current); }
-    catch (error) { return { ...this.run(runId), sessionIndexError: error.message }; }
-    return this.run(runId);
+    catch (error) { return { ...this.run(runId), ...(carried ? { carried } : {}), sessionIndexError: error.message }; }
+    return { ...this.run(runId), ...(carried ? { carried, note: carryNote(carried) } : {}) };
+  }
+  // Moves the old Run's items that have since gone quiet; relay calls it every round while some still wait.
+  carry(runId) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以搬移工作');
+      if (!run.carryTo) fail(run.movedTo ? `此 Run 的工作已全部移到 ${run.movedTo}` : '此 Run 沒有等待搬移的工作；新 Run 以 run open --carry 建立');
+      const carried = carryItems(db, run, getRun(db, this.session, run.carryTo));
+      return { ...carried, note: carryNote(carried) };
+    }, { active: false });
+  }
+  setObjective(runId, value, userQuote) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以修改 Run 目標');
+      const objective = text(value, 'objective'), quote = text(userQuote, 'user-quote（修改 Run 目標須附使用者原話）');
+      const previous = objectiveOf(db, runId);
+      if (objective === previous) fail('新目標與目前目標相同；沒有修改');
+      run.objective = objective;
+      run.history.push({ action: 'objective-amend', previous, objective, userQuote: quote, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
+      return { runId, previous, objective, native: 'Orca run-show 仍顯示建立時的目標；Edict 的看板、太監提醒與交棒檔使用新目標' };
+    });
   }
   add(runId, data) {
     return this.mutate(runId, (run, actor) => {
@@ -1414,6 +1509,7 @@ export class Workflow {
       else if (action === 'cancel') target.cancelled = true;
       else if (action === 'restart') {
         if (!item || !item.cancelled) fail('重新授權必須指定已取消項目');
+        if (item.movedTo) fail(`此工作已移到 ${item.movedTo}；在新 Run 處理`);
         if (outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding', 'awaiting-start'].includes(x.state))) fail('原世代仍有在途工作或未知副作用');
         item.generation++; item.cancelled = false; item.paused = false; item.plan = null; item.result = null; item.done = false; item.authors = [];
       } else fail('未知控制操作');
@@ -1899,7 +1995,7 @@ export class Workflow {
     const db = readDb(), run = getRun(db, this.session, runId);
     if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以取得太監提醒');
     const previous = run.taijian || null, at = new Date().toISOString();
-    const objective = Object.values(db.intents || {}).find(x => x.runId === runId)?.objective || null;
+    const objective = objectiveOf(db, runId);
     const items = this.view(run).items.map(x => ({ id: x.id, title: x.title, status: x.status, blockedReason: x.blockedReason }));
     const pending = handoffPending(run), running = pending.inFlight.filter(x => x.position === 'executor');
     const attention = [
@@ -1918,6 +2014,8 @@ export class Workflow {
     if (stale.length) findings.push(`其中 ${stale.length} 項自上次提醒（${previous.at}）至今未處理`);
     if (previous && previous.sequence === db.sequence && (running.length || attention.length)) findings.push('自上次提醒以來狀態沒有任何變化；確認是否仍在檢查進度');
     if (!running.length && !attention.length && items.some(x => x.status !== 'Done')) findings.push('沒有執行中的工作也沒有待處理事項，但仍有未完成項目；確認是否該推進下一步');
+    const source = run.carriedFrom && db.runs[run.carriedFrom], held = source ? Object.values(source.items).filter(x => x.carryPending === runId).map(x => x.id) : [];
+    if (held.length) findings.push(`舊 Run ${source.id} 仍有項目等待在途工作結束後搬入：${held.join('、')}`);
     const reminders = run.reminders || [];
     const body = [`太監提醒（${at}）`, `主軸：${objective || '（未記錄目標）'}`,
       `工作項目：${items.length ? items.map(x => `${x.id} ${x.title}［${x.status}］`).join('；') : '（尚無）'}`,
@@ -1955,6 +2053,8 @@ export class Workflow {
     // Checked before taijian(), which inspects result files, so a relay round between reminders stays cheap.
     const run = this.run(runId), last = run.taijian, items = Object.values(run.items);
     if (!force && last && Date.now() - Date.parse(last.at) < interval * 60_000) return null;
+    // A Run whose work moved to a new Run is reported through the new Run's reminder.
+    if (!force && run.movedTo) return null;
     // A paused Run, or one whose open items are all paused, stays quiet until resume; relay alerts are unaffected.
     if (!force && (run.paused || items.some(x => x.paused) && items.every(x => x.done || x.cancelled || x.paused))) return null;
     const reminder = this.taijian(runId);
@@ -2392,7 +2492,7 @@ export function workflowBoard(session, runId) {
       node.children.forEach(mark);
     };
     view.hierarchy.forEach(mark);
-    return { runId: run.id, objective: Object.values(db.intents || {}).find(x => x.runId === run.id)?.objective || null,
+    return { runId: run.id, objective: objectiveOf(db, run.id),
       enabled: run.enabled, paused: run.paused, cancelled: run.cancelled, archived: run.archived || null,
       hierarchy: view.hierarchy, items: view.items.map(x => ({ id: x.id, title: x.title, status: x.status, generation: x.generation })),
       pending: handoffPending(run), reminders: (run.reminders || []).length, taijian: run.taijian || null,
