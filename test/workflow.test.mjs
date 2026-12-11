@@ -1456,28 +1456,32 @@ test("root amends acceptance: dropping or rewording needs the user's words, addi
   assert.deepEqual(f.w.plan('run-test', 'W-001', { generation: 1, description: 'after amend', reads: ['src'], writes: ['src'], acceptance: ['Build passes'] }).acceptance, ['Build passes']);
 });
 
-test('a new Run carries the open items with their plans and approvals once the old Run is quiet', t => {
+test('a new Run takes the quiet items at once; a busy item waits in the old Run and moves when its work ends', t => {
   const f = fixture(t);
   f.root(); f.add('W-002'); f.add('W-003');
   f.as(f.zhongshu); const second = f.w.plan('run-test', 'W-002', { generation: 1, description: 'After W-003', reads: ['src'], writes: ['src'], acceptance: ['Check actual output'], dependencies: ['W-003'] });
   f.as(f.bingbu); const running = f.launch();
-  f.runtime.open = () => 'run-next';
-  f.root();
-  assert.throws(() => f.w.open('Next goal', 'run-test'), /仍有在途工作.*bingbu/);
-  f.runtime.rows.find(x => x.dispatchId === running.member.dispatchId).state = 'succeeded'; f.w.sync('run-test');
   // W-003 closed in the old Run: it comes along only because W-002's plan depends on it.
   const stateFile = path.join(process.env.EDICT_HOME, 'workflow.json'), db = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   db.runs['run-test'].items['W-003'].done = true; fs.writeFileSync(stateFile, JSON.stringify(db));
-  const opened = f.w.open('Next goal', 'run-test');
-  assert.deepEqual([opened.carried.items, opened.carried.approved, opened.carried.dependencyOnly], [['W-001', 'W-002'], ['W-001'], ['W-003']]);
+  f.runtime.open = () => 'run-next';
+  f.root(); const opened = f.w.open('Next goal', 'run-test');
+  assert.deepEqual([opened.carried.items, opened.carried.dependencyOnly, opened.carried.waiting.map(x => x.work)], [['W-002'], ['W-003'], ['W-001']]);
+  assert.match(opened.carried.waiting[0].blockers[0], /執行代理 bingbu/);
+  assert.equal(f.w.run('run-next').items['W-002'].plan.digest, second.digest);
+  assert.equal(f.w.run('run-next').items['W-003'].done, true);
+  // The held item takes no new work in the old Run.
+  f.as(f.bingbu); assert.throws(() => f.launch(), /W-001 等待移到 run-next/);
+  f.root(); assert.match(f.w.taijian('run-next').body, /仍有項目等待在途工作結束後搬入：W-001/);
+  f.runtime.rows.find(x => x.dispatchId === running.member.dispatchId).state = 'succeeded'; f.w.sync('run-test');
+  const later = f.w.carry('run-test');
+  assert.deepEqual([later.items, later.approved, later.waiting], [['W-001'], ['W-001'], []]);
   const next = f.w.run('run-next'), old = f.w.run('run-test');
-  assert.equal(next.items['W-002'].plan.digest, second.digest);
   assert.deepEqual(next.items['W-001'].acceptance, ['Check actual output']);
   assert.equal(next.decisions.find(x => x.work === 'W-001').carriedFrom.run, 'run-test');
-  assert.equal(next.items['W-003'].done, true);
-  assert.deepEqual([old.items['W-001'].cancelled, old.items['W-001'].movedTo], [true, 'run-next']);
+  assert.deepEqual([old.items['W-001'].movedTo, old.carryTo], ['run-next', null]);
   assert.throws(() => f.w.control('run-test', 'restart', 'W-001'), /已移到 run-next/);
-  assert.throws(() => f.w.open('Again', 'run-test'), /沒有未結案的工作項目/);
+  assert.throws(() => f.w.carry('run-test'), /已全部移到 run-next/);
 });
 
 test('root changes the Run objective with the user\'s words; the reminder and handoff use it', t => {

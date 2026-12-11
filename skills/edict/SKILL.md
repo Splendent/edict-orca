@@ -63,6 +63,8 @@ disable-model-invocation: true
 3. 成功後接手對話依輸出的 next：之後每次帶交棒檔的 session、讀 context 與[協調流程](references/active.md)、`sync --run` 核對，並處理 pending 內的 owner-required 轉交與結果未確認操作。原對話之後對此 Run 的命令由 Orca 拒絕；原對話停止協調，只回答使用者問題。
 4. 接手失敗或結果未確認時，以同一交棒檔再次 accept，CLI 重用同一 request ID 由 Orca 去重；不重新 export、不建新 Run。尚未接手前，原對話可用 `handoff cancel --run <RunID> --session <ID>` 撤回。
 
+換新 Run：使用者要求交接時換一個新的 Run（例如舊 Run 累積太多紀錄而變慢），export 加 `--fresh-run`。接手對話先以 run-use 接手舊 Run，再建立新 Run，搬入所有沒有在途工作的未結案項目（需求、鎖定的驗收、方案原樣保留；已核可的方案連同核可一起搬；排隊中的委派取消，到新 Run 重新派；已交付未結案的成果須重新驗收）。仍有在途執行代理或未送達訊息的項目留在舊 Run、不再派新工作，結束後由接手對話的 relay 自動搬入新 Run；接手對話同時協調新舊兩個 Run。接手後依輸出 note 在新 Run 重建三省空頭領，舊 Run 的頭領確認閒置後關閉。建立新 Run 失敗時照輸出的 next 以 `run open --carry` 補做，不重新 export。
+
 限制：一次只能交出一個未結束的 Run，其他 Run 須已結案或取消，接手後封存為唯讀（Orca run-use 只讓一個對話保留一個接手的 Run）。交棒檔放在 EDICT_HOME，跨機器不支援。Cursor 協調者模式的交棒未驗證。
 
 ## 更新與重讀

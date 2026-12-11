@@ -2,7 +2,7 @@
 
 本文件的業務流程只在原 session 的 `edict context --session <ID>` 回傳 active 啟用時套用。off 後仍可按原委派保存收據及傳送受限的唯讀 report，不因此恢復業務。保留原對話為 root，不另開主對話；一般問答與解釋直接回答，不建立 Run。先讀專案規則、使用者授權與本機 Orca `skills get orchestration` 的版本對應指南。
 
-session 與 Run 是不同識別。每個新獨立目標由原對話執行 `run open --objective`，保留回傳 id；其他內部命令明確帶 `--run`，不能猜目前最後一個 Run。使用者改變目標時，原對話以 `run objective --run <RunID> --objective <新目標> --user-quote <使用者原話>` 修改同一 Run 的目標，不為此另開 Run；看板、太監提醒與交棒檔都改用新目標，Orca 原生 Run 仍保留建立時的目標。確實要換新 Run 時（例如舊 Run 在 Orca 端損壞），以 `run open --objective <目標> --carry <舊RunID>` 搬入舊 Run 所有未結案項目：需求、鎖定的驗收與方案原樣保留，舊 Run 已核可的方案連同核可一起搬，已交付未結案的成果須重新驗收；舊 Run 須先沒有在途執行代理、未送達訊息或排隊委派。搬完後在新 Run 重建三省空頭領，並關閉舊 Run 的頭領。所有角色沿用同一 EDICT_HOME 與 session，但原生身分分開。知道 session 或 member ID 不代表具有頭領權限。
+session 與 Run 是不同識別。每個新獨立目標由原對話執行 `run open --objective`，保留回傳 id；其他內部命令明確帶 `--run`，不能猜目前最後一個 Run。使用者改變目標時，原對話以 `run objective --run <RunID> --objective <新目標> --user-quote <使用者原話>` 修改同一 Run 的目標，不為此另開 Run；看板、太監提醒與交棒檔都改用新目標，Orca 原生 Run 仍保留建立時的目標。要換新 Run 時（例如舊 Run 累積太多紀錄而變慢），交接時用 `handoff export --fresh-run`；不交接時用 `run open --objective <目標> --carry <舊RunID>`。兩者都搬入舊 Run 沒有在途工作的未結案項目：需求、鎖定的驗收與方案原樣保留，已核可的方案連同核可一起搬，排隊中的委派取消，已交付未結案的成果須重新驗收。仍有在途工作的項目留在舊 Run、不再派新工作，結束後由 relay 自動搬入（或 `run carry --run <舊RunID>`）。搬完後在新 Run 重建三省空頭領，舊 Run 的頭領確認閒置後關閉。所有角色沿用同一 EDICT_HOME 與 session，但原生身分分開。知道 session 或 member ID 不代表具有頭領權限。
 
 ## 開始工作
 
@@ -52,7 +52,7 @@ root 結束當輪前核對：工作尚未 Done 時，至少要有一項在途派
 
 原對話是太子（root）。要做：釐清使用者需求、`run open`、`run objective`、`work add`／`amend`、建立三省空頭領、依使用者明確指示 `control`、由背景 relay 自動原樣轉送 owner-required 訊息（Edict 自動啟動）或人工 `team forward`、把無法再轉送的訊息以 `team dismiss --note <原因>` 結案，以及 `sync`／`work show` 核對後回報使用者。不做：調查或規劃（中書）、審查或批准（門下）、派六部或執行代理、修改專案檔案、代替任何角色記錄決策。收到下屬回報或喚醒時，先核對狀態，只決定是否轉交、回報或詢問使用者，不接手下屬的工作內容。
 
-上下文接近上限或需要改用其他代理協調時，經使用者同意以 `handoff export` 交棒，流程見 SKILL.md 的交棒段落。交棒不重建 Run、不重派工作；在途 worker 沿用原 session 與 EDICT_HOME，回報改送接手對話。
+上下文接近上限或需要改用其他代理協調時，經使用者同意以 `handoff export` 交棒，流程見 SKILL.md 的交棒段落。交棒預設不重建 Run、不重派工作（`--fresh-run` 才換新 Run）；在途 worker 沿用原 session 與 EDICT_HOME，回報改送接手對話。
 
 ## 執行範圍
 

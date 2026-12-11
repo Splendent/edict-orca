@@ -91,6 +91,10 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
         const settled = workflow.settle(runId, { onlyChanges: true });
         if (settled.length) emit({ type: 'settle', settled, note: '原生已結束的操作已標記 settled，釋放派工占用' });
       } catch (error) { roundError('settle', error); }
+      // Items held in this Run until their in-flight work ended move to the new Run as soon as they are quiet.
+      try {
+        if (workflow.run(runId).carryTo) { const carried = workflow.carry(runId); if (carried.items.length) emit({ type: 'carry', ...carried }); }
+      } catch (error) { roundError('carry', error); }
       try {
         const archived = workflow.archive(runId);
         if (archived.operations || archived.messages) emit({ type: 'archive', ...archived, note: '已結案項目的派工說明、訊息內文與 Orca 收據已移到封存檔' });
