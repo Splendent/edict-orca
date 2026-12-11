@@ -585,6 +585,42 @@ function runSettled(run) {
   return !outstanding(run).length && !run.messages.some(x => ['submitted', 'unknown', 'forwarding', 'owner-required', 'awaiting-start'].includes(x.state)) &&
     Object.values(run.items).every(item => item.done || item.cancelled);
 }
+// A Run whose open items move to a new Run must have nothing still running or undelivered for those items: an
+// executor or a message in flight would keep acting on the old Run.
+function carryBlockers(run) {
+  return [...outstanding(run).filter(x => x.position === 'executor').map(x => `操作 ${x.id}（${x.role}，${x.work || '無工作'}，${x.state}）`),
+    ...run.messages.filter(x => ['submitted', 'unknown', 'forwarding', 'owner-required', 'awaiting-start'].includes(x.state)).map(x => `訊息 ${x.id}（${x.state}）`),
+    ...(run.queue || []).filter(q => ['queued', 'offered'].includes(q.state)).map(q => `佇列 ${q.id}（${q.state}）`)];
+}
+function carryCheck(run) {
+  if (run.archived) fail('舊 Run 已封存，不能搬移');
+  const blockers = carryBlockers(run);
+  if (blockers.length) fail(`舊 Run 仍有在途工作，搬移會讓兩個 Run 同時處理同一工作；先 sync、處理或 control cancel 後再搬：${blockers.join('、')}`);
+  if (!Object.values(run.items).some(x => !x.done && !x.cancelled)) fail('舊 Run 沒有未結案的工作項目可以搬移');
+}
+// Moves every open item with its requirement, locked acceptance and plan. A plan approved in the old Run keeps that
+// approval (same generation, revision and digest, so nothing changed since 門下 approved it), recorded with its source.
+// Delivered results are not moved: they belong to the old Run's operations and are verified again.
+function carryItems(db, from, to) {
+  const at = new Date().toISOString(), moved = [], approved = [], droppedResults = [];
+  const copy = (item, source) => ({ ...structuredClone(item), result: null, authors: [], carriedFrom: { run: from.id, work: item.id, generation: item.generation, revision: item.revision, ...source } });
+  const open = Object.values(from.items).filter(x => !x.done && !x.cancelled);
+  for (const item of open) {
+    to.items[item.id] = copy(item);
+    const decision = approval(from, item);
+    if (decision) { to.decisions.push({ ...structuredClone(decision), id: randomUUID(), carriedFrom: { run: from.id, decision: decision.id } }); approved.push(item.id); }
+    if (item.result) droppedResults.push(item.id);
+    moved.push(item.id);
+  }
+  // Closed items a moved plan depends on come along as they are, so the dependency check still finds them.
+  for (const item of open) for (const dep of item.plan?.dependencies || []) if (!to.items[dep]) to.items[dep] = copy(from.items[dep], { dependencyOnly: true });
+  for (const id of moved) Object.assign(from.items[id], { cancelled: true, movedTo: to.id });
+  to.reminders = structuredClone(from.reminders || []);
+  from.history.push({ action: 'carried-out', to: to.id, items: moved, sequence: ++db.sequence, actor: 'root', at });
+  to.history.push({ action: 'carried-in', from: from.id, items: moved, approved, droppedResults, sequence: ++db.sequence, actor: 'root', at });
+  const oldHeads = Object.values(from.members).filter(x => x.position === 'head' && !x.retired).map(x => ({ memberId: x.id, role: x.role, dispatchId: x.dispatchId || null }));
+  return { from: from.id, items: moved, approved, droppedResults, dependencyOnly: Object.keys(to.items).filter(x => !moved.includes(x)), oldHeads };
+}
 function otherOpenRuns(db, session, runId) {
   return Object.values(db.runs).filter(x => x.session === session && x.id !== runId && !x.archived && !runSettled(x)).map(x => x.id);
 }
@@ -1048,9 +1084,14 @@ export class Workflow {
     try { writeSession(session); } catch (error) { sessionIndexError = error.message; }
     return { ...accepted, runId, session: this.session, sessionIndexError };
   }
-  open(objective) {
+  open(objective, from) {
     assertWorkflowOwner(this.session, this.runtime);
     const session = requireActive(this.session), id = randomUUID();
+    if (from) {
+      if (!this.runtime.identity(from).owner) fail('只有目前協調舊 Run 的對話可以搬移它的工作');
+      carryCheck(getRun(readDb(), this.session, from));
+    }
+    let carried;
     transaction(db => { db.intents[id] = { session: this.session, objective: text(objective, 'objective'), state: 'submitted' }; });
     let runId;
     try { runId = nativeWithReceipt({ kind: 'open', session: this.session, requestId: id, project: session.project }, () => this.runtime.open(objective, id)); }
@@ -1058,12 +1099,17 @@ export class Workflow {
     transaction(db => {
       db.intents[id].state = 'accepted'; db.intents[id].runId = runId;
       db.runs[runId] ??= newRun(runId, this.session, session.project);
+      if (from) {
+        // Checked again inside the commit: the old Run may have moved on while Orca created the new one.
+        const old = getRun(db, this.session, from); carryCheck(old);
+        carried = carryItems(db, old, db.runs[runId]);
+      }
     });
     const current = readSession(this.session);
     current.runId = runId;
     try { writeSession(current); }
-    catch (error) { return { ...this.run(runId), sessionIndexError: error.message }; }
-    return this.run(runId);
+    catch (error) { return { ...this.run(runId), ...(carried ? { carried } : {}), sessionIndexError: error.message }; }
+    return { ...this.run(runId), ...(carried ? { carried, note: '舊 Run 的頭領仍在執行（見 carried.oldHeads），其工作已移走、不能再派工；新 Run 須重建三省空頭領' } : {}) };
   }
   setObjective(runId, value, userQuote) {
     return this.mutate(runId, (run, actor, db) => {
@@ -1427,6 +1473,7 @@ export class Workflow {
       else if (action === 'cancel') target.cancelled = true;
       else if (action === 'restart') {
         if (!item || !item.cancelled) fail('重新授權必須指定已取消項目');
+        if (item.movedTo) fail(`此工作已移到 ${item.movedTo}；在新 Run 處理`);
         if (outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding', 'awaiting-start'].includes(x.state))) fail('原世代仍有在途工作或未知副作用');
         item.generation++; item.cancelled = false; item.paused = false; item.plan = null; item.result = null; item.done = false; item.authors = [];
       } else fail('未知控制操作');

@@ -2,7 +2,7 @@
 
 本文件的業務流程只在原 session 的 `edict context --session <ID>` 回傳 active 啟用時套用。off 後仍可按原委派保存收據及傳送受限的唯讀 report，不因此恢復業務。保留原對話為 root，不另開主對話；一般問答與解釋直接回答，不建立 Run。先讀專案規則、使用者授權與本機 Orca `skills get orchestration` 的版本對應指南。
 
-session 與 Run 是不同識別。每個新獨立目標由原對話執行 `run open --objective`，保留回傳 id；其他內部命令明確帶 `--run`，不能猜目前最後一個 Run。使用者改變目標時，原對話以 `run objective --run <RunID> --objective <新目標> --user-quote <使用者原話>` 修改同一 Run 的目標，不為此另開 Run；看板、太監提醒與交棒檔都改用新目標，Orca 原生 Run 仍保留建立時的目標。所有角色沿用同一 EDICT_HOME 與 session，但原生身分分開。知道 session 或 member ID 不代表具有頭領權限。
+session 與 Run 是不同識別。每個新獨立目標由原對話執行 `run open --objective`，保留回傳 id；其他內部命令明確帶 `--run`，不能猜目前最後一個 Run。使用者改變目標時，原對話以 `run objective --run <RunID> --objective <新目標> --user-quote <使用者原話>` 修改同一 Run 的目標，不為此另開 Run；看板、太監提醒與交棒檔都改用新目標，Orca 原生 Run 仍保留建立時的目標。確實要換新 Run 時（例如舊 Run 在 Orca 端損壞），以 `run open --objective <目標> --carry <舊RunID>` 搬入舊 Run 所有未結案項目：需求、鎖定的驗收與方案原樣保留，舊 Run 已核可的方案連同核可一起搬，已交付未結案的成果須重新驗收；舊 Run 須先沒有在途執行代理、未送達訊息或排隊委派。搬完後在新 Run 重建三省空頭領，並關閉舊 Run 的頭領。所有角色沿用同一 EDICT_HOME 與 session，但原生身分分開。知道 session 或 member ID 不代表具有頭領權限。
 
 ## 開始工作
 

@@ -53,6 +53,9 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
 
 原協調者建立 Run 及三省空頭領：
   edict run open --objective <目標> --session <ID>
+  edict run open --objective <目標> --carry <舊RunID> --session <ID>
+    （建立新 Run 並搬入舊 Run 所有未結案工作項目：需求、驗收、方案原樣保留，舊 Run 已核可的方案連同核可一起搬；
+     已交付未結案的成果不搬，須重新驗收。舊 Run 不能有在途執行代理、未送達訊息或排隊委派；舊項目標記已移出）
   edict run objective --run <RunID> --objective <新目標> --user-quote <使用者原話> --session <ID>
     （僅原協調者；修改 Edict 記錄的 Run 目標並記入 history。Orca 原生 Run 保留建立時的目標）
   edict team ensure <zhongshu|menxia|shangshu> --run <RunID> --spec-file <JSON|-> --session <ID>
@@ -195,7 +198,7 @@ export async function main(argv) {
     'plan-file': { type: 'string' }, concurrency: { type: 'string' },
     worktree: { type: 'string' }, repo: { type: 'string' }, name: { type: 'string' },
     'base-branch': { type: 'string' }, title: { type: 'string' },
-    work: { type: 'string' }, operation: { type: 'string' }, position: { type: 'string' }, inherit: { type: 'boolean' }, objective: { type: 'string' }, 'user-quote': { type: 'string' },
+    work: { type: 'string' }, operation: { type: 'string' }, position: { type: 'string' }, inherit: { type: 'boolean' }, objective: { type: 'string' }, 'user-quote': { type: 'string' }, carry: { type: 'string' },
     file: { type: 'string' }, note: { type: 'string' },
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
@@ -218,7 +221,7 @@ export async function main(argv) {
     continue: ['session','spec-file','title','dry-run'],
     'dispatch-ready': ['session','plan-file','concurrency','dry-run'],
     update: ['session'],
-    run: ['session', 'objective', 'run', 'user-quote'],
+    run: ['session', 'objective', 'run', 'user-quote', 'carry'],
     work: ['session', 'run', 'work', 'spec-file', 'operation', 'full'],
     team: ['session', 'run', 'work', 'spec-file', 'note', 'heads', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'now', 'force', 'cancel'],
     delegate: ['session', 'run', 'work', 'spec-file'],
@@ -324,7 +327,7 @@ export async function main(argv) {
       print(workflow.setObjective(options.run, options.objective, options['user-quote'])); return 0;
     }
     if (sub !== 'open' || !options.objective) throw new Error('用法：run open --objective <工作目標>');
-    const opened = workflow.open(options.objective);
+    const opened = workflow.open(options.objective, options.carry);
     print({ ...opened, relay: autoRelay(workflow, opened.id, id) }); return 0;
   }
   if (!options.run) throw new Error('必須指定原生 --run；不猜選最近工作');
