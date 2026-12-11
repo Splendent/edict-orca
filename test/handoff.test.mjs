@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { Workflow, assertWorkflowOwner, workflowStatus } from '../src/workflow.mjs';
+import { Workflow, assertWorkflowOwner, workflowStatus, handoffFrozen } from '../src/workflow.mjs';
 import { activate, context, readSession } from '../src/session.mjs';
 import { defaults } from '../src/config.mjs';
 
@@ -53,6 +53,18 @@ function fixture(t) {
   w.add(run, { id: 'W-001', title: 'Feature', requirement: 'Implement feature', reads: ['src'], writes: ['src'], acceptance: ['Works'] });
   return { w, runtime, run, dir };
 }
+
+test('after export the exporting conversation may only look and sync until the taker accepts or it cancels', t => {
+  const f = fixture(t);
+  assert.doesNotThrow(() => handoffFrozen(f.w, f.run, 'control', 'pause'));
+  f.w.handoffExport(f.run, 'switch');
+  for (const [command, sub] of [['control', 'pause'], ['team', 'forward'], ['work', 'add'], ['delegate', 'xingbu'], ['remind', 'add'], ['run', 'objective']])
+    assert.throws(() => handoffFrozen(f.w, f.run, command, sub), /已匯出交棒.*等待接手.*handoff cancel/);
+  for (const [command, sub] of [['work', 'show'], ['sync'], ['relay'], ['handoff', 'cancel'], ['remind', 'show']])
+    assert.doesNotThrow(() => handoffFrozen(f.w, f.run, command, sub));
+  f.w.handoffCancel(f.run);
+  assert.doesNotThrow(() => handoffFrozen(f.w, f.run, 'control', 'pause'));
+});
 
 test('a fresh-Run handoff: the taker takes the old Run, opens a new one and moves the open work into it', t => {
   const f = fixture(t);
@@ -217,6 +229,11 @@ else out({ code: 'unsupported', message: args.join(' ') }, false);
   assert.equal(summary.token, undefined);
   assert.equal(fs.statSync(summary.file).mode & 0o777, 0o600);
   assert.ok(JSON.parse(fs.readFileSync(summary.file, 'utf8')).token);
+  // Between export and takeover the exporting conversation only waits: it cannot act, but it can still look.
+  const frozen = cli('term-old', ['control', 'pause', '--run', 'run-1']);
+  assert.notEqual(frozen.status, 0);
+  assert.match(frozen.stderr, /已匯出交棒.*等待接手.*handoff cancel/);
+  assert.equal(cli('term-old', ['work', 'show', '--run', 'run-1']).status, 0);
 
   const wrongHome = spawnSync(process.execPath, [edict, 'handoff', 'accept', '--file', summary.file], { cwd: project, encoding: 'utf8',
     env: { ...process.env, EDICT_HOME: path.join(root, 'other'), ORCA_CLI_COMMAND: fake, ORCA_TEST_IDENTITY: 'term-new' } });

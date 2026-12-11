@@ -8,7 +8,7 @@ import { configure } from './configure.mjs';
 import { dispatchArgs, taskArgs, continueArgs, orcaCommand, runOrca, printResult } from './orca.mjs';
 import { ROOT, home, atomicJSON, activate, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
 import { updateInstallation } from './update.mjs';
-import { Workflow, coordinatorEpoch, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
+import { Workflow, handoffFrozen, coordinatorEpoch, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
 import { renderBoard } from './board.mjs';
 import { runRelay } from './relay.mjs';
 import { quietCodexStartup } from './agent-config.mjs';
@@ -327,6 +327,7 @@ export async function main(argv) {
   }
   const workflow = new Workflow(id);
   if (command === 'run') {
+    if (options.run) handoffFrozen(workflow, options.run, command, sub);
     if (sub === 'carry') { if (!options.run) throw new Error('用法：run carry --run <舊RunID>'); print(workflow.carry(options.run)); return 0; }
     if (sub === 'objective') {
       if (!options.run || !options.objective || !options['user-quote']) throw new Error('用法：run objective --run <RunID> --objective <新目標> --user-quote <使用者原話>');
@@ -337,6 +338,7 @@ export async function main(argv) {
     print({ ...opened, relay: autoRelay(workflow, opened.id, id) }); return 0;
   }
   if (!options.run) throw new Error('必須指定原生 --run；不猜選最近工作');
+  handoffFrozen(workflow, options.run, command, sub);
   if (command === 'relay') {
     if (!options.session) throw new Error('relay 必須明確指定 --session');
     const current = relayStatus(options.run);

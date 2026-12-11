@@ -60,6 +60,7 @@ disable-model-invocation: true
 
 1. 原對話先處理完已收到的喚醒訊息，再執行 `handoff export --run <RunID> --session <ID> [--note <交接說明>]`。CLI 會拒絕本對話另有未結束 Run 或上一筆接手未確認的情況；照實回報，不建新 Run 繞過。回報輸出的交棒檔路徑，交棒檔含一次性憑證，不貼進聊天或外部服務。
 2. 使用者指定接手的代理（與模型）時，export 加 `--to <代理> [--model <模型>] [--effort <強度>]`：CLI 以 Orca `agent launch` 在同一專案開啟接手對話，並送入 accept 指令，不必再請使用者操作。launchError 不為空時不重複啟動，先請使用者確認 Orca 是否已出現新對話。未加 `--to` 時，請使用者在同一台機器開另一個尚未協調任何 Run 的 Orca 對話（Claude Code 或 Codex），在該對話輸入 `/edict handoff accept <交棒檔>`（Codex 用 `$edict`）。接手代理沿用同一 EDICT_HOME 執行 `handoff accept --file <交棒檔>`；CLI 以 Orca run-use 接手並核對協調者身分。
+匯出後原對話就停止協調，不等接手完成：收到喚醒或下屬訊息時不處理、不轉送、不派自己的子代理審查，只回覆使用者「已交棒，等待接手」。CLI 會拒絕原對話的派工、轉送、審查與修改命令，只保留查詢、sync 與 relay 的自動轉送；未處理的訊息留在收件匣由接手對話處理。要自己繼續協調時先 `handoff cancel`。
 3. 成功後接手對話依輸出的 next：之後每次帶交棒檔的 session、讀 context 與[協調流程](references/active.md)、`sync --run` 核對，並處理 pending 內的 owner-required 轉交與結果未確認操作。原對話之後對此 Run 的命令由 Orca 拒絕；原對話停止協調，只回答使用者問題。
 4. 接手失敗或結果未確認時，以同一交棒檔再次 accept，CLI 重用同一 request ID 由 Orca 去重；不重新 export、不建新 Run。尚未接手前，原對話可用 `handoff cancel --run <RunID> --session <ID>` 撤回。
 
