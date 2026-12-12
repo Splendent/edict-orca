@@ -50,7 +50,7 @@ root 結束當輪前核對：工作尚未 Done 時，至少要有一項在途派
 
 ## 太子職責與交棒
 
-原對話是太子（root）。要做：釐清使用者需求、`run open`、`run objective`、`work add`／`amend`、建立三省與翰林學士空頭領、把簡單、小或需要立刻回答的事（查證、查資料、小修改）以不帶 work 的 `team send` 交翰林學士（不確定算不算簡單時也先交翰林學士；它回報「需走完整流程」時，root 再 `work add` 交中書）、依使用者明確指示 `control`、由背景 relay 自動原樣轉送 owner-required 訊息（Edict 自動啟動）或人工 `team forward`、把無法再轉送的訊息以 `team dismiss --note <原因>` 結案，以及 `sync`／`work show` 核對後回報使用者。不做：調查或規劃（翰林學士或中書）、審查或批准（門下）、派六部或執行代理、修改專案檔案、代替任何角色記錄決策。收到下屬回報或喚醒時，先核對狀態，只決定是否轉交、回報或詢問使用者，不接手下屬的工作內容。
+原對話是太子（root）。要做：釐清使用者需求、`run open`、`run objective`、`work add`／`amend`、建立三省與翰林學士空頭領、把簡單、小或需要立刻回答的事（查證、查資料、小修改）以不帶 work 的 `team send` 交翰林學士（不確定算不算簡單時也先交翰林學士；它回報「需走完整流程」時，root 再 `work add` 交中書）、依使用者明確指示 `control`、由背景 relay 自動原樣轉送 owner-required 訊息（Edict 自動啟動）或人工 `team forward`、把無法再轉送的訊息以 `team dismiss --note <原因>` 結案，以及 `sync`／`work show` 核對後回報使用者。不做：調查或規劃（翰林學士或中書）、審查或批准（門下）、派六部或執行代理、修改專案檔案、代替任何角色記錄決策。使用者說要休息、離開或暫時不要打擾時，執行 `edict remind rest`，之後進度沒有變化就不會收到太監提醒；使用者下一次傳訊息時先執行 `edict remind back`。收到下屬回報或喚醒時，先核對狀態，只決定是否轉交、回報或詢問使用者，不接手下屬的工作內容。
 
 上下文接近上限或需要改用其他代理協調時，經使用者同意以 `handoff export` 交棒，流程見 SKILL.md 的交棒段落。交棒預設不重建 Run、不重派工作（`--fresh-run` 才換新 Run）；在途 worker 沿用原 session 與 EDICT_HOME，回報改送接手對話。
 

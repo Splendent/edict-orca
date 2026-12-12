@@ -185,3 +185,22 @@ for(const inodeSets of [{},[{dev:'1',deltas:'not base64!'}],[{dev:'1',deltas:'eA
     assert.equal(rangeOverlap(mergeGeometry(compact),other),true);
   });
 }
+
+test('whole-root claims handle Windows file IDs that come back negative',t=>{
+  const f=fixture(t);
+  const outside=f.file('outside/linked.txt');f.file('inputs/a.txt');
+  fs.linkSync(outside,path.join(f.root,'inputs/hard.txt'));
+  // Node returns NTFS file IDs at or above 2^63 as negative bigints; force every ID into that range.
+  const negative=original=>(...args)=>{
+    const stat=original(...args);
+    if(args[1]?.bigint) Object.defineProperty(stat,'ino',{value:BigInt.asIntN(64,stat.ino|(1n<<63n))});
+    return stat;
+  };
+  const {lstatSync,statSync}=fs;
+  fs.lstatSync=negative(lstatSync);fs.statSync=negative(statSync);
+  t.after(()=>{fs.lstatSync=lstatSync;fs.statSync=statSync;});
+  const compact=JSON.parse(JSON.stringify(geometry(path.join(f.root,'inputs'),['*'])));
+  assert.equal(compact.unknown,false);
+  assert.equal(rangeOverlap(compact,geometry(f.root,['outside/linked.txt'])),true);
+  assert.equal(rangeOverlap(compact,geometry(f.root,['unrelated/new.txt'])),false);
+});

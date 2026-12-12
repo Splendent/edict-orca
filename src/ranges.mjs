@@ -54,7 +54,8 @@ export function geometry(root,names) {
         // Keep each descendant's identity for hard links and aliases reached through another parent.
         if(wholeRoot) {
           const dev=String(child.dev),group=inodes.get(dev)||new Set();
-          group.add(child.ino);inodes.set(dev,group);
+          // Windows file IDs at or above 2^63 come back negative; the delta encoding needs them unsigned.
+          group.add(BigInt.asUintN(64,child.ino));inodes.set(dev,group);
         } else result.ranges.push([{id:identity(child),tail:[]}]);
         if(child.isDirectory()) descendants(file,child);
       }
@@ -105,7 +106,7 @@ function unpackInodes(shape) {
       for(const byte of bytes) {
         delta|=BigInt(byte&127)<<shift;
         if(byte&128) { shift+=7n;if(shift>63n)throw new Error('Invalid inode delta'); }
-        else { inode+=delta;result.add(`${dev}:${inode}`);delta=0n;shift=0n; }
+        else { inode+=delta;result.add(`${dev}:${BigInt.asIntN(64,inode)}`);delta=0n;shift=0n; }
       }
       if(shift)throw new Error('Incomplete inode delta');
     }
