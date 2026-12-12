@@ -111,7 +111,7 @@ JSONL 每列都有 `at` 與 `runId`。轉送結果列沒有 `type` 欄位，欄�
 - `interrupted`：members 列出本輪新發現、不再自動恢復的中斷成員（memberId、role、position、title、work、dispatchId、nativeState、stage、wakeFailed）。
 - `alert`：kind（`stall`、`stall-error`、`forward`、`revived` 或 `interrupted`）、delivered、body（送到太子收件匣的提醒原文），送達失敗另有 error 與 code。relay 對需要人工處理的轉送（refused 或 unknown）、無法自動解除的卡住及讀不到的代理終端，各發一則提醒；同一事項（同一訊息的同一狀態與錯誤，或同一 Dispatch 的同一組發現；閒置以閒置起點區分，代理有新輸出後再次閒置會另發一則）在整個 Run 只提醒一次，紀錄保存在 Run 的 `relayMarks`，因此不受 `--remind-interval 0`、relay 重啟或 `--once` 影響。送達失敗只記錄、不重試。
 - `reminder`：at、objective、items（id、title、status）、attention（key、text）、findings、reminders、keys、sequence、body（送出的全文）與 delivery（`{delivered:true, messageId}` 或 `{delivered:false, error, code}`）。
-- `round-error`：phase（settle、relay、stalls、interrupted、remind 或 heartbeat）、error、code。任何錯誤都只結束該輪，下一輪依間隔重試；已嘗試過的轉送保留嘗試紀錄，不會重送。無法連線 Orca 以外的錯誤另外通知太子一次。relay 只在 Run 已封存或本對話不再是 owner 時結束，並記一列 `stopped`。有 round-error 的一輪不更新心跳，所以 Orca 連不上時，送訊者會看到 relay 不在執行並直接通知太子。發給太子的通知在收件匣確認收到後才記為已發，送出失敗的下一輪重送。
+- `round-error`：phase（settle、relay、stalls、interrupted、remind 或 heartbeat）、error、code。任何錯誤都只結束該輪，下一輪依間隔重試；已嘗試過的轉送保留嘗試紀錄，不會重送。無法連線 Orca 以外的錯誤另外通知太子一次。relay 只在 Run 已封存或本對話不再是 owner 時結束，並記一列 `stopped`。`edict update` 改了已安裝的程式後，持續執行的 relay 在下一輪結束時以相同參數啟動新程序載入新版程式，記一列 `restarted` 後結束。有 round-error 的一輪不更新心跳，所以 Orca 連不上時，送訊者會看到 relay 不在執行並直接通知太子。發給太子的通知在收件匣確認收到後才記為已發，送出失敗的下一輪重送。
 
 結束碼：有 manualRequired 的轉送結果或任何 round-error 時為 1，其餘為 0。stall 發現不影響結束碼。
 

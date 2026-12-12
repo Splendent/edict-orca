@@ -13,7 +13,7 @@ const orcaUnavailable = error => error?.nativeFailure === true || UNREACHABLE_CO
 // Each round: settle natively ended operations, forward owner-required messages, check in-flight Dispatches for
 // stalls, then let the 太監 remind the root when its interval has elapsed. A round in which Orca cannot be reached (for example spawnSync orca ENOENT after an Orca restart) is logged
 // and polling continues; a forward already attempted is never resent.
-export async function runRelay(workflow, runId, { once = false, interval = 30, remindInterval = 30, log, unstick = true, output = row => console.log(JSON.stringify(row)), signal } = {}) {
+export async function runRelay(workflow, runId, { once = false, interval = 30, remindInterval = 30, log, unstick = true, output = row => console.log(JSON.stringify(row)), signal, stamp, restart } = {}) {
   interval = Number(interval); remindInterval = Number(remindInterval);
   if (!Number.isFinite(interval) || interval <= 0 || interval * 1000 > 2147483647) throw new Error('--interval 必須是正數秒，且不超過 2147483.647');
   if (!Number.isFinite(remindInterval) || remindInterval < 0) throw new Error('--remind-interval 必須是 0（停用）或正數分鐘');
@@ -80,6 +80,8 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
     if (workflow.run(runId).archived) throw new Error('此 Run 已封存，不能執行 relay');
     if (!workflow.runtime.identity(runId).owner) throw new Error('只有原對話 owner 可以執行 relay');
     const epoch = coordinatorEpoch(workflow.run(runId));
+    // A polling relay outlives `edict update`; when the installed code changes it hands over to a fresh process.
+    const loaded = !once && stamp && restart ? stamp() : null;
     if (log) fd = fs.openSync(log, 'a', 0o600);
     do {
       roundBroken = false;
@@ -237,6 +239,9 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       if (!controller.signal.aborted && coordinatorEpoch(workflow.run(runId)) !== epoch) { emit({ type: 'stopped', note: '此 Run 已由新的協調者接手；relay 結束' }); break; }
       if (!roundBroken && !controller.signal.aborted) try { beat(runId, interval, { once, session: workflow.session, epoch }); } catch (error) { emit({ type: 'round-error', phase: 'heartbeat', error: message(error), code: error?.code ?? null }); }
       if (once || controller.signal.aborted) break;
+      if (loaded !== null) try {
+        if (stamp() !== loaded) { emit({ type: 'restarted', pid: restart({ session: workflow.session, epoch, interval }), note: 'Edict 已更新；relay 以新版程式重新啟動' }); break; }
+      } catch (error) { emit({ type: 'round-error', phase: 'restart', error: message(error), code: error?.code ?? null }); }
       try { await setTimeout(interval * 1000, undefined, { signal: controller.signal }); }
       catch (error) { if (error.name !== 'AbortError') throw error; }
     } while (!controller.signal.aborted);

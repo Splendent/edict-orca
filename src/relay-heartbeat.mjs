@@ -39,6 +39,21 @@ export function relayStatus(runId, now = Date.now()) {
   return { alive: true, running: !data.once, at: data.at, pid: data.pid, session, epoch: data.epoch };
 }
 
+// The installed code this process may have loaded: `edict update` rewrites changed files, so a different stamp means
+// a running relay is still executing the previous version.
+export function codeStamp(root = ROOT) {
+  const dir = path.join(root, 'src');
+  return [path.join(root, 'package.json'), ...fs.readdirSync(dir).sort().map(name => path.join(dir, name))].map(file => `${file}:${fs.statSync(file).mtimeMs}`).join('|');
+}
+// Starts the same relay command again in a new process, which loads the installed code; the caller then ends. The
+// record names the new process at once, so its startup check finds its own pid.
+export function respawnRelay(runId, { session, epoch = null, interval = 30, env = process.env } = {}) {
+  const child = spawn(process.execPath, process.argv.slice(1), { detached: true, stdio: 'ignore', windowsHide: true, env });
+  child.unref();
+  beat(runId, interval, { pid: child.pid, session, epoch });
+  return child.pid;
+}
+
 // The relay is required for messages between heads, so the owner's own Edict commands start it in the background
 // when no relay process runs for the Run. Callers have already confirmed the caller owns the Run. The child
 // inherits this process's environment, which is how Orca recognizes it as the same coordinator.

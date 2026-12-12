@@ -12,7 +12,7 @@ import { Workflow, handoffFrozen, coordinatorEpoch, assertWorkflowOwner, setWork
 import { renderBoard } from './board.mjs';
 import { runRelay } from './relay.mjs';
 import { quietCodexStartup } from './agent-config.mjs';
-import { relayBlocks, relayStatus, startRelay } from './relay-heartbeat.mjs';
+import { relayBlocks, relayStatus, startRelay, codeStamp, respawnRelay } from './relay-heartbeat.mjs';
 
 // The owner's commands start the relay when no relay process runs for the Run; a member's command never does,
 // since only the owner may run it. Failures never block the command itself.
@@ -351,7 +351,7 @@ export async function main(argv) {
     if (!options.once && relayBlocks(current, id, coordinatorEpoch(workflow.run(options.run))) && current.pid !== process.pid) throw new Error(`此 Run 的 relay 已在執行（程序 ${current.pid ?? '未知'}）；不另開第二個`);
     const codexConfig = quietAgents(readSession(id)?.config);
     if (codexConfig?.changed || codexConfig?.error) console.log(JSON.stringify({ type: 'agent-config', ...codexConfig, note: codexConfig.error ? '無法關閉 Codex 啟動時的更新選單；新代理可能停在更新選單' : '已關閉 Codex 啟動時的更新選單，避免代理停在選單等人回應' }));
-    return runRelay(workflow, options.run, { ...options, remindInterval: options['remind-interval'] ?? 30 });
+    return runRelay(workflow, options.run, { ...options, remindInterval: options['remind-interval'] ?? 30, stamp: codeStamp, restart: settings => respawnRelay(options.run, settings) });
   }
   if (command !== 'handoff') autoRelay(workflow, options.run, id);
   if (command === 'remind') {
