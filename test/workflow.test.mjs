@@ -15,7 +15,7 @@ import { defaults } from '../src/config.mjs';
 import { spawnFailure } from '../src/orca.mjs';
 import { runRelay } from '../src/relay.mjs';
 import { saveNativeReceipt, nativeReceipts } from '../src/workflow-receipts.mjs';
-import { beat, relayBlocks, relayStatus } from '../src/relay-heartbeat.mjs';
+import { beat, relayBlocks, relayStatus, codeStamp } from '../src/relay-heartbeat.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-workflow-'));
@@ -442,6 +442,29 @@ test('relay polling stops on SIGINT and removes signal listeners', async t => {
   t.after(() => clearTimeout(timer));
   assert.equal(await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 30, output: () => {} }), 0);
   assert.equal(process.listenerCount('SIGINT'), count);
+});
+
+test('a polling relay hands over to a fresh process once the installed code changes', async t => {
+  const f = relayFixture(t), output = [], restarts = [];
+  f.runtime.send = () => ({ messageId: 'restart-native' });
+  let stamp = 'v1';
+  const result = await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, output: row => { output.push(row); stamp = 'v2'; },
+    stamp: () => stamp, restart: settings => { restarts.push(settings); return 4242; } });
+  assert.equal(result, 0);
+  assert.equal(restarts.length, 1);
+  assert.equal(restarts[0].session, f.w.session);
+  assert.deepEqual(output.at(-1).type, 'restarted');
+  assert.equal(output.at(-1).pid, 4242);
+});
+
+test('the code stamp changes when an installed source file changes', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-stamp-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'src')); fs.writeFileSync(path.join(root, 'package.json'), '{}'); fs.writeFileSync(path.join(root, 'src', 'a.mjs'), '1');
+  const before = codeStamp(root);
+  assert.equal(codeStamp(root), before);
+  fs.utimesSync(path.join(root, 'src', 'a.mjs'), new Date(), new Date(Date.now() + 60_000));
+  assert.notEqual(codeStamp(root), before);
 });
 
 test('relay validates poll intervals before touching workflow state', async () => {
