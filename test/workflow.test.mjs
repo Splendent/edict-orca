@@ -2402,6 +2402,21 @@ test('taijian stops reminding once every item is done or cancelled; the root own
   assert.equal(f.w.remind('run-test', { interval: 0 }), null);
 });
 
+test('while the user rests, taijian reminds only when progress changed', t => {
+  const f = relayFixture(t);
+  f.root();
+  assert.ok(f.w.remind('run-test', { interval: 0 }));
+  f.w.remindRest('run-test', true);
+  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
+  f.w.dismiss('run-test', f.first.messageId, 'not needed');
+  assert.ok(f.w.remind('run-test', { interval: 0 }));
+  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
+  f.w.remindRest('run-test', false);
+  assert.ok(f.w.remind('run-test', { interval: 0 }));
+  f.as(f.zhongshu);
+  assert.throws(() => f.w.remindRest('run-test', true), /只有目前協調此 Run 的對話/);
+});
+
 test('taijian stays quiet while the Run or every open item is paused, and reminds again after resume', t => {
   const f = relayFixture(t);
   f.root();

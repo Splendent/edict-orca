@@ -86,7 +86,9 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
      再檢查卡住的派工（符合本 Dispatch 派工提示的 draft 自動送一個 CR；無法自動解除的每項發一次提醒到太子收件匣），最後由太監依間隔送提醒給太子；Orca 暫時無法連線時記錄本輪錯誤並於下一輪繼續；Ctrl+C 結束）
   edict remind add --run <RunID> --text <內容> --session <ID>      新增太監的額外提醒（僅太子）
   edict remind remove --run <RunID> --id <提醒ID> --session <ID>   移除額外提醒
-  edict remind list --run <RunID> --session <ID>                   列出額外提醒與上次提醒紀錄
+  edict remind rest --run <RunID> --session <ID>                   使用者離開：進度沒有變化時不送太監提醒（僅太子）
+  edict remind back --run <RunID> --session <ID>                   使用者回來：恢復固定間隔的太監提醒
+  edict remind list --run <RunID> --session <ID>                   列出額外提醒、離開狀態與上次提醒紀錄
   edict remind show --run <RunID> --session <ID>                   預覽太監提醒內容（不送出）
     （太監提醒內容：Run 目標與各工作項目狀態供核對主軸；等待太子核可、轉送或 recover 的事項；
      自上次提醒後仍未處理或狀態沒有變化的警示；以及 remind add 的額外提醒）
@@ -355,9 +357,10 @@ export async function main(argv) {
   if (command === 'remind') {
     if (sub === 'add') { if (!options.text) throw new Error('必須指定 --text'); print(workflow.remindAdd(options.run, options.text)); return 0; }
     if (sub === 'remove') { if (!options.id) throw new Error('必須指定 --id'); print(workflow.remindRemove(options.run, options.id)); return 0; }
-    if (sub === 'list') { const run = workflow.run(options.run); print({ reminders: run.reminders || [], last: run.taijian || null }); return 0; }
+    if (sub === 'rest' || sub === 'back') { print(workflow.remindRest(options.run, sub === 'rest')); return 0; }
+    if (sub === 'list') { const run = workflow.run(options.run); print({ reminders: run.reminders || [], resting: run.resting || null, last: run.taijian || null }); return 0; }
     if (sub === 'show') { const { previous, ...reminder } = workflow.taijian(options.run); print(reminder); return 0; }
-    throw new Error('用法：remind add --text <內容> | remove --id <ID> | list | show');
+    throw new Error('用法：remind add --text <內容> | remove --id <ID> | rest | back | list | show');
   }
   if (command === 'stalls') {
     const rows = workflow.stalls(options.run, { unstick: !!options.unstick });

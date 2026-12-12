@@ -2027,6 +2027,16 @@ export class Workflow {
       return removed;
     });
   }
+  // The user stepped away: reminders then go out only when something moved, so an idle Run does not wake the root.
+  remindRest(runId, rest) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以設定太監提醒');
+      const at = new Date().toISOString();
+      run.resting = rest ? { at } : null;
+      run.history.push({ action: rest ? 'reminder-rest' : 'reminder-back', sequence: ++db.sequence, actor: actor.id, at });
+      return { resting: run.resting };
+    });
+  }
   taijian(runId) {
     const db = readDb(), run = getRun(db, this.session, runId);
     if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以取得太監提醒');
@@ -2098,6 +2108,7 @@ export class Workflow {
     // and again only when the items or reminders change, so an idle Run does not wake the root every interval.
     const digest = hash([reminder.items, reminder.keys, reminder.reminders]);
     if (!force && items.length && items.every(x => x.done || x.cancelled) && !reminder.attention.length && (!reminder.reminders.length || last?.digest === digest)) return null;
+    if (!force && run.resting && last?.digest === digest) return null;
     let delivery;
     try { delivery = { delivered: true, ...this.runtime.remind(runId, reminder.body, randomUUID()) }; }
     catch (error) { delivery = { delivered: false, error: error.message, code: error.code ?? null }; }
