@@ -2094,13 +2094,15 @@ export class Workflow {
     // A paused Run, or one whose open items are all paused, stays quiet until resume; relay alerts are unaffected.
     if (!force && (run.paused || items.some(x => x.paused) && items.every(x => x.done || x.cancelled || x.paused))) return null;
     const reminder = this.taijian(runId);
-    // Once every item is done or cancelled nothing is left to push; the root's own reminders still go out.
-    if (!force && items.length && items.every(x => x.done || x.cancelled) && !reminder.attention.length && !reminder.reminders.length) return null;
+    // Once every item is done or cancelled nothing is left to push. The root's own reminders go out once more after that,
+    // and again only when the items or reminders change, so an idle Run does not wake the root every interval.
+    const digest = hash([reminder.items, reminder.keys, reminder.reminders]);
+    if (!force && items.length && items.every(x => x.done || x.cancelled) && !reminder.attention.length && (!reminder.reminders.length || last?.digest === digest)) return null;
     let delivery;
     try { delivery = { delivered: true, ...this.runtime.remind(runId, reminder.body, randomUUID()) }; }
     catch (error) { delivery = { delivered: false, error: error.message, code: error.code ?? null }; }
     // transaction() increments db.sequence after this callback, so the stored sequence is the value at rest.
-    this.mutate(runId, (run, actor, db) => { run.taijian = { at: reminder.at, keys: reminder.keys, sequence: db.sequence + 1, delivered: delivery.delivered }; }, { active: false });
+    this.mutate(runId, (run, actor, db) => { run.taijian = { at: reminder.at, keys: reminder.keys, sequence: db.sequence + 1, digest, delivered: delivery.delivered }; }, { active: false });
     const { previous, ...rest } = reminder;
     return { ...rest, delivery };
   }

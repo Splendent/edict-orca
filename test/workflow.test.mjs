@@ -2387,7 +2387,7 @@ test('taijian reminders are root-only, persisted and visible in work show', t =>
   assert.deepEqual(f.w.run('run-test').history.filter(x => x.action.startsWith('reminder-')).map(x => x.action), ['reminder-add', 'reminder-remove']);
 });
 
-test('taijian stops reminding once every item is done or cancelled, unless the root added its own reminder', t => {
+test('taijian stops reminding once every item is done or cancelled; the root own reminders go out once more, then only on change', t => {
   const f = relayFixture(t);
   f.root();
   assert.ok(f.w.remind('run-test', { interval: 0 }));
@@ -2396,6 +2396,10 @@ test('taijian stops reminding once every item is done or cancelled, unless the r
   assert.equal(f.w.remind('run-test', { interval: 0 }), null);
   f.w.remindAdd('run-test', 'Tell the user the result');
   assert.ok(f.w.remind('run-test', { interval: 0 }));
+  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
+  f.w.remindAdd('run-test', 'Keep the VFX rules');
+  assert.ok(f.w.remind('run-test', { interval: 0 }));
+  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
 });
 
 test('taijian stays quiet while the Run or every open item is paused, and reminds again after resume', t => {
