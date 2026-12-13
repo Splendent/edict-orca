@@ -43,7 +43,7 @@ function fixture(t) {
     stop(dispatchId) { this.rows.find(x => x.dispatchId === dispatchId).state = 'stopped'; return { dispatchId, state: 'stopped' }; },
     send(runId, dispatchId, body, requestId) { this.calls.push({ dispatchId, body, requestId }); // Orca gives every delivered message its own ID.
       return { messageId: `message-${this.calls.length}` }; },
-    remind(runId, body, requestId) { this.calls.push({ remind: body, requestId }); return { messageId: 'reminder-test' }; },
+    remind(runId, body, requestId, subject) { this.calls.push({ remind: body, requestId, subject }); return { messageId: 'reminder-test' }; },
     mailbox: [], mailboxComplete: true,
     inbox(runId, handle) { return { messages: this.mailbox.filter(x => x.to_handle === handle), complete: this.mailboxComplete }; },
   };
@@ -597,6 +597,20 @@ test('a relay whose Run another coordinator took over stops without overwriting 
   assert.equal(relayStatus('run-test').epoch, 'handoff-next');
 });
 
+test('a draft held while the agent is working is a queued message, not a stall', t => {
+  const f = fixture(t), started = f.launch();
+  f.root();
+  const sent = [];
+  f.runtime.submitDraft = () => { sent.push(1); return { sent: true }; };
+  const evidence = { handle: 'term_busy', state: 'ready', stage: 'input_accepted', liveness: 'live', activity: 'working', agentWait: null, terminalStatus: 'running',
+    draft: 'You have 1 orchestration message', updatePrompt: false, menu: null };
+  f.runtime.stallEvidence = (runId, dispatchId) => dispatchId === started.member.dispatchId ? evidence : { ...evidence, draft: null };
+  const row = f.w.stalls('run-test', { unstick: true }).find(x => x.dispatchId === started.member.dispatchId);
+  assert.deepEqual(row.findings, []);
+  assert.equal(row.unstick, null);
+  assert.deepEqual(sent, []);
+});
+
 test('stalls sends one CR only for a live draft of this Dispatch with no prompt on screen, once per caller set', t => {
   const f = fixture(t), started = f.launch();
   f.root();
@@ -665,6 +679,7 @@ test('relay clears a matching draft by default and alerts the root once for a st
   assert.deepEqual(sent, [started.member.dispatchId]);
   // The other inbox notice is the launch noticing that no relay had run yet.
   assert.equal(f.runtime.calls.filter(call => call.remind && !/relay 沒有在執行/.test(call.remind)).length, 1);
+  assert.ok(f.runtime.calls.filter(call => call.remind).every(call => call.subject === 'relay 警示'));
 });
 
 test('stalls reports a live agent idle past the threshold with no in-flight work it launched, and relay alerts once', async t => {

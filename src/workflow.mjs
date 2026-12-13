@@ -1992,7 +1992,10 @@ export class Workflow {
       const hooksReview = wait.reason === 'agent-hooks-review-prompt' || /Review hooks/i.test(evidence.menu || '');
       const approval = !hooksReview && (wait.source === 'hook' || /^\s*[›❯▶]?\s*\d+[.)]\s+Allow\b/u.test(evidence.menu || ''));
       const menu = !hooksReview && !approval && (evidence.menu && !evidence.updatePrompt || evidence.agentWait && wait.reason !== 'agent-update-prompt');
-      const findings = [...(evidence.draft ? ['draft'] : []), ...(evidence.updatePrompt || wait.reason === 'agent-update-prompt' ? ['update-prompt'] : []),
+      // A working agent holds new input as a queued message (Claude Code marks it "Queued") and sends it when its turn
+      // ends, so a draft is a stall only while Orca does not report the agent working.
+      const held = evidence.draft && evidence.activity !== 'working' ? evidence.draft : null;
+      const findings = [...(held ? ['draft'] : []), ...(evidence.updatePrompt || wait.reason === 'agent-update-prompt' ? ['update-prompt'] : []),
         ...(hooksReview ? ['hooks-review'] : []), ...(approval ? ['approval'] : []), ...(menu ? ['menu-prompt'] : []),
         ...(['failed', 'abandoned'].includes(evidence.state) ? ['native-failed'] : [])];
       const waitingOnOwn = Object.values(snapshot.operations).some(op => op.actorId === target.memberId && ['submitted', 'accepted', 'unknown'].includes(op.state));
@@ -2000,9 +2003,9 @@ export class Workflow {
         && Number.isFinite(evidence.lastOutputAt) && now - evidence.lastOutputAt >= idleMinutes * 60000 ? new Date(evidence.lastOutputAt).toISOString() : null;
       if (idleSince) findings.push('idle');
       const specs = Object.values(snapshot.operations).filter(op => op.memberId === target.memberId && typeof op.spec === 'string').map(op => op.spec);
-      const draftMatches = !!evidence.draft && dispatchDraft(evidence.draft, specs);
+      const draftMatches = !!held && dispatchDraft(held, specs);
       const row = { ...target, ...evidence, draft: evidence.draft ? evidence.draft.slice(0, 200) : null, draftMatches, findings, idleSince, unstick: null };
-      if (unstick && evidence.draft) {
+      if (unstick && held) {
         const refuse = reason => { row.unstick = { sent: false, reason }; };
         if (evidence.liveness !== 'live') refuse(`liveness=${evidence.liveness}；未送出`);
         else if (!draftMatches) refuse('輸入框內容不符合本 Dispatch 的派工提示，可能是人工輸入；只回報，未送出');
@@ -2123,7 +2126,8 @@ export class Workflow {
   }
   // Sends one notice to the coordinator inbox. Delivery failure is returned, not retried.
   alert(runId, body) {
-    try { return { delivered: true, body, ...this.runtime.remind(runId, body, randomUUID()) }; }
+    // Its own subject, so the root does not take a relay alert for a 太監 reminder.
+    try { return { delivered: true, body, ...this.runtime.remind(runId, body, randomUUID(), 'relay 警示') }; }
     catch (error) { return { delivered: false, body, error: error.message, code: error.code ?? null }; }
   }
   // Each interval the 太監 checks the Run and logs the result (relay/<run>.taijian.jsonl). It writes to the coordinator
