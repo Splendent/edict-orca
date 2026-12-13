@@ -1596,7 +1596,18 @@ test('翰林學士 takes the root errands straight, edits at most three claimed 
   const hanlin = f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'Wait for errands from the root' }).member;
   assert.equal(hanlin.title, '翰林學士');
   assert.throws(() => f.w.launch('run-test', 'hanlin', 'head', 'W-001', { spec: 'x', generation: 1 }), /翰林學士不處理工作項目/);
-  f.w.message('run-test', hanlin.id, undefined, 'Check what src/a.txt says and fix its typo');
+  assert.throws(() => f.w.message('run-test', 'ffffffff', undefined, 'x'), /找不到成員 ffffffff/);
+  assert.throws(() => f.w.message('run-test', hanlin.id.slice(0, 4), undefined, 'x'), /找不到成員/);
+  // The board's member column shows 8 characters; that prefix reaches the member.
+  const errand = f.w.message('run-test', hanlin.id.slice(0, 8), undefined, 'Check what src/a.txt says and fix its typo');
+  assert.equal(errand.state, 'delivered');
+  // The root's CLI path: an item names the errand 翰林學士 sent back, or the user's words.
+  const item = (id, extra) => f.w.add('run-test', { id, title: id, requirement: 'x', acceptance: ['x'], ...extra }, { requireRoute: true });
+  assert.throws(() => item('W-R1'), /必須帶 viaHanlin 或 userQuote/);
+  assert.throws(() => item('W-R1', { viaHanlin: f.started?.operation?.id ?? 'nope' }), /不是太子已送達翰林學士/);
+  assert.deepEqual(item('W-R1', { viaHanlin: errand.id }).route, { viaHanlin: errand.id });
+  assert.throws(() => item('W-R2', { viaHanlin: errand.id }), /已用於 W-R1/);
+  assert.deepEqual(item('W-R2', { userQuote: '這個走完整流程' }).route, { userQuote: '這個走完整流程' });
   f.as(hanlin);
   assert.throws(() => f.w.hanlinClaim('run-test', ['src']), /最多改 3 個檔案，不接受目錄/);
   assert.throws(() => f.w.hanlinClaim('run-test', ['src/a.txt', 'src/b.txt', 'src/c.txt', 'src/d.txt']), /最多改 3 個檔案/);

@@ -199,7 +199,7 @@ test('a live scoped message saves its receipt without inventing a new Dispatch',
   for(const op of Object.values(after.operations))if(op.dispatchId)assert.ok(originalDispatches.has(op.dispatchId));
   assert.deepEqual({...after.members[f.menxia.id],presentation:undefined},{...before.members[f.menxia.id],presentation:undefined});
   assert.match(after.members[f.menxia.id].presentation.label,/侍中.*W-001 Work/);
-  assert.throws(()=>f.w.message(run,'other-session-member','W-001','No access',undefined,1),/目標成員/);
+  assert.throws(()=>f.w.message(run,'other-session-member','W-001','No access',undefined,1),/找不到成員 other-session-member/);
 });
 
 const invalidMessageReceipts=[{},

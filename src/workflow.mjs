@@ -487,6 +487,13 @@ export function handoffPrompt(agent, file, env = process.env) {
 const busy = (run, member) => Object.values(run.operations).some(x => x.memberId === member.id && ['submitted', 'accepted', 'unknown'].includes(x.state));
 const SWAP_NOTICE = '換手通知：原對話已安排由新成員以新設定接手你的職務。請立即把目前進度、未完成事項與下一步寫成交接說明（放在你的報告），不要再開始新的工作或委派，然後回報 worker_done 結束。你的下屬會由新成員接管。';
 const SWAP_SPEC = '依原對話安排換手：以目前設定接手原成員的職務。原成員的交接說明在它最後的報告與訊息中。';
+// The board shows member IDs cut to 8 characters, so a unique prefix of at least 8 names a member.
+function memberKey(run, id) {
+  if (typeof id !== 'string' || run.members[id]) return id;
+  const found = id.length >= 8 ? Object.keys(run.members).filter(key => key.startsWith(id)) : [];
+  if (found.length === 1) return found[0];
+  fail(found.length ? `成員 ID ${id} 對應 ${found.length} 位成員；請用完整 ID` : `找不到成員 ${id}；用 board 成員欄的 ID 或完整成員 ID`);
+}
 function currentHolder(run, memberId) {
   let member = run.members[memberId];
   for (const seen = new Set(); member?.retired && member.replacedBy && !seen.has(member.id);) { seen.add(member.id); member = run.members[member.replacedBy]; }
@@ -1185,16 +1192,27 @@ export class Workflow {
       return { runId, previous, objective, native: 'Orca run-show 仍顯示建立時的目標；Edict 的看板、太監提醒與交棒檔使用新目標' };
     });
   }
-  add(runId, data) {
+  // requireRoute: the root's CLI path must name where the item came from, so an errand is not sent down the full flow by
+  // habit: the root's earlier send to 翰林學士 (viaHanlin, its messageId), or the user's own words asking for it.
+  add(runId, data, { requireRoute = false } = {}) {
     return this.mutate(runId, (run, actor) => {
       // Only the root sets requirements and their acceptance; 中書 splits work inside a plan's 分工表, never into new items.
       if (actor.role !== 'taizi') fail('只有原對話（太子）可以建立工作項目；中書在方案的分工表內拆分子工作，需要獨立項目時以原生 ask 請 root 建立');
       isHead(actor); controlAllowed(run);
       const id = data.id || `W-${String(Object.keys(run.items).length + 1).padStart(3, '0')}`;
       if (run.items[id]) fail('工作項目已存在，不重建');
+      let route = null;
+      if (data.viaHanlin !== undefined) {
+        const op = run.operations[data.viaHanlin];
+        if (!op || op.role !== 'hanlin' || op.actorId !== 'root' || !['accepted', 'settled', 'message-delivered'].includes(op.state)) fail(`viaHanlin ${data.viaHanlin} 不是太子已送達翰林學士的 team send（填 team send 回傳的 messageId）`);
+        const used = Object.values(run.items).find(x => x.route?.viaHanlin === data.viaHanlin);
+        if (used) fail(`viaHanlin ${data.viaHanlin} 已用於 ${used.id}；每次交辦只能轉成一個工作項目`);
+        route = { viaHanlin: data.viaHanlin };
+      } else if (data.userQuote !== undefined) route = { userQuote: text(data.userQuote, 'userQuote') };
+      else if (requireRoute) fail('work add 必須帶 viaHanlin 或 userQuote：先以 team send 交翰林學士，它回報「需走完整流程」後，把那次 team send 回傳的 messageId 填入 viaHanlin；使用者明確要求走完整流程時，把原話填入 userQuote');
       const item = { id, title: text(data.title, 'title'), requirement: text(data.requirement, 'requirement'), createdBy: actor.id, generation: 1, revision: 0,
         reads: safeRanges(data.reads || ['*'], 'reads'), extraReads: extraReadList(data.extraReads), writes: safeRanges(data.writes || [], 'writes'), resources: resourceList(data.resources || [], 'resources'),
-        acceptance: list(data.acceptance, 'acceptance'), paused: false, cancelled: false, done: false, plan: null, result: null, authors: [] };
+        acceptance: list(data.acceptance, 'acceptance'), paused: false, cancelled: false, done: false, plan: null, result: null, authors: [], ...(route ? { route } : {}) };
       if (!item.acceptance.length) fail('工作必須有驗收條件');
       run.items[id] = item; return item;
     });
@@ -1389,7 +1407,7 @@ export class Workflow {
   replace(runId, memberId, data, { revive = false, swap = false } = {}) {
     const prepared = this.mutate(runId, (run, actor, db, evidence) => {
       isHead(actor);
-      const target = run.members[memberId];
+      const target = run.members[memberKey(run, memberId)];
       if (!target || target.id === 'root' || !['head', 'executor'].includes(target.position)) fail('找不到可換手的團隊成員');
       if (target.retired) fail('此成員已停用或已被換手');
       if (target.supervisor !== actor.id && !((revive || swap) && actor.id === 'root')) fail('只有此成員的直接上級可以換手');
@@ -1575,7 +1593,7 @@ export class Workflow {
     const prepared = this.mutate(runId, (run, actor, db, evidence) => {
       isHead(actor);
       // A replaced member's duties moved to its replacement, so a message to it goes to whoever holds them now.
-      const requested = run.members[targetId], target = currentHolder(run, targetId), to = target?.id;
+      const key = memberKey(run, targetId), requested = run.members[key], target = currentHolder(run, key), to = target?.id;
       if (!target?.dispatchId) fail('目標成員尚未取得原生 Dispatch');
       if (target.retired) fail('目標成員已停用');
       // The root, as Orca's coordinator, may wake any interrupted member regardless of the business routes.

@@ -42,9 +42,12 @@ edict work add --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --spec-file /
   "reads": ["src"],
   "writes": ["src"],
   "resources": [],
-  "acceptance": ["實際輸出符合需求", "相關測試成功"]
+  "acceptance": ["實際輸出符合需求", "相關測試成功"],
+  "viaHanlin": "<team send 交翰林學士回傳的 messageId>"
 }
 ```
+
+`work add` 必須帶 `viaHanlin` 或 `userQuote`，兩者都沒有時 CLI 拒絕建立：事情先以 `team send` 交翰林學士，它回報「需走完整流程」後，把那次 `team send` 回傳的 `messageId` 填入 `viaHanlin`（每個 messageId 只能用於一個工作項目，且須是太子已送達翰林學士的訊息）；使用者明確要求走完整流程時，改填使用者原話到 `userQuote`。依據記在項目的 `route`。
 
 新項目自動從 generation 1 開始。reads／writes 是專案相對檔案或目錄，可用單獨 `*`，不接受 glob 或越出專案的路徑。resources 是明確互斥資源名稱；方案與委派的 writes 和 resources 必須是需求授權的子集。
 
