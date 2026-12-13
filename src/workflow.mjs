@@ -506,11 +506,15 @@ function reviewStep(run, item) {
   if (item.plan && !approval(run, item)) return '門下審查方案';
   if (!item.result) return '核可或驗收';
   const accepted = run.decisions.findLast(x => x.kind === 'artifact-acceptance' && x.work === item.id && x.generation === item.generation && x.digest === item.result.digest);
-  if (accepted?.verdict !== 'approved') return '刑部驗收成果';
+  if (acceptedByXingbu(item) && accepted?.verdict !== 'approved') return '刑部驗收成果';
   // A rejected closure of the current result goes back to 尚書; a changed result needs a new acceptance anyway.
   const closure = run.decisions.findLast(x => x.kind === 'closure-confirmation' && x.work === item.id && x.generation === item.generation && x.digest === item.result.digest);
   return closure?.verdict === 'rejected' ? '尚書依門下退回意見修正（成果有變更須重新經刑部驗收；只補證據時再交門下確認）' : '門下結案確認';
 }
+// 刑部 accepts what runs or ships (code, assets, executable settings); research, proposals, document wording, commits and
+// recorded decisions are checked by 門下 at closure. 中書 chooses per plan and 門下 approves that choice with the plan.
+const ACCEPTERS = ['xingbu', 'menxia'];
+const acceptedByXingbu = item => (item.plan?.acceptanceBy || 'xingbu') === 'xingbu';
 function designOnly(item) { return !item.writes.length && !item.result; }
 // Members whose latest Dispatch ended without finishing (Orca failed or abandoned it, for example on an Orca restart)
 // while their duty is still open. Nobody else wakes them, so the Run stops there until the root revives them.
@@ -583,7 +587,7 @@ const sortedExtra = values => (values || []).map(x => ({ root: x.root, reads: so
 // Business content of a plan; revision, digest and author are bookkeeping, and list order carries no meaning.
 function planContent(plan) {
   // reads and extraReads are declarations, so they are not part of what 門下 approves.
-  return JSON.stringify([plan.description, sorted(plan.writes), sorted(plan.resources), sorted(plan.acceptance), sorted(plan.dependencies)]);
+  return JSON.stringify([plan.description, sorted(plan.writes), sorted(plan.resources), sorted(plan.acceptance), sorted(plan.dependencies), plan.acceptanceBy || 'xingbu']);
 }
 function evidence(paths) {
   const names = list(paths, 'evidence');
@@ -1240,7 +1244,9 @@ export class Workflow {
       generationFor(item, data.generation);
       const plan = { description: text(data.description, 'description'), reads: safeRanges(data.reads || item.reads, 'reads'),
         extraReads: data.extraReads === undefined ? item.extraReads || [] : extraReadList(data.extraReads), writes: safeRanges(data.writes || [], 'writes'),
-        resources: resourceList(data.resources || [], 'resources'), acceptance: list(data.acceptance || item.acceptance, 'acceptance'), dependencies: list(data.dependencies || [], 'dependencies'), author: actor.id };
+        resources: resourceList(data.resources || [], 'resources'), acceptance: list(data.acceptance || item.acceptance, 'acceptance'), dependencies: list(data.dependencies || [], 'dependencies'),
+        acceptanceBy: data.acceptanceBy ?? 'xingbu', author: actor.id };
+      if (!ACCEPTERS.includes(plan.acceptanceBy)) fail('acceptanceBy 必須為 xingbu（刑部驗收程式、素材或會被執行的設定）或 menxia（研究、方案、文件、commit、登記決定，由門下結案時核對）');
       // reads and extraReads are declarations, never passed to Orca or the agent; only writes and resources are bounded.
       if (!subset(plan.writes, item.writes) || !resourceSubset(plan.resources, item.resources)) fail('方案超出需求授權範圍（writes 或 resources）');
       // The requirement's acceptance is fixed: a plan may add conditions but never drop or reword one; only root's
@@ -1288,7 +1294,7 @@ export class Workflow {
         } else {
           if (!item.result || data.digest !== item.result.digest || !validEvidence(item.result.files) || !approval(run, item) || !deliveryComplete(run, item)) fail('缺少有效方案、完整交付或成果');
           const accepted = run.decisions.findLast(x => x.kind === 'artifact-acceptance' && x.work === work && x.generation === item.generation && x.digest === item.result.digest);
-          if (!accepted || accepted.verdict !== 'approved' || outstanding(run, item).some(x => x.writes.length || x.position === 'executor')) fail('獨立驗收或在途工作尚未收斂');
+          if (acceptedByXingbu(item) && accepted?.verdict !== 'approved' || outstanding(run, item).some(x => x.writes.length || x.position === 'executor')) fail('獨立驗收或在途工作尚未收斂');
         }
         if (data.verdict === 'approved') item.done = true;
       } else fail('未知審查種類');
