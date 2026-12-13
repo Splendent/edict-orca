@@ -1717,7 +1717,11 @@ export class Workflow {
       if (!original.relayAttempt && original.state === 'owner-required') {
         const current = this.run(runId), holder = currentHolder(current, original.to);
         const last = holder && Object.values(current.operations).filter(x => x.memberId === holder.id && x.dispatchId).sort((a, b) => a.sequence - b.sequence).at(-1);
-        if (holder && (current.messages.find(x => x.id === last?.id)?.notSent || interruptedMembers(current).some(x => x.member.id === holder.id))) continue;
+        // Wait for the relay's own revive only while it still has one to make; once those are used up nobody else
+        // wakes the member, so the forward goes now and reopens it, as a manual team forward would.
+        const marks = current.relayMarks || {}, cut = holder && interruptedMembers(current).find(x => x.member.id === holder.id);
+        const reviving = cut && !marks[`revive:human:${cut.operation.dispatchId}`] && !marks[`revive:${cut.wakeFailed ? 'replace' : 'wake'}:${holder.id}`];
+        if (holder && (current.messages.find(x => x.id === last?.id)?.notSent || reviving)) continue;
         // An ended member waiting for its swap would be reopened with the old settings; the replacement gets it instead.
         if (holder?.swap && !holder.swap.finishedAt && !holder.swap.refused && !busy(current, holder)) continue;
         attempted = true;
@@ -2299,8 +2303,12 @@ export class Workflow {
     const run = this.run(runId);
     const order = x => x.member.position === 'head' ? 0 : 1;
     const members = interruptedMembers(run).filter(x => !only || only.includes(x.member.id)).sort((a, b) => order(a) - order(b)).map(({ member, operation, wakeFailed }) => {
-      const item = operation.work ? run.items[operation.work] : null;
-      const row = { memberId: member.id, role: member.role, position: member.position, work: operation.work || null, dispatchId: operation.dispatchId,
+      // A head serves the whole Run: an item closed or paused since it was cut off no longer frames its wake-up, and
+      // naming it would make the wake-up refused, leaving the head asleep with messages waiting for it.
+      const closed = x => x && (x.done || x.cancelled || x.paused);
+      const work = operation.work && !(member.position === 'head' && closed(run.items[operation.work])) ? operation.work : undefined;
+      const item = work ? run.items[work] : null;
+      const row = { memberId: member.id, role: member.role, position: member.position, work: work || null, dispatchId: operation.dispatchId,
         nativeState: operation.interrupted.state, stage: operation.interrupted.stage };
       const replace = () => {
         const started = this.replace(runId, member.id, { spec: reviveNotice(this.run(runId), member, operation, true), generation: item?.generation }, { revive: true });
@@ -2314,7 +2322,7 @@ export class Workflow {
       };
       try {
         if (wakeFailed) return markCarried(replace());
-        const sent = this.message(runId, member.id, operation.work || undefined, reviveNotice(run, member, operation, false), undefined, item?.generation, 'revive');
+        const sent = this.message(runId, member.id, work, reviveNotice(run, member, operation, false), undefined, item?.generation, 'revive');
         return markCarried({ ...row, action: 'wake', state: sent.state, carrier: sent.id || null, ...(sent.startUnverified ? { startUnverified: sent.startUnverified } : {}) });
       } catch (error) {
         // Orca refused the wake-up with no effect: the same member cannot be reopened, so hand its duty to a new one now.

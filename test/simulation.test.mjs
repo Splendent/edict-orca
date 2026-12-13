@@ -410,3 +410,24 @@ test('an interrupted notice that Orca fails to deliver is sent again next round'
   await s.relayRound();
   assert.equal(orca.inbox.filter(x => /派工中斷：bingbu/.test(x.body)).length, 1);
 });
+
+test('a head cut off on an item cancelled since is woken without it, and a forward waits only while the relay still revives', async t => {
+  const s = world(t), { w, runId, orca } = s;
+  const { bingbu } = midTurnRestart(s, { executor: false });
+  w.add(runId, { id: 'W-002', title: 'next', requirement: 'Next', reads: ['src'], writes: [], acceptance: ['works'] });
+  w.control(runId, 'cancel', 'W-001');
+  // The wake-up no longer names the cancelled item, so it is not refused.
+  await s.relayRound();
+  const revived = orca.inbox.find(x => /已自動恢復/.test(x.body));
+  assert.match(revived?.body ?? '', /bingbu（Dispatch/, orca.inbox.map(x => x.body).join(' | '));
+  // A head cut off with its automatic revive used up: a peer message refused meanwhile is forwarded, not held for it.
+  const heads = Object.values(w.run(runId).members), zhongshu = heads.find(x => x.role === 'zhongshu').id, menxia = heads.find(x => x.role === 'menxia').id;
+  s.root(); w.message(runId, zhongshu, undefined, 'Look at W-002');
+  orca.restart(); s.root(); w.sync(runId);
+  w.claimMark(runId, `revive:wake:${zhongshu}`);
+  s.as(menxia);
+  const sent = w.message(runId, zhongshu, undefined, 'Status?');
+  assert.equal(sent.state, 'owner-required');
+  await s.relayRound();
+  assert.equal(w.run(runId).messages.find(x => x.forwardOf === sent.messageId)?.state, 'delivered');
+});
