@@ -2510,9 +2510,13 @@ test('open items with nothing in flight and no change since the last check count
 test('while the user rests or a question to the user is open, taijian sends nothing and logs why', t => {
   const f = relayFixture(t), check = () => f.w.remind('run-test', { interval: 0 });
   f.root();
-  f.w.remindRest('run-test', true);
+  assert.equal(f.w.remindRest('run-test', true).released, undefined);
   assert.equal(check(), null); assert.equal(check(), null);
-  f.w.remindRest('run-test', false);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /使用者休息中（剛剛開始）/);
+  assert.match(f.w.sync('run-test').resting.note, /remind back/);
+  assert.deepEqual(f.w.remindRest('run-test', false), { resting: null, released: true, tellUser: '已解除休息模式，太監恢復提醒' });
+  assert.equal(f.w.remindRest('run-test', false).released, undefined);
+  assert.equal(f.w.sync('run-test').resting, null);
   assert.equal(check(), null);
   assert.ok(check());
   const plan = path.join(f.project, 'plan.md'); fs.writeFileSync(plan, 'A or B');

@@ -2040,14 +2040,15 @@ export class Workflow {
       return removed;
     });
   }
-  // The user stepped away: reminders then go out only when something moved, so an idle Run does not wake the root.
+  // The user stepped away: the 太監 sends nothing until the root records the user's next message with back.
   remindRest(runId, rest) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以設定太監提醒');
       const at = new Date().toISOString();
+      const released = !rest && !!run.resting;
       run.resting = rest ? { at } : null;
       run.history.push({ action: rest ? 'reminder-rest' : 'reminder-back', sequence: ++db.sequence, actor: actor.id, at });
-      return { resting: run.resting };
+      return { resting: run.resting, ...(released ? { released: true, tellUser: '已解除休息模式，太監恢復提醒' } : {}) };
     });
   }
   // A question the root put to the user: the 太監 stays quiet until the answer is recorded, so the root is not woken to ask again.
@@ -2179,7 +2180,8 @@ export class Workflow {
     const presentations = Object.values(snapshot.members).filter(member => member.dispatchId).map(member =>
       member.presentation?.state === 'applied' && member.presentation.dispatchId === member.dispatchId && member.presentation.label === memberSummary(snapshot, member).label
         ? member.presentation : this.present(runId, member.id));
-    return { ...this.show(runId), stops, ...(restored.length ? { restored } : {}), presentations, relay: relayStatus(runId) };
+    return { ...this.show(runId), stops, ...(restored.length ? { restored } : {}), presentations, relay: relayStatus(runId),
+      ...(snapshot.resting ? { resting: { ...snapshot.resting, note: '使用者休息中：使用者傳任何訊息時先執行 remind back，並告知已解除休息模式' } } : {}) };
   }
   // Moves the bulky payloads of closed-item records to EDICT_HOME/archive/<RunID>.jsonl (full records, appended and
   // flushed before the state changes) and keeps in the state file what later steps read: IDs, states, results, the

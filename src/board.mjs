@@ -96,6 +96,7 @@ export function renderBoard(runs, { now = Date.now(), all = false } = {}) {
       `主軸：${run.objective || '（未記錄目標）'}`,
       `太子：${rootActivity(run)}${action ? `｜最後動作 ${action.action}${action.work ? ` ${action.work}` : ''}（${age(action.at, now)}）` : ''}`,
       `太監：${run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查'}｜上次寄信 ${run.taijian ? `${age(run.taijian.at, now)}${run.taijian.delivered ? '' : '（未送達）'}` : '無'}｜額外提醒 ${run.reminders} 則`,
+      ...(run.resting ? [`使用者休息中（${age(run.resting.at, now)}開始）：使用者傳任何訊息時先執行 remind back，並告知已解除休息模式`] : []),
       ...(run.userQuestion ? [`待使用者回答（${age(run.userQuestion.at, now)}提出）：${run.userQuestion.question}`] : []),
       '',
       table(['官員', '工作', '目前任務', '狀態', '最後觀測', '成員'], rows),
