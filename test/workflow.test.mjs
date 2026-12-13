@@ -43,7 +43,7 @@ function fixture(t) {
     stop(dispatchId) { this.rows.find(x => x.dispatchId === dispatchId).state = 'stopped'; return { dispatchId, state: 'stopped' }; },
     send(runId, dispatchId, body, requestId) { this.calls.push({ dispatchId, body, requestId }); // Orca gives every delivered message its own ID.
       return { messageId: `message-${this.calls.length}` }; },
-    remind(runId, body, requestId) { this.calls.push({ remind: body, requestId }); return { messageId: 'reminder-test' }; },
+    remind(runId, body, requestId, subject) { this.calls.push({ remind: body, requestId, subject }); return { messageId: 'reminder-test' }; },
     mailbox: [], mailboxComplete: true,
     inbox(runId, handle) { return { messages: this.mailbox.filter(x => x.to_handle === handle), complete: this.mailboxComplete }; },
   };
@@ -679,6 +679,7 @@ test('relay clears a matching draft by default and alerts the root once for a st
   assert.deepEqual(sent, [started.member.dispatchId]);
   // The other inbox notice is the launch noticing that no relay had run yet.
   assert.equal(f.runtime.calls.filter(call => call.remind && !/relay 沒有在執行/.test(call.remind)).length, 1);
+  assert.ok(f.runtime.calls.filter(call => call.remind).every(call => call.subject === 'relay 警示'));
 });
 
 test('stalls reports a live agent idle past the threshold with no in-flight work it launched, and relay alerts once', async t => {

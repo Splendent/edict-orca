@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { NativeRuntime } from '../src/native.mjs';
+import { NativeRuntime, remindArgs } from '../src/native.mjs';
 
 // DTOs follow Orca 1.4.249 --json --full result shapes. No native work runs here.
 function runtime(...responses) {
@@ -346,4 +346,10 @@ test('a failed reveal still returns to its caller and never creates another work
   assert.throws(() => native.rename(runId, 'ctx-example', 'title'), /未確認代理分頁/);
   assert.equal(calls.at(-1).args.at(-1), 'term_caller');
   assert.equal(calls.some(x => x.args[1] === 'worker-start' || x.args[1] === 'rename'), false);
+});
+
+test('taijian reminders and relay alerts reach the coordinator under their own subjects', () => {
+  const subject = args => args[args.indexOf('--subject') + 1];
+  assert.equal(subject(remindArgs('run-1', 'body', 'req')), '太監提醒');
+  assert.equal(subject(remindArgs('run-1', 'body', 'req', 'relay 警示')), 'relay 警示');
 });

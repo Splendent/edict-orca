@@ -2126,7 +2126,8 @@ export class Workflow {
   }
   // Sends one notice to the coordinator inbox. Delivery failure is returned, not retried.
   alert(runId, body) {
-    try { return { delivered: true, body, ...this.runtime.remind(runId, body, randomUUID()) }; }
+    // Its own subject, so the root does not take a relay alert for a 太監 reminder.
+    try { return { delivered: true, body, ...this.runtime.remind(runId, body, randomUUID(), 'relay 警示') }; }
     catch (error) { return { delivered: false, body, error: error.message, code: error.code ?? null }; }
   }
   // Each interval the 太監 checks the Run and logs the result (relay/<run>.taijian.jsonl). It writes to the coordinator

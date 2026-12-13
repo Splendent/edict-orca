@@ -19,8 +19,8 @@ export function sendArgs(runId, dispatchId, body, requestId, type, interrupt = f
   return ['orchestration', 'send', '--run', runId, '--to', `dispatch:${dispatchId}`, '--subject', HANDOFF_SUBJECT, ...(type ? ['--type', type] : []), ...(interrupt ? ['--interrupt'] : []), '--body', body, '--retry-request', requestId];
 }
 // A reminder goes to the Run's coordinator inbox (run:<id>), not to a Dispatch.
-export function remindArgs(runId, body, requestId) {
-  return ['orchestration', 'send', '--run', runId, '--to', `run:${runId}`, '--subject', '太監提醒', '--type', 'status', '--body', body, '--retry-request', requestId];
+export function remindArgs(runId, body, requestId, subject = '太監提醒') {
+  return ['orchestration', 'send', '--run', runId, '--to', `run:${runId}`, '--subject', subject, '--type', 'status', '--body', body, '--retry-request', requestId];
 }
 export function startArgs(runId, settings, options, requestId) {
   const args = ['orchestration', 'worker-start', '--run', runId, '--spec-file', '-', '--worktree', options.worktree || 'current', '--agent', settings.agent, '--task-title', options.title, '--retry-request', requestId];
@@ -285,8 +285,8 @@ export class NativeRuntime {
     if (!Object.hasOwn(data, 'runId') && data.message?.run_id) normalized.runId = data.message.run_id;
     return normalized;
   }
-  remind(runId, body, requestId) {
-    const data = this.call(remindArgs(runId, body, requestId));
+  remind(runId, body, requestId, subject) {
+    const data = this.call(remindArgs(runId, body, requestId, subject));
     return { messageId: data?.messageId ?? data?.message?.id ?? null };
   }
   stop(dispatchId, requestId) {
