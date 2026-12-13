@@ -2455,34 +2455,66 @@ test('taijian reminders are root-only, persisted and visible in work show', t =>
   assert.deepEqual(f.w.run('run-test').history.filter(x => x.action.startsWith('reminder-')).map(x => x.action), ['reminder-add', 'reminder-remove']);
 });
 
-test('taijian stops reminding once every item is done or cancelled; the root own reminders go out once more, then only on change', t => {
-  const f = relayFixture(t);
+test('taijian checks every interval and writes to the root only when the same matter is still waiting at the next check', t => {
+  const f = relayFixture(t), check = () => f.w.remind('run-test', { interval: 0 });
   f.root();
-  assert.ok(f.w.remind('run-test', { interval: 0 }));
+  f.w.remindAdd('run-test', 'Keep the VFX rules');
+  // First seen: the owner-required message may still be forwarded, so nothing is sent.
+  assert.equal(check(), null);
+  const sent = check();
+  assert.match(sent.body, /卡住（上次檢查至今沒有進展）：\n- 訊息 .* 需要原對話轉送.*（已 \d+ 分鐘）/);
+  assert.match(sent.body, /額外提醒：\n- Keep the VFX rules/);
+  // The same stuck matter is not sent again.
+  assert.equal(check(), null);
   f.w.dismiss('run-test', f.first.messageId, 'not needed');
   f.w.control('run-test', 'cancel', 'W-001');
-  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
-  f.w.remindAdd('run-test', 'Tell the user the result');
-  assert.ok(f.w.remind('run-test', { interval: 0 }));
-  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
-  f.w.remindAdd('run-test', 'Keep the VFX rules');
-  assert.ok(f.w.remind('run-test', { interval: 0 }));
-  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
+  assert.equal(check(), null);
+  assert.equal(check(), null);
+  const log = f.w.checks('run-test');
+  assert.deepEqual(log.map(x => [x.result, x.sent]), [['quiet', false], ['stuck', true], ['stuck', false], ['quiet', false], ['quiet', false]]);
+  assert.equal(f.runtime.calls.filter(x => /^太監提醒/.test(x.remind || '')).length, 1);
+  const board = renderBoard(workflowBoard(f.w.session, 'run-test'));
+  assert.match(board, /太監：剛剛檢查：沒有卡住的事｜上次寄信 剛剛/);
+  f.as(f.zhongshu);
+  assert.throws(() => f.w.checks('run-test'), /只有原對話 owner/);
 });
 
-test('while the user rests, taijian reminds only when progress changed', t => {
-  const f = relayFixture(t);
+test('open items with nothing in flight and no change since the last check count as stuck', t => {
+  const f = fixture(t), check = () => f.w.remind('run-test', { interval: 0 });
+  f.runtime.rows.forEach(x => { x.state = 'succeeded'; });
+  f.root(); f.w.sync('run-test');
+  assert.equal(check(), null);
+  assert.match(check().body, /沒有執行中的工作也沒有待處理事項，但仍有未完成項目/);
+  assert.equal(check(), null);
+  // Any state change is progress.
+  f.add('W-002');
+  assert.equal(check(), null);
+  assert.equal(f.w.checks('run-test').at(-1).result, 'quiet');
+});
+
+test('while the user rests or a question to the user is open, taijian sends nothing and logs why', t => {
+  const f = relayFixture(t), check = () => f.w.remind('run-test', { interval: 0 });
   f.root();
-  assert.ok(f.w.remind('run-test', { interval: 0 }));
   f.w.remindRest('run-test', true);
-  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
-  f.w.dismiss('run-test', f.first.messageId, 'not needed');
-  assert.ok(f.w.remind('run-test', { interval: 0 }));
-  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
+  assert.equal(check(), null); assert.equal(check(), null);
   f.w.remindRest('run-test', false);
-  assert.ok(f.w.remind('run-test', { interval: 0 }));
+  assert.equal(check(), null);
+  assert.ok(check());
+  const plan = path.join(f.project, 'plan.md'); fs.writeFileSync(plan, 'A or B');
+  assert.throws(() => f.w.remindAsk('run-test', 'A or B?', path.join(f.project, 'missing.md')), /找不到方案檔/);
+  f.w.remindAsk('run-test', 'A or B?', plan);
+  f.w.dismiss('run-test', f.first.messageId, 'not needed');
+  assert.equal(check(), null); assert.equal(check(), null);
+  assert.deepEqual(f.w.checks('run-test', 2).map(x => x.reason), ['等待使用者回答問題', '等待使用者回答問題']);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（剛剛提出）：A or B\?/);
+  const answered = f.w.remindAnswer('run-test', 'B');
+  assert.equal(answered.answer, 'B');
+  assert.equal(f.w.run('run-test').userQuestion, null);
+  assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer').userQuote, 'B');
+  assert.throws(() => f.w.remindAnswer('run-test', 'B'), /沒有等待使用者回答的問題/);
   f.as(f.zhongshu);
   assert.throws(() => f.w.remindRest('run-test', true), /只有目前協調此 Run 的對話/);
+  assert.throws(() => f.w.remindAsk('run-test', 'x'), /只有目前協調此 Run 的對話/);
 });
 
 test('taijian stays quiet while the Run or every open item is paused, and reminds again after resume', t => {
@@ -2494,6 +2526,7 @@ test('taijian stays quiet while the Run or every open item is paused, and remind
   f.w.control('run-test', 'pause', 'W-001');
   assert.equal(f.w.remind('run-test', { interval: 0 }), null);
   f.w.control('run-test', 'resume', 'W-001');
+  assert.equal(f.w.remind('run-test', { interval: 0 }), null);
   assert.ok(f.w.remind('run-test', { interval: 0 }));
 });
 
@@ -2512,9 +2545,14 @@ test('taijian lists the objective, items awaiting the root and extra reminders',
   assert.throws(() => f.w.taijian('run-test'), /只有原對話 owner/);
 });
 
-test('relay sends taijian reminders on its own cadence and records the last one in the Run', async t => {
+test('relay checks on its own cadence, sends a stuck matter and records the last send in the Run', async t => {
   const f = relayFixture(t), output = [];
   // The fixture's native send keeps refusing, so the message stays owner-required across rounds.
+  await runRelay(f.w, 'run-test', { once: true, remindInterval: 30, output: row => output.push(row) });
+  // The first check only notes what waits; backdate it so the next round is due and finds the same matter.
+  assert.equal(output.filter(x => x.type === 'reminder').length, 0);
+  const logFile = path.join(process.env.EDICT_HOME, 'relay', 'run-test.taijian.jsonl');
+  fs.writeFileSync(logFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(logFile, 'utf8')), at: new Date(Date.now() - 3_600_000).toISOString() }) + '\n');
   await runRelay(f.w, 'run-test', { once: true, remindInterval: 30, output: row => output.push(row) });
   const reminders = output.filter(x => x.type === 'reminder');
   assert.equal(reminders.length, 1);

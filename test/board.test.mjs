@@ -42,15 +42,17 @@ test('board lists heads and in-flight executors, counts finished members, and sh
   const tree = run({ items: [{ id: 'W-001', title: '實作功能', status: 'WIP', generation: 1 }],
     pending: { ownerRequired: [{ messageId: 'm1' }], unknown: [], inFlight: [{}] },
     taijian: { at: '2026-01-01T00:05:00.000Z', delivered: true }, reminders: 2,
+    check: { at: '2026-01-01T00:08:00.000Z', result: 'stuck', stuck: [{ key: 'owner:m1', minutes: 32 }], sent: false },
+    userQuestion: { at: '2026-01-01T00:04:00.000Z', question: '要用 A 還是 B？' },
     lastRootAction: { action: 'pause', work: 'W-001', at: '2026-01-01T00:09:30.000Z' } });
   tree.hierarchy[0].children = [node({ children: [
     node({ memberId: 'bbbbbbbb-1111', role: 'bingbu', position: 'executor', title: '兵部郎中', assignment: '寫入檔案', work: 'W-001', operationState: 'accepted', workerState: 'ready', observedAt: '2026-01-01T00:07:00.000Z', outstanding: ['accepted'] }),
     node({ memberId: 'cccccccc-2222', role: 'bingbu', position: 'executor', title: '兵部郎中', assignment: '已完成的子工作', work: 'W-001' }),
   ] }), node({ memberId: 'dddddddd-3333', title: '侍中', retired: true })];
   const text = renderBoard([tree], { now });
-  assert.match(text, /^Edict 狀態｜Run run-test｜進行中\n主軸：完成測試目標\n太子：待處理：1 則訊息待轉送｜最後動作 pause W-001（剛剛）\n太監：上次提醒 5 分鐘前｜額外提醒 2 則\n/);
+  assert.match(text, /^Edict 狀態｜Run run-test｜進行中\n主軸：完成測試目標\n太子：待處理：1 則訊息待轉送｜最後動作 pause W-001（剛剛）\n太監：2 分鐘前檢查：卡住 owner:m1 32 分鐘，同一批已提醒過｜上次寄信 5 分鐘前｜額外提醒 2 則\n待使用者回答（6 分鐘前提出）：要用 A 還是 B？\n/);
   // Column widths by hand: 11 (-- 兵部郎中), 5 (W-001), 22 (待處理：1 則訊息待轉送), 20 (待命（上一輪已結束）), 9 (10 分鐘前), 8.
-  const lines = text.split('\n'), pad = count => ' '.repeat(count);
+  const lines = text.split('\n').filter(x => !x.startsWith('待使用者回答')), pad = count => ' '.repeat(count);
   assert.equal(lines[5], `| 官員${pad(7)} | 工作${pad(1)} | 目前任務${pad(14)} | 狀態${pad(16)} | 最後觀測${pad(1)} | 成員${pad(4)} |`);
   assert.equal(lines[7], `| 太子${pad(7)} | -${pad(4)} | 待處理：1 則訊息待轉送 | 進行中${pad(14)} | 剛剛${pad(5)} | root${pad(4)} |`);
   assert.equal(lines[8], `| - 中書令${pad(3)} | -${pad(4)} | 協調與交接${pad(12)} | 待命（上一輪已結束） | 10 分鐘前 | aaaaaaaa |`);
@@ -83,7 +85,7 @@ test('board reports an unobserved member, an undelivered reminder and the empty 
   tree.hierarchy[0].children = [node({ operationState: 'submitted', workerState: null, observedAt: null, outstanding: undefined })];
   const text = renderBoard([tree], { now });
   assert.match(text, /派工送出中 +\| 未觀測/);
-  assert.match(text, /太監：上次提醒 10 分鐘前（未送達）/);
+  assert.match(text, /太監：尚未檢查｜上次寄信 10 分鐘前（未送達）/);
   assert.match(text, /工作項目：（尚無）/);
   assert.match(renderBoard([]), /沒有可顯示的 Run/);
 });
