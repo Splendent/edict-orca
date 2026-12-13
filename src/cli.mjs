@@ -388,7 +388,7 @@ export async function main(argv) {
   }
   if (command === 'work') {
     if (sub === 'show') { print(workflow.show(options.run, options.work, { full: options.full === true })); return 0; }
-    if (sub === 'add') { print(workflow.add(options.run, input())); return 0; }
+    if (sub === 'add') { print(workflow.add(options.run, input(), { requireRoute: true })); return 0; }
     if (sub === 'plan') {
       if (!options.work) throw new Error('必須指定 --work');
       print(workflow.plan(options.run, options.work, input())); return 0;

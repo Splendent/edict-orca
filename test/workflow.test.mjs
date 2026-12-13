@@ -1596,7 +1596,18 @@ test('翰林學士 takes the root errands straight, edits at most three claimed 
   const hanlin = f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'Wait for errands from the root' }).member;
   assert.equal(hanlin.title, '翰林學士');
   assert.throws(() => f.w.launch('run-test', 'hanlin', 'head', 'W-001', { spec: 'x', generation: 1 }), /翰林學士不處理工作項目/);
-  f.w.message('run-test', hanlin.id, undefined, 'Check what src/a.txt says and fix its typo');
+  assert.throws(() => f.w.message('run-test', 'ffffffff', undefined, 'x'), /找不到成員 ffffffff/);
+  assert.throws(() => f.w.message('run-test', hanlin.id.slice(0, 4), undefined, 'x'), /找不到成員/);
+  // The board's member column shows 8 characters; that prefix reaches the member.
+  const errand = f.w.message('run-test', hanlin.id.slice(0, 8), undefined, 'Check what src/a.txt says and fix its typo');
+  assert.equal(errand.state, 'delivered');
+  // The root's CLI path: an item names the errand 翰林學士 sent back, or the user's words.
+  const item = (id, extra) => f.w.add('run-test', { id, title: id, requirement: 'x', acceptance: ['x'], ...extra }, { requireRoute: true });
+  assert.throws(() => item('W-R1'), /必須帶 viaHanlin 或 userQuote/);
+  assert.throws(() => item('W-R1', { viaHanlin: f.started?.operation?.id ?? 'nope' }), /不是太子已送達翰林學士/);
+  assert.deepEqual(item('W-R1', { viaHanlin: errand.id }).route, { viaHanlin: errand.id });
+  assert.throws(() => item('W-R2', { viaHanlin: errand.id }), /已用於 W-R1/);
+  assert.deepEqual(item('W-R2', { userQuote: '這個走完整流程' }).route, { userQuote: '這個走完整流程' });
   f.as(hanlin);
   assert.throws(() => f.w.hanlinClaim('run-test', ['src']), /最多改 3 個檔案，不接受目錄/);
   assert.throws(() => f.w.hanlinClaim('run-test', ['src/a.txt', 'src/b.txt', 'src/c.txt', 'src/d.txt']), /最多改 3 個檔案/);
@@ -2510,9 +2521,13 @@ test('open items with nothing in flight and no change since the last check count
 test('while the user rests or a question to the user is open, taijian sends nothing and logs why', t => {
   const f = relayFixture(t), check = () => f.w.remind('run-test', { interval: 0 });
   f.root();
-  f.w.remindRest('run-test', true);
+  assert.equal(f.w.remindRest('run-test', true).released, undefined);
   assert.equal(check(), null); assert.equal(check(), null);
-  f.w.remindRest('run-test', false);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /使用者休息中（剛剛開始）/);
+  assert.match(f.w.sync('run-test').resting.note, /remind back/);
+  assert.deepEqual(f.w.remindRest('run-test', false), { resting: null, released: true, tellUser: '已解除休息模式，太監恢復提醒' });
+  assert.equal(f.w.remindRest('run-test', false).released, undefined);
+  assert.equal(f.w.sync('run-test').resting, null);
   assert.equal(check(), null);
   assert.ok(check());
   const plan = path.join(f.project, 'plan.md'); fs.writeFileSync(plan, 'A or B');
