@@ -1250,6 +1250,34 @@ test('native-bound head hierarchy completes plan, independent acceptance and Men
   assert.throws(() => f.w.message('run-test', started.member.id, 'W-001', 'Run more code', undefined, 1, 'report'), /只能送既有頭領/);
 });
 
+test('a plan whose acceptance is left to 門下 closes without 刑部; switching it needs a new approval', t => {
+  const f = fixture(t);
+  f.as(f.zhongshu);
+  assert.throws(() => f.w.plan('run-test', 'W-001', { generation: 1, description: 'Write src/result.txt', reads: ['src'], writes: ['src'], acceptance: ['Check actual output'], acceptanceBy: 'nobody' }), /acceptanceBy 必須為 xingbu/);
+  const plan = f.w.plan('run-test', 'W-001', { generation: 1, description: 'Write src/result.txt', reads: ['src'], writes: ['src'], acceptance: ['Check actual output'], acceptanceBy: 'menxia' });
+  assert.equal(plan.revision, f.proposal.revision + 1);
+  f.as(f.menxia); f.approve(plan.digest);
+  f.as(f.bingbu); const started = f.launch();
+  const file = path.join(f.project, 'src/result.txt'); fs.writeFileSync(file, 'delivered');
+  f.as(started.member); const result = f.w.result('run-test', started.operation.id, { files: [file] }).result;
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  assert.match(f.w.taijian('run-test').attention.find(x => x.key === 'review:W-001').text, /等待門下結案確認$/);
+  f.as(f.menxia); f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'approved', evidence: [f.proof] });
+  assert.equal(f.w.show('run-test').items[0].status, 'Done');
+});
+
+test('a plan without acceptanceBy still needs 刑部 before closure', t => {
+  const f = fixture(t), started = f.launch();
+  const file = path.join(f.project, 'src/result.txt'); fs.writeFileSync(file, 'delivered');
+  f.as(started.member); const result = f.w.result('run-test', started.operation.id, { files: [file] }).result;
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  assert.equal(f.w.run('run-test').items['W-001'].plan.acceptanceBy, 'xingbu');
+  f.as(f.menxia);
+  assert.throws(() => f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'approved', evidence: [f.proof] }), /獨立驗收或在途工作尚未收斂/);
+});
+
 test('unknown native caller, executor delegation and cross-department heads are rejected without mutations', t => {
   const f = fixture(t); const calls = f.runtime.calls.length;
   f.runtime.actor = { owner: false, dispatchId: 'forged' };
