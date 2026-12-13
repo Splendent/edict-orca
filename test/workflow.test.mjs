@@ -1250,6 +1250,23 @@ test('native-bound head hierarchy completes plan, independent acceptance and Men
   assert.throws(() => f.w.message('run-test', started.member.id, 'W-001', 'Run more code', undefined, 1, 'report'), /只能送既有頭領/);
 });
 
+test('an item with one part delivered and another still being written stays WIP, not awaiting 刑部', t => {
+  const f = fixture(t);
+  const first = f.launch(undefined, { writes: ['src/a.txt'] }), second = f.launch(undefined, { writes: ['src/b.txt'] });
+  const file = path.join(f.project, 'src/a.txt'); fs.writeFileSync(file, 'part one');
+  f.as(first.member); f.w.result('run-test', first.operation.id, { files: [file] });
+  f.runtime.rows.find(x => x.dispatchId === first.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  assert.equal(f.w.show('run-test').items[0].status, 'WIP');
+  assert.equal(f.w.taijian('run-test').attention.some(x => x.key === 'review:W-001'), false);
+  f.as(second.member); const other = path.join(f.project, 'src/b.txt'); fs.writeFileSync(other, 'part two');
+  f.w.result('run-test', second.operation.id, { files: [other] });
+  f.runtime.rows.find(x => x.dispatchId === second.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  assert.equal(f.w.show('run-test').items[0].status, 'Review');
+  assert.match(f.w.taijian('run-test').attention.find(x => x.key === 'review:W-001').text, /等待刑部驗收成果/);
+});
+
 test('a plan whose acceptance is left to 門下 closes without 刑部; switching it needs a new approval', t => {
   const f = fixture(t);
   f.as(f.zhongshu);
@@ -2736,7 +2753,8 @@ test('taijian names the next step of a Review item and, once repeated, how to dr
   const f = fixture(t), started = f.launch();
   const file = path.join(f.project, 'src', 'result.txt'); fs.writeFileSync(file, 'done');
   f.as(started.member); f.w.result('run-test', started.operation.id, { files: [file] });
-  f.root();
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
   const first = f.w.remind('run-test', { force: true });
   const line = first.attention.find(x => x.key === 'review:W-001').text;
   assert.match(line, /等待刑部驗收成果$/);

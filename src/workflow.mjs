@@ -502,9 +502,13 @@ function roleIs(actor, ...roles) { if (!roles.includes(actor.role)) fail(`此操
 function isHead(actor) { if (actor.position !== 'head' && actor.position !== 'coordinator') fail('執行代理沒有派工權'); }
 // Planning-only work: the requirement authorizes no writes and nothing was delivered, so the approved plan is the result.
 // The step a Review item waits on, in the order closure requires them.
+// A part delivered while other parts are still being written is not ready for acceptance yet.
+const implementing = (run, item) => outstanding(run, item).filter(x => x.position === 'executor' && x.phase === 'implementation');
 function reviewStep(run, item) {
   if (item.plan && !approval(run, item)) return '門下審查方案';
   if (!item.result) return '核可或驗收';
+  const open = implementing(run, item).length;
+  if (open) return `部門實作（${open} 項子工作還在進行）`;
   const accepted = run.decisions.findLast(x => x.kind === 'artifact-acceptance' && x.work === item.id && x.generation === item.generation && x.digest === item.result.digest);
   if (acceptedByXingbu(item) && accepted?.verdict !== 'approved') return '刑部驗收成果';
   // A rejected closure of the current result goes back to 尚書; a changed result needs a new acceptance anyway.
@@ -2494,7 +2498,7 @@ export class Workflow {
   view(run) {
     const items = Object.values(run.items).map(item => { const blockers = acceptanceBlockers(run, item); return { ...item,
       // A result that can never pass acceptance as it stands is Blocked, with the reason, rather than awaiting review.
-      status: item.done ? 'Done' : item.cancelled || item.paused || run.paused || run.cancelled || blockers.length ? 'Blocked' : item.result || item.plan && !approval(run, item) ? 'Review' : outstanding(run, item).length ? 'WIP' : 'Todo',
+      status: item.done ? 'Done' : item.cancelled || item.paused || run.paused || run.cancelled || blockers.length ? 'Blocked' : item.plan && !approval(run, item) ? 'Review' : implementing(run, item).length ? 'WIP' : item.result ? 'Review' : outstanding(run, item).length ? 'WIP' : 'Todo',
       ...(blockers.length ? { blockers, blockedReason: blockerText(item, blockers) } : {}),
       controlResult: item.cancelled || run.cancelled ? outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding'].includes(x.state)) ? '取消已受理，仍有在途或未確認工作' : '取消已完成' : null }; });
     return { ...run, items, hierarchy: hierarchy(run) };
