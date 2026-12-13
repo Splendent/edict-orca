@@ -597,6 +597,20 @@ test('a relay whose Run another coordinator took over stops without overwriting 
   assert.equal(relayStatus('run-test').epoch, 'handoff-next');
 });
 
+test('a draft held while the agent is working is a queued message, not a stall', t => {
+  const f = fixture(t), started = f.launch();
+  f.root();
+  const sent = [];
+  f.runtime.submitDraft = () => { sent.push(1); return { sent: true }; };
+  const evidence = { handle: 'term_busy', state: 'ready', stage: 'input_accepted', liveness: 'live', activity: 'working', agentWait: null, terminalStatus: 'running',
+    draft: 'You have 1 orchestration message', updatePrompt: false, menu: null };
+  f.runtime.stallEvidence = (runId, dispatchId) => dispatchId === started.member.dispatchId ? evidence : { ...evidence, draft: null };
+  const row = f.w.stalls('run-test', { unstick: true }).find(x => x.dispatchId === started.member.dispatchId);
+  assert.deepEqual(row.findings, []);
+  assert.equal(row.unstick, null);
+  assert.deepEqual(sent, []);
+});
+
 test('stalls sends one CR only for a live draft of this Dispatch with no prompt on screen, once per caller set', t => {
   const f = fixture(t), started = f.launch();
   f.root();
