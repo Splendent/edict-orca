@@ -12,6 +12,19 @@ export function beat(runId, interval, { once = false, now = Date.now(), pid = pr
   atomicJSON(file(runId), { pid, host: os.hostname(), at: new Date(now).toISOString(), interval, once, session, epoch });
 }
 
+// Every 太監 check, sent or not, goes to its own log beside the heartbeat, for the same reason.
+const checkLog = runId => path.join(home(), 'relay', `${encodeURIComponent(runId)}.taijian.jsonl`);
+export function logTaijianCheck(runId, entry) {
+  fs.mkdirSync(path.dirname(checkLog(runId)), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(checkLog(runId), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+}
+// Newest last. shortcut: reads the whole log (about 48 lines a day); trim it if Runs ever last months.
+export function taijianChecks(runId, limit = 10) {
+  let text;
+  try { text = fs.readFileSync(checkLog(runId), 'utf8'); } catch { return []; }
+  return text.split('\n').filter(Boolean).slice(-limit).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+}
+
 // After a handoff the previous coordinator's relay may still run until its next round finds it no longer owns the
 // Run; it must not stop the new coordinator from starting its own. The new coordinator keeps the session ID, so the
 // accepted handoff a relay started under (its epoch, see coordinatorEpoch) tells the two apart. Records without a

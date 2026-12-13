@@ -9,7 +9,7 @@ import { dispatchArgs, taskArgs, continueArgs, orcaCommand, runOrca, printResult
 import { ROOT, home, atomicJSON, activate, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
 import { updateInstallation } from './update.mjs';
 import { Workflow, handoffFrozen, coordinatorEpoch, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
-import { renderBoard } from './board.mjs';
+import { renderBoard, checkText } from './board.mjs';
 import { runRelay } from './relay.mjs';
 import { quietCodexStartup } from './agent-config.mjs';
 import { relayBlocks, relayStatus, startRelay, codeStamp, respawnRelay } from './relay-heartbeat.mjs';
@@ -86,12 +86,16 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
      再檢查卡住的派工（符合本 Dispatch 派工提示的 draft 自動送一個 CR；無法自動解除的每項發一次提醒到太子收件匣），最後由太監依間隔送提醒給太子；Orca 暫時無法連線時記錄本輪錯誤並於下一輪繼續；Ctrl+C 結束）
   edict remind add --run <RunID> --text <內容> --session <ID>      新增太監的額外提醒（僅太子）
   edict remind remove --run <RunID> --id <提醒ID> --session <ID>   移除額外提醒
-  edict remind rest --run <RunID> --session <ID>                   使用者離開：進度沒有變化時不送太監提醒（僅太子）
-  edict remind back --run <RunID> --session <ID>                   使用者回來：恢復固定間隔的太監提醒
-  edict remind list --run <RunID> --session <ID>                   列出額外提醒、離開狀態與上次提醒紀錄
+  edict remind rest --run <RunID> --session <ID>                   使用者離開：太監不寄信（僅太子）
+  edict remind back --run <RunID> --session <ID>                   使用者回來：恢復太監提醒
+  edict remind ask --run <RunID> --text <問題全文> [--file <方案檔>] --session <ID>   登記等待使用者回答的問題；回答前太監不寄信（僅太子）
+  edict remind answer --run <RunID> --user-quote <使用者原話> --session <ID>        記錄使用者的回答並結束等待
+  edict remind log --run <RunID> [--limit <筆數，預設10>] --session <ID>            列出太監最近的檢查結果（含沒寄信的檢查）
+  edict remind list --run <RunID> --session <ID>                   列出額外提醒、離開狀態、待答問題與上次寄信紀錄
   edict remind show --run <RunID> --session <ID>                   預覽太監提醒內容（不送出）
-    （太監提醒內容：Run 目標與各工作項目狀態供核對主軸；等待太子核可、轉送或 recover 的事項；
-     自上次提醒後仍未處理或狀態沒有變化的警示；以及 remind add 的額外提醒）
+    （太監每個間隔檢查一次，只在有事卡住時寄信：等待太子處理的事在上次檢查時就已存在且沒人在處理，
+     或仍有未完成項目卻沒有任何工作在跑、狀態也沒變化；同一批卡住的事只寄一次。
+     內容：Run 目標與各工作項目狀態、待處理事項、卡住的事與時間，以及 remind add 的額外提醒）
   edict stalls --run <RunID> --session <ID> [--unstick]
     （僅原對話 owner；列出在途 Dispatch 終端的 draft（派工提示停在輸入框未送出）、update-prompt（Update available）、
      hooks-review、approval、menu-prompt、native-failed（Orca 已判定失敗）與 idle；
@@ -210,7 +214,7 @@ export async function main(argv) {
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
     'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, full: { type: 'boolean' },
-    writes: { type: 'string' }, now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, cancel: { type: 'boolean' }, to: { type: 'string' }, executors: { type: 'string' },
+    limit: { type: 'string' }, writes: { type: 'string' }, now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, cancel: { type: 'boolean' }, to: { type: 'string' }, executors: { type: 'string' },
   } });
   const [command, sub, role] = positionals;
   if (options.version) {
@@ -242,7 +246,7 @@ export async function main(argv) {
     limits: ['session', 'executors'],
     queue: ['session', 'run', 'all'],
     relay: ['session', 'run', 'once', 'interval', 'log', 'unstick', 'remind-interval'],
-    remind: ['session', 'run', 'text', 'id'],
+    remind: ['session', 'run', 'text', 'id', 'file', 'user-quote', 'limit'],
     stalls: ['session', 'run', 'unstick'],
   };
   if (!allowed[command]) throw new Error(`未知命令：${command}；執行 edict help`);
@@ -358,9 +362,17 @@ export async function main(argv) {
     if (sub === 'add') { if (!options.text) throw new Error('必須指定 --text'); print(workflow.remindAdd(options.run, options.text)); return 0; }
     if (sub === 'remove') { if (!options.id) throw new Error('必須指定 --id'); print(workflow.remindRemove(options.run, options.id)); return 0; }
     if (sub === 'rest' || sub === 'back') { print(workflow.remindRest(options.run, sub === 'rest')); return 0; }
-    if (sub === 'list') { const run = workflow.run(options.run); print({ reminders: run.reminders || [], resting: run.resting || null, last: run.taijian || null }); return 0; }
+    if (sub === 'ask') { if (!options.text) throw new Error('必須指定 --text <問題全文>'); print(workflow.remindAsk(options.run, options.text, options.file)); return 0; }
+    if (sub === 'answer') { if (!options['user-quote']) throw new Error('必須指定 --user-quote <使用者原話>'); print(workflow.remindAnswer(options.run, options['user-quote'])); return 0; }
+    if (sub === 'log') {
+      const limit = options.limit === undefined ? 10 : Number(options.limit);
+      if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit 必須是正整數');
+      console.log(workflow.checks(options.run, limit).map(x => `${x.at}｜${checkText(x)}${x.stuck?.length ? `\n${x.stuck.map(y => `  - ${y.text}`).join('\n')}` : ''}`).join('\n') || '尚無太監檢查紀錄');
+      return 0;
+    }
+    if (sub === 'list') { const run = workflow.run(options.run); print({ reminders: run.reminders || [], resting: run.resting || null, userQuestion: run.userQuestion || null, last: run.taijian || null }); return 0; }
     if (sub === 'show') { const { previous, ...reminder } = workflow.taijian(options.run); print(reminder); return 0; }
-    throw new Error('用法：remind add --text <內容> | remove --id <ID> | rest | back | list | show');
+    throw new Error('用法：remind add --text <內容> | remove --id <ID> | rest | back | ask --text <問題> [--file <方案檔>] | answer --user-quote <原話> | log [--limit N] | list | show');
   }
   if (command === 'stalls') {
     const rows = workflow.stalls(options.run, { unstick: !!options.unstick });

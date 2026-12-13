@@ -15,6 +15,12 @@ export function table(headers, rows) {
   return [line(cells[0]), `|${widths.map(width => '-'.repeat(width + 2)).join('|')}|`, ...cells.slice(1).map(line)].join('\n');
 }
 
+// One 太監 check (see Workflow.remind) in a line; `edict remind log` lists the recent ones in full.
+export function checkText(check) {
+  if (check.result === 'muted') return `不提醒（${check.reason}）`;
+  if (check.result === 'quiet') return '沒有卡住的事';
+  return `卡住 ${check.stuck.map(x => `${x.key} ${x.minutes} 分鐘`).join('、')}${check.sent ? '，已提醒太子' : '，同一批已提醒過'}`;
+}
 function age(at, now) {
   const elapsed = now - Date.parse(at);
   if (!at || !Number.isFinite(elapsed)) return '未觀測';
@@ -89,7 +95,8 @@ export function renderBoard(runs, { now = Date.now(), all = false } = {}) {
       `Edict 狀態｜Run ${run.runId}｜${controlState(run)}`,
       `主軸：${run.objective || '（未記錄目標）'}`,
       `太子：${rootActivity(run)}${action ? `｜最後動作 ${action.action}${action.work ? ` ${action.work}` : ''}（${age(action.at, now)}）` : ''}`,
-      `太監：${run.taijian ? `上次提醒 ${age(run.taijian.at, now)}${run.taijian.delivered ? '' : '（未送達）'}` : '尚未提醒'}｜額外提醒 ${run.reminders} 則`,
+      `太監：${run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查'}｜上次寄信 ${run.taijian ? `${age(run.taijian.at, now)}${run.taijian.delivered ? '' : '（未送達）'}` : '無'}｜額外提醒 ${run.reminders} 則`,
+      ...(run.userQuestion ? [`待使用者回答（${age(run.userQuestion.at, now)}提出）：${run.userQuestion.question}`] : []),
       '',
       table(['官員', '工作', '目前任務', '狀態', '最後觀測', '成員'], rows),
       ...(hidden ? ['', `另有 ${hidden} 位已結束或已停用的成員未列出（--all 顯示全部）`] : []),

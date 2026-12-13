@@ -8,7 +8,7 @@ import { resolveSettings } from './config.mjs';
 import { geometry, mergeGeometry, overlapDetails } from './ranges.mjs';
 import { NativeRuntime, sendArgs, startArgs, preflightNative, nativeArgs, HANDOFF_SUBJECT } from './native.mjs';
 import { windowsCommandLength } from './orca.mjs';
-import { relayStatus } from './relay-heartbeat.mjs';
+import { relayStatus, logTaijianCheck, taijianChecks } from './relay-heartbeat.mjs';
 import { nativeWithReceipt, saveNativeReceipt, nativeReceipts, acknowledgeNativeReceipts } from './workflow-receipts.mjs';
 
 const departments = ['hubu', 'libu', 'bingbu', 'xingbu', 'gongbu', 'libu_hr'];
@@ -2047,6 +2047,27 @@ export class Workflow {
       return { resting: run.resting };
     });
   }
+  // A question the root put to the user: the 太監 stays quiet until the answer is recorded, so the root is not woken to ask again.
+  remindAsk(runId, question, file) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以登記待答問題');
+      if (file && !fs.existsSync(file)) fail(`找不到方案檔：${file}`);
+      const at = new Date().toISOString();
+      run.userQuestion = { at, question: text(question, 'text'), file: file ? path.resolve(file) : null };
+      run.history.push({ action: 'user-question', sequence: ++db.sequence, actor: actor.id, at });
+      return { userQuestion: run.userQuestion };
+    });
+  }
+  remindAnswer(runId, quote) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以記錄使用者的回答');
+      if (!run.userQuestion) fail('沒有等待使用者回答的問題');
+      const answered = { ...run.userQuestion, answer: text(quote, 'user-quote'), answeredAt: new Date().toISOString() };
+      run.userQuestion = null;
+      run.history.push({ action: 'user-answer', question: answered.question, userQuote: answered.answer, sequence: ++db.sequence, actor: actor.id, at: answered.answeredAt });
+      return answered;
+    });
+  }
   taijian(runId) {
     const db = readDb(), run = getRun(db, this.session, runId);
     if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以取得太監提醒');
@@ -2058,7 +2079,8 @@ export class Workflow {
       ...items.filter(x => x.status === 'Review').map(x => {
         const key = `review:${x.id}`, again = previous?.keys.includes(key);
         // Name who acts next; an item already listed last time also gets the way to drop it if it is no longer needed.
-        return { key, text: `${x.id}（${x.title}）等待${reviewStep(run, run.items[x.id])}${again ? `；上次提醒後仍未推進，若已不需要（例如被其他項目取代），執行 edict control cancel --work ${x.id} 結束它` : ''}` };
+        // busy: someone (a reviewer, an acceptor) is still working on it, so waiting is not being stuck.
+        return { key, busy: pending.inFlight.some(op => op.work === x.id), text: `${x.id}（${x.title}）等待${reviewStep(run, run.items[x.id])}${again ? `；上次提醒後仍未推進，若已不需要（例如被其他項目取代），執行 edict control cancel --work ${x.id} 結束它` : ''}` };
       }),
       ...items.filter(x => x.blockedReason).map(x => ({ key: `blocked:${x.id}`, text: `${x.id}（${x.title}）無法驗收：${x.blockedReason}` })),
       ...pending.ownerRequired.map(x => ({ key: `owner:${x.messageId}`, text: `訊息 ${x.messageId} 需要原對話轉送（relay 或 team forward）` })),
@@ -2079,7 +2101,7 @@ export class Workflow {
       `進度檢查：${findings.length ? '' : '沒有待太子處理的事項'}`, ...findings.map(x => `- ${x}`),
       ...(attention.length ? ['太子須處理：', ...attention.map(x => `- ${x.text}`)] : []),
       ...(reminders.length ? ['額外提醒：', ...reminders.map(x => `- ${x.text}`)] : [])].join('\n');
-    return { at, objective, items, attention, findings, reminders, keys: attention.map(x => x.key), sequence: db.sequence, previous, body };
+    return { at, objective, items, attention, findings, reminders, keys: attention.map(x => x.key), inFlight: pending.inFlight.length, sequence: db.sequence, previous, body };
   }
   // Run-scoped once-only marks for relay side effects, so --once loops and restarts do not repeat a CR or an alert.
   claimMark(runId, key) {
@@ -2104,28 +2126,44 @@ export class Workflow {
     try { return { delivered: true, body, ...this.runtime.remind(runId, body, randomUUID()) }; }
     catch (error) { return { delivered: false, body, error: error.message, code: error.code ?? null }; }
   }
-  // Sends the reminder to the coordinator and records the cadence. Delivery failures are reported, never retried.
+  // Each interval the 太監 checks the Run and logs the result (relay/<run>.taijian.jsonl). It writes to the coordinator
+  // only when something is stuck: Orca wakes the root for every message, so routine status would make it answer again.
+  // Stuck: a matter awaiting the root that was already there at the previous check and nobody is working on, or open
+  // items with nothing in flight and no state change since the previous check. The same stuck set is sent once.
+  // Delivery failures are reported, never retried.
   remind(runId, { interval = 30, force = false } = {}) {
-    // Checked before taijian(), which inspects result files, so a relay round between reminders stays cheap.
-    const run = this.run(runId), last = run.taijian, items = Object.values(run.items);
-    if (!force && last && Date.now() - Date.parse(last.at) < interval * 60_000) return null;
-    // A Run whose work moved to a new Run is reported through the new Run's reminder.
-    if (!force && run.movedTo) return null;
-    // A paused Run, or one whose open items are all paused, stays quiet until resume; relay alerts are unaffected.
-    if (!force && (run.paused || items.some(x => x.paused) && items.every(x => x.done || x.cancelled || x.paused))) return null;
-    const reminder = this.taijian(runId);
-    // Once every item is done or cancelled nothing is left to push. The root's own reminders go out once more after that,
-    // and again only when the items or reminders change, so an idle Run does not wake the root every interval.
-    const digest = hash([reminder.items, reminder.keys, reminder.reminders]);
-    if (!force && items.length && items.every(x => x.done || x.cancelled) && !reminder.attention.length && (!reminder.reminders.length || last?.digest === digest)) return null;
-    if (!force && run.resting && last?.digest === digest) return null;
+    const run = this.run(runId), items = Object.values(run.items), last = taijianChecks(runId, 1)[0] || null, now = Date.now();
+    // Checked before taijian(), which inspects result files, so a relay round between checks stays cheap.
+    if (!force && last && now - Date.parse(last.at) < interval * 60_000) return null;
+    const log = entry => { try { logTaijianCheck(runId, entry); } catch { /* the log is for the user to read; a failed write must not stop the relay */ } };
+    const muted = run.movedTo ? '工作已搬到新 Run' : run.paused || items.some(x => x.paused) && items.every(x => x.done || x.cancelled || x.paused) ? 'Run 或未結案項目暫停中'
+      : run.resting ? '使用者休息中' : run.userQuestion ? '等待使用者回答問題' : null;
+    if (!force && muted) { log({ at: new Date(now).toISOString(), result: 'muted', reason: muted, sent: false }); return null; }
+    const reminder = this.taijian(runId), seen = new Set(last?.keys || []);
+    const since = Object.fromEntries(reminder.attention.map(x => [x.key, last?.since?.[x.key] || reminder.at]));
+    const stale = reminder.attention.filter(x => seen.has(x.key) && !x.busy);
+    const idle = !!last && !reminder.inFlight && !reminder.attention.length && last.sequence === reminder.sequence && items.some(x => !x.done && !x.cancelled);
+    const minutes = at => Math.round((Date.parse(reminder.at) - Date.parse(at)) / 60_000);
+    const stuck = [...stale.map(x => ({ key: x.key, text: x.text, since: since[x.key] })),
+      ...(idle ? [{ key: 'idle', text: '沒有執行中的工作也沒有待處理事項，但仍有未完成項目，狀態自上次檢查後沒有變化', since: last.idleSince || last.at }] : [])];
+    const digest = hash(stuck.map(x => x.key));
+    const entry = { at: reminder.at, result: stuck.length ? 'stuck' : 'quiet', stuck: stuck.map(x => ({ ...x, minutes: minutes(x.since) })), keys: reminder.keys, since, sequence: reminder.sequence, digest, sent: false,
+      ...(idle ? { idleSince: last.idleSince || last.at } : {}) };
+    if (!force && (!stuck.length || last?.result === 'stuck' && last.digest === digest)) { log(entry); return null; }
+    const body = [reminder.body, ...(stuck.length ? ['卡住（上次檢查至今沒有進展）：', ...stuck.map(x => `- ${x.text}（已 ${minutes(x.since)} 分鐘）`)] : [])].join('\n');
     let delivery;
-    try { delivery = { delivered: true, ...this.runtime.remind(runId, reminder.body, randomUUID()) }; }
+    try { delivery = { delivered: true, ...this.runtime.remind(runId, body, randomUUID()) }; }
     catch (error) { delivery = { delivered: false, error: error.message, code: error.code ?? null }; }
     // transaction() increments db.sequence after this callback, so the stored sequence is the value at rest.
-    this.mutate(runId, (run, actor, db) => { run.taijian = { at: reminder.at, keys: reminder.keys, sequence: db.sequence + 1, digest, delivered: delivery.delivered }; }, { active: false });
+    let sequence;
+    this.mutate(runId, (run, actor, db) => { sequence = db.sequence + 1; run.taijian = { at: reminder.at, keys: reminder.keys, sequence, digest, delivered: delivery.delivered }; }, { active: false });
+    log({ ...entry, sequence, sent: true, delivered: delivery.delivered });
     const { previous, ...rest } = reminder;
-    return { ...rest, delivery };
+    return { ...rest, body, stuck: entry.stuck, delivery };
+  }
+  checks(runId, limit = 10) {
+    if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以讀取太監檢查紀錄');
+    return taijianChecks(runId, limit);
   }
   sync(runId) {
     // Restore first: any earlier write would commit (and, under test, reject) the inconsistent state.
@@ -2554,7 +2592,8 @@ export function workflowBoard(session, runId) {
     return { runId: run.id, objective: objectiveOf(db, run.id),
       enabled: run.enabled, paused: run.paused, cancelled: run.cancelled, archived: run.archived || null,
       hierarchy: view.hierarchy, items: view.items.map(x => ({ id: x.id, title: x.title, status: x.status, generation: x.generation })),
-      pending: handoffPending(run), reminders: (run.reminders || []).length, taijian: run.taijian || null,
+      pending: handoffPending(run), reminders: (run.reminders || []).length, taijian: run.taijian || null, check: taijianChecks(run.id, 1)[0] || null,
+      resting: run.resting || null, userQuestion: run.userQuestion || null,
       lastRootAction: run.history.findLast(x => x.actor === 'root') || null };
   });
 }
