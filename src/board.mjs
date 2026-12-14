@@ -101,6 +101,7 @@ export function briefOf(run, now = Date.now()) {
   return { runId: run.runId, line: briefLine(run, now), state: controlState(run), root: rootActivity(run),
     eunuch: run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查',
     question: run.userQuestion?.question || null, questionAge: run.userQuestion ? age(run.userQuestion.at, now) : null,
+    questionFile: run.userQuestion?.file || null,
     open: run.items.filter(item => item.status !== 'Done').map(({ id, title, status }) => ({ id, title, status })) };
 }
 

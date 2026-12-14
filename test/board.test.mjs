@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { displayWidth, table, rootActivity, renderBoard, briefLine } from '../src/board.mjs';
+import { displayWidth, table, rootActivity, renderBoard, briefLine, briefOf } from '../src/board.mjs';
 
 const node = (overrides = {}) => ({ memberId: 'aaaaaaaa-0000', role: 'zhongshu', position: 'head', title: '中書令', assignment: '協調與交接', work: null,
   operationState: 'settled', workerState: 'completed', observedAt: '2026-01-01T00:00:00.000Z', retired: false, outstanding: [], children: [], ...overrides });
@@ -97,4 +97,11 @@ test('the brief line says first whether the user must act, then what the root wa
   assert.equal(briefLine(run({ items, pending: { ownerRequired: [], unknown: [], inFlight: [{}] } }), now), 'Edict｜下屬工作中（1 項）｜未完成 2');
   assert.equal(briefLine(run({ items, paused: true }), now), 'Edict（已暫停）｜太子待推進｜未完成 2');
   assert.equal(briefLine(run({ items: [{ id: 'W-002', status: 'Done' }] }), now), 'Edict｜全部完成｜未完成 0');
+});
+
+test('the brief fields carry the whole question with its plan file and age', () => {
+  const brief = briefOf(run({ userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲 照示意圖／乙 再改', file: 'C:/plans/mock.jpg' } }), now);
+  assert.equal(brief.question, '甲 照示意圖／乙 再改');
+  assert.equal(brief.questionFile, 'C:/plans/mock.jpg');
+  assert.equal(brief.questionAge, '5 分鐘前');
 });

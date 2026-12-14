@@ -146,7 +146,13 @@ export const register: Register = (on, options) => {
             <Text>{open === 'open' ? '▾' : '▸'} 未完成 {now.open.length}</Text>
           </Button>
         </Box>
-        {open === 'question' && now.question && <Text wrap="wrap">{now.question}</Text>}
+        {open === 'question' && now.question && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text wrap="wrap">{now.question}</Text>
+            {now.questionFile && <Text wrap="wrap"><Text dimColor>方案檔：</Text>{now.questionFile}</Text>}
+            <Text dimColor>（{now.questionAge}提出；在輸入框回覆太子）</Text>
+          </Box>
+        )}
         {open === 'open' && now.open.map(item => (
           <Text wrap="truncate-end"><Text dimColor>{item.status}</Text> {item.title}</Text>
         ))}

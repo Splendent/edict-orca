@@ -38,7 +38,7 @@ test('outside an active Edict conversation a user message only asks for the brie
 test('after the conversation runs an edict command, the band shows that Edict session\'s line, with the question and unfinished work to reveal', async ($, on) => {
   const sessions: string[] = []
   const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '沒有在途工作', eunuch: '剛剛檢查：沒有卡住的事',
-    question: '甲或乙', questionAge: '剛剛', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+    question: '甲或乙', questionAge: '剛剛', questionFile: 'C:/plans/mock.jpg', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
   on('process.run', (_, e) => {
     const i = e.argv.indexOf('--session')
     if (i > 0) sessions.push(e.argv[i + 1] ?? '')
@@ -64,6 +64,7 @@ test('after the conversation runs an edict command, the band shows that Edict se
   expect((await ui.find({ type: 'Text', text: /未完成/ }))?.text).toBe('▾ 未完成 1')
   await ui.press({ key: 'question' })
   expect((await ui.find({ type: 'Text', text: /甲或乙/ }))?.text).toBe('甲或乙')
+  expect((await ui.find({ type: 'Text', text: /方案檔/ }))?.text).toBe('方案檔：C:/plans/mock.jpg')
   expect(await ui.find({ type: 'Text', text: /發布/ })).toBeUndefined()
   await ui.unmount()
 })
