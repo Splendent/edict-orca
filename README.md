@@ -142,13 +142,13 @@ node bin/edict.mjs --version
 | --- | --- |
 | `/edict init` | 問代理／模型、保存設定，啟用目前對話 |
 | `/edict status` | 顯示 active、角色設定與協作工作摘要 |
-| `/edict board` | 以文字表格顯示太子與各部官員目前狀態及工作項目狀態，不啟用；`--brief` 改為輸出目前 Run 的一行摘要與待回答問題（JSON），供狀態列使用 |
+| `/edict board` | 以文字表格顯示太子與各部官員目前狀態及工作項目狀態，不啟用；`--brief` 改為輸出目前 Run 的一行摘要、待回答問題與未完成工作（JSON），供狀態列使用 |
 | `/edict config` | 修改此對話未來派工的角色或職位設定 |
 | `/edict off` | 關閉新派工與推進，保留資料，不自動取消現有代理 |
 | `/edict update` | 手動更新共用安裝並由本對話重讀指引 |
 | `/edict handoff` | 產生交棒檔，把太子職責交給另一個對話；接手對話執行 `/edict handoff accept <交棒檔>` |
 | `/edict help` | 顯示說明，不啟用 |
-| `/edict-status [session]` | Claude Code 限定：在狀態列顯示本對話 Run 的狀態（每 30 秒更新），並印出同一行；EDICT_HOME 非預設時在使用者設定 `pluginConfigs["edict@skills-dir"].options.edictHome` 指定 |
+| `/edict-status [session]` | Claude Code 限定：在輸入框上方以一行顯示本對話 Run 的狀態（每 30 秒更新，指到後顯示問題與未完成工作），並印出同樣內容；EDICT_HOME 非預設時在使用者設定 `pluginConfigs["edict@skills-dir"].options.edictHome` 指定 |
 
 Codex 將 `/edict` 換成 `$edict`。安裝、引用範例及一般工作要求均不代表授權 init。`--yes` 只供代理保存使用者已明確選擇的設定，不代表可自選供應商或模型。
 

@@ -289,7 +289,8 @@ export async function main(argv) {
     // The current Run in one line for a status bar; an inactive conversation gets none.
     const state = readSession(id);
     const runs = state?.active && (options.run || state.runId) ? workflowBoard(id, options.run || state.runId) : [];
-    print(runs.map(run => ({ runId: run.runId, line: briefLine(run), question: run.userQuestion?.question || null })));
+    print(runs.map(run => ({ runId: run.runId, line: briefLine(run), question: run.userQuestion?.question || null,
+      open: run.items.filter(item => item.status !== 'Done').map(({ id, title, status }) => ({ id, title, status })) })));
     return 0;
   }
   if (command === 'board') { console.log(renderBoard(workflowBoard(id, options.run), { all: !!options.all })); return 0; }

@@ -1,12 +1,16 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
+import type { Brief } from '../types'
+
 // Claude Code loads this folder as a plugin because the Edict skill is linked into ~/.claude/skills; it runs in every
 // conversation, so it stays quiet (one check per user message, no polling) unless Edict is active here.
 
 // The Edict session this conversation uses. It is not the Claude conversation id after a handoff or a resume, so it is
 // read from the --session of the edict commands the conversation runs, or set with /edict-status <session>.
 const target = atom({ plugin: 'edict', key: 'target' } as const, null, { shape: 'target-1' })
+// What the band above the prompt draws; null hides it.
+const shown = atom({ plugin: 'edict', key: 'brief' } as const, null, { shape: 'brief-1' })
 
 // The --session of an edict CLI command (node .../edict.mjs <cmd> --session <id>), or null for any other command.
 export function sessionOf(command: string): string | null {
@@ -27,9 +31,8 @@ async function sessionOfThis($: EngineInterface) {
   return (await read($, target)) ?? `claude:${await $.session.id()}`
 }
 
-type Brief = { runId: string; line: string; question: string | null }
-
-// The conversation's current Run in one line, computed by Edict; null when the conversation has no active Run.
+// The conversation's current Run in one line with its question and unfinished work, computed by Edict; null when the
+// conversation has no active Run.
 async function brief($: EngineInterface, session: string): Promise<Brief | null> {
   return (JSON.parse(await edict($, ['board', '--brief', '--session', session])) as Brief[])[0] ?? null
 }
@@ -41,21 +44,18 @@ function startPolling($: EngineInterface) {
   $.clock.every(30_000, () => refresh($))
 }
 
-// Updates the status line and returns the text for /edict-status; an inactive conversation gets no status line.
+// Updates the band above the prompt and returns the text for /edict-status; an inactive conversation gets no band.
 async function refresh($: EngineInterface): Promise<string> {
   const session = await sessionOfThis($)
   try {
     const now = await brief($, session)
-    if (!now) {
-      $.ui.status(undefined)
-      return `${session} 沒有啟用中的 Edict Run`
-    }
+    await update($, shown, () => now)
+    if (!now) return `${session} 沒有啟用中的 Edict Run`
     startPolling($)
-    $.ui.status(now.line)
-    return now.question ? `${now.line}\n待你回答：${now.question}` : now.line
+    return [now.line, ...(now.question ? [`待你回答：${now.question}`] : []), ...now.open.map(item => `${item.status} ${item.id} ${item.title}`)].join('\n')
   } catch (err) {
     const line = `Edict：讀取狀態失敗：${String((err as Error).message ?? err)}`
-    $.ui.status(line)
+    await update($, shown, () => ({ runId: '', line, question: null, open: [] }))
     return line
   }
 }
@@ -110,5 +110,34 @@ export const register: Register = (on, options) => {
     const session = e.args.trim().replace(/[。，.,]+$/, '')
     if (session) await update($, target, () => session)
     return { text: await refresh($) }
+  })
+
+  // One line above the prompt. Pointing at its first part shows the open question, at the count the unfinished work;
+  // both reveal rows above the line so the line itself stays under the pointer.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const now = await read($, shown)
+    if (!now || e.props.hasSurvey) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    const parts = now.line.split('｜')
+    const count = parts.length > 1 ? parts.pop() ?? '' : ''
+    return (
+      <Box flexDirection="column">
+        {now.question && (
+          <Box display="none" hover={{ scope: 'edict-question', display: 'flex' }}>
+            <Text wrap="wrap">待你回答：{now.question}</Text>
+          </Box>
+        )}
+        {now.open.length > 0 && (
+          <Box display="none" flexDirection="column" hover={{ scope: 'edict-open', display: 'flex' }}>
+            {now.open.map(item => <Text wrap="truncate-end">{item.status.padEnd(8)}{item.id}  {item.title}</Text>)}
+          </Box>
+        )}
+        <Box flexDirection="row">
+          <Box hover={{ scope: 'edict-question' }}><Text underline={!!now.question}>{parts.join('｜')}</Text></Box>
+          {count && <Text>｜</Text>}
+          {count && <Box hover={{ scope: 'edict-open' }}><Text underline={now.open.length > 0}>{count}</Text></Box>}
+        </Box>
+      </Box>
+    )
   })
 }

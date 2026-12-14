@@ -35,22 +35,26 @@ test('outside an active Edict conversation a user message only asks for the brie
   expect(calls[0]?.env).toEqual({ EDICT_HOME: 'C:/edict-home' })
 })
 
-test('after the conversation runs an edict command, its status line shows that Edict session, not the Claude id', async ($, on) => {
+test('after the conversation runs an edict command, the band shows that Edict session\'s line, with the question and unfinished work to reveal', async ($, on) => {
   const sessions: string[] = []
-  const shown: (string | undefined)[] = []
+  const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', question: '甲或乙', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
   on('process.run', (_, e) => {
     const i = e.argv.indexOf('--session')
     if (i > 0) sessions.push(e.argv[i + 1] ?? '')
-    const known = e.argv[i + 1] === 'claude:57e1'
-    return { value: { exitCode: 0, stdout: known ? '[{"runId":"run_x","line":"Edict｜等你回答（剛剛提出）｜未完成 3","question":"甲或乙"}]' : '[]', stderr: '' } }
+    return { value: { exitCode: 0, stdout: JSON.stringify(e.argv[i + 1] === 'claude:57e1' ? [brief] : []), stderr: '' } }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
   on('session.id', () => ({ value: 'resumed-id' }))
-  on('ui.status', (_, e) => { shown.push(e.text); return { value: undefined } })
   on('clock.every', () => ({ value: { cancel: () => {} } }))
   on('tool.call', () => ({ result: 'ok' }))
   await $.tool.call({ tool: 'Bash', command: 'node C:/x/scripts/edict.mjs context --session claude:57e1' })
   await new Promise(resolve => setTimeout(resolve, 10))
   expect(sessions.length > 0 && sessions.every(s => s === 'claude:57e1')).toBe(true)
-  expect(shown.at(-1)).toBe('Edict｜等你回答（剛剛提出）｜未完成 3')
+  const ui = await $.ui.mount({ plugin: 'edict', component: 'AbovePrompt', surface: 'terminal',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, scroll: { offset: 0, bodyRows: 20 } } } as never)
+  expect((await ui.find({ type: 'Text', text: /等你回答/ }))?.text).toBe('Edict｜等你回答（剛剛提出）')
+  expect((await ui.find({ type: 'Text', text: /^未完成/ }))?.text).toBe('未完成 1')
+  expect((await ui.find({ type: 'Text', text: /待你回答/ }))?.text).toBe('待你回答：甲或乙')
+  expect((await ui.find({ type: 'Text', text: /REL-1/ }))?.text).toContain('發布')
+  await ui.unmount()
 })
