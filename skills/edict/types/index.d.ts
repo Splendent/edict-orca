@@ -1,7 +1,12 @@
-export type EdictView = { at: string; runId: string | null; header: string[]; items: { id: string; title: string; status: string }[]; error: string | null }
+export type Brief = {
+  runId: string; line: string; state: string; root: string; eunuch: string
+  question: string | null; questionAge: string | null; questionFile?: string | null
+  open: { id: string; title: string; status: string }[]
+  at?: string; error?: string | null
+}
 
 declare module 'claude-code' {
   interface PluginState {
-    'edict': { target: Shaped<string | null>; view: Shaped<EdictView | null> }
+    'edict': { target: Shaped<string | null>; brief: Shaped<Brief | null>; expanded: Shaped<'question' | 'open' | null> }
   }
 }

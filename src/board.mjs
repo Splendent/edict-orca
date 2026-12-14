@@ -82,6 +82,29 @@ function memberRows(run, now, all) {
   return { rows, hidden };
 }
 
+// One short line for a status bar: whether the user must act, else what the root waits on, and the open work count.
+export function briefLine(run, now = Date.now()) {
+  const open = run.items.filter(item => item.status !== 'Done').length;
+  const state = controlState(run);
+  const main = run.userQuestion ? `等你回答（${age(run.userQuestion.at, now)}提出）`
+    : run.resting ? '你休息中，太監暫停提醒'
+    : run.pending.ownerRequired.length || run.pending.unknown.length ? '太子有待處理的轉送或未知結果'
+    : run.items.some(item => item.status === 'Review') ? '有工作待核可或驗收'
+    : run.pending.inFlight.length ? `下屬工作中（${run.pending.inFlight.length} 項）`
+    : open ? '太子待推進'
+    : run.items.length ? '全部完成' : '尚未建立工作';
+  return `Edict${state === '進行中' ? '' : `（${state}）`}｜${main}｜未完成 ${open}`;
+}
+
+// The fields a status box draws: the short line, the root's and the eunuch's state, the open question and the open work.
+export function briefOf(run, now = Date.now()) {
+  return { runId: run.runId, line: briefLine(run, now), state: controlState(run), root: rootActivity(run),
+    eunuch: run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查',
+    question: run.userQuestion?.question || null, questionAge: run.userQuestion ? age(run.userQuestion.at, now) : null,
+    questionFile: run.userQuestion?.file || null,
+    open: run.items.filter(item => item.status !== 'Done').map(({ id, title, status }) => ({ id, title, status })) };
+}
+
 export function renderBoard(runs, { now = Date.now(), all = false } = {}) {
   if (!runs.length) return '此對話沒有可顯示的 Run；請先 run open，或以 --run 指定已封存的 Run。';
   return runs.map(run => {

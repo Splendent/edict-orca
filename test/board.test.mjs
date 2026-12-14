@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { displayWidth, table, rootActivity, renderBoard } from '../src/board.mjs';
+import { displayWidth, table, rootActivity, renderBoard, briefLine, briefOf } from '../src/board.mjs';
 
 const node = (overrides = {}) => ({ memberId: 'aaaaaaaa-0000', role: 'zhongshu', position: 'head', title: '中書令', assignment: '協調與交接', work: null,
   operationState: 'settled', workerState: 'completed', observedAt: '2026-01-01T00:00:00.000Z', retired: false, outstanding: [], children: [], ...overrides });
@@ -88,4 +88,20 @@ test('board reports an unobserved member, an undelivered reminder and the empty 
   assert.match(text, /太監：尚未檢查｜上次寄信 10 分鐘前（未送達）/);
   assert.match(text, /工作項目：（尚無）/);
   assert.match(renderBoard([]), /沒有可顯示的 Run/);
+});
+
+test('the brief line says first whether the user must act, then what the root waits on, and counts every unfinished item', () => {
+  const items = [{ id: 'W-001', status: 'Blocked' }, { id: 'REL-1', status: 'Blocked' }, { id: 'W-002', status: 'Done' }];
+  assert.equal(briefLine(run({ items, userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲或乙' } }), now), 'Edict｜等你回答（5 分鐘前提出）｜未完成 2');
+  assert.equal(briefLine(run({ items, resting: { at: '2026-01-01T00:00:00.000Z' } }), now), 'Edict｜你休息中，太監暫停提醒｜未完成 2');
+  assert.equal(briefLine(run({ items, pending: { ownerRequired: [], unknown: [], inFlight: [{}] } }), now), 'Edict｜下屬工作中（1 項）｜未完成 2');
+  assert.equal(briefLine(run({ items, paused: true }), now), 'Edict（已暫停）｜太子待推進｜未完成 2');
+  assert.equal(briefLine(run({ items: [{ id: 'W-002', status: 'Done' }] }), now), 'Edict｜全部完成｜未完成 0');
+});
+
+test('the brief fields carry the whole question with its plan file and age', () => {
+  const brief = briefOf(run({ userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲 照示意圖／乙 再改', file: 'C:/plans/mock.jpg' } }), now);
+  assert.equal(brief.question, '甲 照示意圖／乙 再改');
+  assert.equal(brief.questionFile, 'C:/plans/mock.jpg');
+  assert.equal(brief.questionAge, '5 分鐘前');
 });

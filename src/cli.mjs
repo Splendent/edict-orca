@@ -9,7 +9,7 @@ import { dispatchArgs, taskArgs, continueArgs, orcaCommand, runOrca, printResult
 import { ROOT, home, atomicJSON, activate, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
 import { updateInstallation } from './update.mjs';
 import { Workflow, handoffFrozen, coordinatorEpoch, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
-import { renderBoard, checkText } from './board.mjs';
+import { renderBoard, briefOf, checkText } from './board.mjs';
 import { runRelay } from './relay.mjs';
 import { quietCodexStartup } from './agent-config.mjs';
 import { relayBlocks, relayStatus, startRelay, codeStamp, respawnRelay } from './relay-heartbeat.mjs';
@@ -213,7 +213,7 @@ export async function main(argv) {
     file: { type: 'string' }, note: { type: 'string' },
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
-    'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, full: { type: 'boolean' },
+    'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, brief: { type: 'boolean' }, full: { type: 'boolean' },
     limit: { type: 'string' }, writes: { type: 'string' }, now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, cancel: { type: 'boolean' }, to: { type: 'string' }, executors: { type: 'string' },
   } });
   const [command, sub, role] = positionals;
@@ -226,7 +226,7 @@ export async function main(argv) {
   const allowed = {
     init: ['yes', 'session', 'project', 'agent', 'model', 'effort', 'import-config', 'coordinator', 'mode-confirmed'],
     config: ['session', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'position', 'inherit'],
-    roles: [], status: ['session'], board: ['session', 'run', 'all'], context: ['session'], off: ['session'], doctor: ['session'],
+    roles: [], status: ['session'], board: ['session', 'run', 'all', 'brief'], context: ['session'], off: ['session'], doctor: ['session'],
     dispatch: ['session', 'spec-file', 'task', 'dry-run', 'run', 'worktree', 'repo', 'name', 'base-branch', 'title'],
     'task-create': ['session','spec-file','run','deps','parent','title','dry-run'],
     continue: ['session','spec-file','title','dry-run'],
@@ -285,6 +285,13 @@ export async function main(argv) {
   const id = sessionId(options.session || (command === 'init' && !process.env.EDICT_SESSION_ID && !process.env.CODEX_THREAD_ID ? `conversation:${randomUUID()}` : undefined));
   if (command === 'context') { const text = context(id); if (text) console.log(text); return 0; }
   if (command === 'status') { const state=readSession(id); print(state ? {...state, workflows:workflowStatus(id)} : { session: id, active: false }); return 0; }
+  if (command === 'board' && options.brief) {
+    // The current Run in one line for a status bar; an inactive conversation gets none.
+    const state = readSession(id);
+    const runs = state?.active && (options.run || state.runId) ? workflowBoard(id, options.run || state.runId) : [];
+    print(runs.map(run => briefOf(run)));
+    return 0;
+  }
   if (command === 'board') { console.log(renderBoard(workflowBoard(id, options.run), { all: !!options.all })); return 0; }
   if (command === 'off') {
     setWorkflowEnabled(id, false);

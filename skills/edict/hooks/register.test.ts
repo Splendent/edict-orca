@@ -1,26 +1,12 @@
 import { expect, test } from 'claude-code/testing'
 
-import { isOrcaWake, parseBoard } from './register'
+import { isOrcaWake, sessionOf } from './register'
 
-test('board text gives header lines and work item rows', async () => {
-  const board = parseBoard([
-    'Edict 狀態｜Run run_x｜進行中',
-    '待使用者回答（1 分鐘前提出）：甲 或 乙',
-    '',
-    '| 官員 | 工作 | 目前任務 | 狀態 | 最後觀測 | 成員 |',
-    '|------|------|----------|------|----------|------|',
-    '| 太子 | -    | 待推進   | 進行中 | 2 天前 | root |',
-    '',
-    '| 工作  | 標題 | 狀態    | 世代 |',
-    '|-------|------|---------|------|',
-    '| W-001 | 特效 | Blocked | 1    |',
-    '| W-002 | 敵人 | Done    | 1    |',
-  ].join('\n'))
-  expect(board.header).toEqual(['Edict 狀態｜Run run_x｜進行中', '待使用者回答（1 分鐘前提出）：甲 或 乙'])
-  expect(board.items).toEqual([
-    { id: 'W-001', title: '特效', status: 'Blocked' },
-    { id: 'W-002', title: '敵人', status: 'Done' },
-  ])
+test('the Edict session comes from the --session of an edict command, not from other commands', async () => {
+  expect(sessionOf('EDICT_HOME=C:/h node C:/x/scripts/edict.mjs board --session claude:57e1 --run run_x')).toBe('claude:57e1')
+  expect(sessionOf('node "C:/x/edict.mjs" context --session "claude:57e1"')).toBe('claude:57e1')
+  expect(sessionOf('git log --session claude:no')).toBe(null)
+  expect(sessionOf('node C:/x/edict.mjs help')).toBe(null)
 })
 
 test('an Orca wake line is not the user speaking', async () => {
@@ -30,11 +16,11 @@ test('an Orca wake line is not the user speaking', async () => {
   expect(isOrcaWake('為什麼 You have 1 orchestration message 會出現？')).toBe(false)
 })
 
-test('outside an active Edict conversation a user message only checks status, with the configured EDICT_HOME', { options: { edictHome: 'C:/edict-home' } }, async ($, on) => {
+test('outside an active Edict conversation a user message only asks for the brief board, with the configured EDICT_HOME', { options: { edictHome: 'C:/edict-home' } }, async ($, on) => {
   const calls: { argv: readonly string[]; env?: Record<string, string> }[] = []
   on('process.run', (_, e) => {
     calls.push({ argv: e.argv, env: e.init?.env as Record<string, string> | undefined })
-    return { value: { exitCode: 0, stdout: '{"active":false}', stderr: '' } }
+    return { value: { exitCode: 0, stdout: '[]', stderr: '' } }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
   on('session.id', () => ({ value: 's1' }))
@@ -44,7 +30,61 @@ test('outside an active Edict conversation a user message only checks status, wi
   await $.prompt.submit({ text: '繼續', asUser: true })
   expect(toasts).toEqual([])
   expect(calls.length).toBe(1)
-  expect(calls[0]?.argv.slice(2)).toEqual(['status', '--session', 'claude:s1'])
+  expect(calls[0]?.argv.slice(2)).toEqual(['board', '--brief', '--session', 'claude:s1'])
   expect(calls[0]?.argv.slice(0, 2)).toEqual(['node', 'C:/skills/edict/scripts/edict.mjs'])
   expect(calls[0]?.env).toEqual({ EDICT_HOME: 'C:/edict-home' })
+})
+
+test('after the conversation runs an edict command, the band shows that Edict session\'s line, with the question and unfinished work to reveal', async ($, on) => {
+  const sessions: string[] = []
+  const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '沒有在途工作', eunuch: '剛剛檢查：沒有卡住的事',
+    question: '甲或乙', questionAge: '剛剛', questionFile: 'C:/plans/mock.jpg', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+  on('process.run', (_, e) => {
+    const i = e.argv.indexOf('--session')
+    if (i > 0) sessions.push(e.argv[i + 1] ?? '')
+    return { value: { exitCode: 0, stdout: JSON.stringify(e.argv[i + 1] === 'claude:57e1' ? [brief] : []), stderr: '' } }
+  })
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
+  on('session.id', () => ({ value: 'resumed-id' }))
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('tool.call', () => ({ result: 'ok' }))
+  await $.tool.call({ tool: 'Bash', command: 'node C:/x/scripts/edict.mjs context --session claude:57e1' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  expect(sessions.length > 0 && sessions.every(s => s === 'claude:57e1')).toBe(true)
+  const ui = await $.ui.mount({ plugin: 'edict', component: 'AbovePrompt', surface: 'terminal',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, scroll: { offset: 0, bodyRows: 20 } } } as never)
+  expect((await ui.find({ type: 'Text', text: /^Edict/ }))?.text).toBe('Edict｜進行中')
+  expect((await ui.find({ type: 'Text', text: /等你回答/ }))?.text).toBe('等你回答（剛剛提出）')
+  expect((await ui.find({ type: 'Text', text: /未完成/ }))?.text).toBe('▸ 未完成 1')
+  // Folded: the question and the work titles are not drawn until a press.
+  expect(await ui.find({ type: 'Text', text: /甲或乙/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /發布/ })).toBeUndefined()
+  await ui.press({ key: 'open' })
+  expect((await ui.find({ type: 'Text', text: /發布/ }))?.text).toContain('Blocked')
+  expect((await ui.find({ type: 'Text', text: /未完成/ }))?.text).toBe('▾ 未完成 1')
+  await ui.press({ key: 'question' })
+  expect((await ui.find({ type: 'Text', text: /甲或乙/ }))?.text).toBe('甲或乙')
+  expect((await ui.find({ type: 'Text', text: /方案檔/ }))?.text).toBe('方案檔：C:/plans/mock.jpg')
+  expect(await ui.find({ type: 'Text', text: /發布/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('from the keyboard, Enter or a hotkey on a part pins its reveal open and a second press closes it', async ($, on) => {
+  const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '沒有在途工作', eunuch: '剛剛檢查：沒有卡住的事',
+    question: '甲或乙', questionAge: '剛剛', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+  const stored: unknown[] = []
+  on('state.set', (_, e, next) => { if (JSON.stringify(e).includes('expanded')) stored.push((e as { value?: { value?: unknown } }).value?.value); return next(e) })
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify([brief]), stderr: '' } }) as never)
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('tool.call', () => ({ result: 'ok' }))
+  await $.tool.call({ tool: 'Bash', command: 'node C:/x/scripts/edict.mjs context --session claude:57e1' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const ui = await $.ui.mount({ plugin: 'edict', component: 'AbovePrompt', surface: 'terminal',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, scroll: { offset: 0, bodyRows: 20 } } } as never)
+  await ui.press({ key: 'open' })
+  await ui.press({ key: 'open' })
+  await ui.press({ key: 'question' })
+  await ui.unmount()
+  expect(JSON.stringify(stored)).toBe(JSON.stringify(['open', null, 'question']))
 })
