@@ -12,8 +12,9 @@ process.env.EDICT_AUTO_RELAY = '0';
 
 const cli = path.join(ROOT, 'bin', 'edict.mjs');
 
-test('relay CLI exposes usage and rejects missing explicit run/session or extra arguments', () => {
-  const invoke = args => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+test('relay CLI exposes usage and rejects missing explicit run/session or extra arguments', t => {
+  const dir = workspace(t);
+  const invoke = args => run(dir, args);
   const help = invoke(['help']);
   assert.equal(help.status, 0);
   assert.match(help.stdout, /edict relay --run/);
