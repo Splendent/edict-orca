@@ -12,6 +12,18 @@ export function beat(runId, interval, { once = false, now = Date.now(), pid = pr
   atomicJSON(file(runId), { pid, host: os.hostname(), at: new Date(now).toISOString(), interval, once, session, epoch });
 }
 
+// A sender whose message became owner-required asks the relay for a round now instead of after its interval, so
+// the forward lands before the coordinator, woken by the same head, forwards it by hand.
+const kickFile = runId => path.join(home(), 'relay', `${encodeURIComponent(runId)}.kick`);
+export function kickRelay(runId) {
+  fs.mkdirSync(path.dirname(kickFile(runId)), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(kickFile(runId), new Date().toISOString(), { mode: 0o600 });
+}
+// Consumes a pending kick; true when one was waiting.
+export function takeKick(runId) {
+  try { fs.unlinkSync(kickFile(runId)); return true; } catch { return false; }
+}
+
 // Every 太監 check, sent or not, goes to its own log beside the heartbeat, for the same reason.
 const checkLog = runId => path.join(home(), 'relay', `${encodeURIComponent(runId)}.taijian.jsonl`);
 export function logTaijianCheck(runId, entry) {

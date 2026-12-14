@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
-import { beat } from './relay-heartbeat.mjs';
+import { beat, takeKick } from './relay-heartbeat.mjs';
 import { coordinatorEpoch } from './workflow.mjs';
 
 const message = error => String(error?.message ?? error);
@@ -242,7 +242,8 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       if (loaded !== null) try {
         if (stamp() !== loaded) { emit({ type: 'restarted', pid: restart({ session: workflow.session, epoch, interval }), note: 'Edict 已更新；relay 以新版程式重新啟動' }); break; }
       } catch (error) { emit({ type: 'round-error', phase: 'restart', error: message(error), code: error?.code ?? null }); }
-      try { await setTimeout(interval * 1000, undefined, { signal: controller.signal }); }
+      // Wait in steps of at most a second so a sender's kick starts the next round early.
+      try { for (let left = interval * 1000; left > 0 && !takeKick(runId); left -= 1000) await setTimeout(Math.min(left, 1000), undefined, { signal: controller.signal }); }
       catch (error) { if (error.name !== 'AbortError') throw error; }
     } while (!controller.signal.aborted);
     return manualRequired || roundFailed ? 1 : 0;

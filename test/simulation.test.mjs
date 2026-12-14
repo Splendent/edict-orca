@@ -8,6 +8,7 @@ import { Workflow } from '../src/workflow.mjs';
 import { activate } from '../src/session.mjs';
 import { defaults } from '../src/config.mjs';
 import { runRelay } from '../src/relay.mjs';
+import { beat, kickRelay } from '../src/relay-heartbeat.mjs';
 import { FakeOrca } from './fake-orca.mjs';
 
 // Whole-Run simulation: one work item from objective to closure, every member acting through Edict and every native
@@ -430,4 +431,49 @@ test('a head cut off on an item cancelled since is woken without it, and a forwa
   assert.equal(sent.state, 'owner-required');
   await s.relayRound();
   assert.equal(w.run(runId).messages.find(x => x.forwardOf === sent.messageId)?.state, 'delivered');
+});
+
+test('a refused peer message kicks the live relay, a second forward is told it is done, and a relay that lost the race skips it', async t => {
+  const s = world(t), { w, runId, root, as, done } = s;
+  root();
+  w.add(runId, { id: 'W-001', title: 'feature', requirement: 'Implement', reads: ['src'], writes: ['src'], acceptance: ['works'] });
+  const zhongshu = w.launch(runId, 'zhongshu', 'head', undefined, { spec: 'Plan' }).member.id;
+  const menxia = w.launch(runId, 'menxia', 'head', undefined, { spec: 'Review' }).member.id;
+  for (const id of [zhongshu, menxia]) done(id);
+  as(zhongshu); w.plan(runId, 'W-001', { generation: 1, description: 'Write src/out.txt', reads: ['src'], writes: ['src'], acceptance: ['works'] });
+  w.launch(runId, 'menxia', 'head', 'W-001', { spec: 'Review W-001', generation: 1 });
+  beat(runId, 30, { session: w.session });
+  const kick = path.join(process.env.EDICT_HOME, 'relay', `${encodeURIComponent(runId)}.kick`);
+  as(zhongshu); const first = w.message(runId, menxia, 'W-001', 'Review this', undefined, 1);
+  assert.equal(first.state, 'owner-required');
+  assert.ok(fs.existsSync(kick), 'the sender asked the live relay for a round now');
+  root(); const forwarded = w.forward(runId, first.messageId);
+  assert.equal(forwarded.state, 'delivered');
+  const again = w.forward(runId, first.messageId);
+  assert.deepEqual([again.state, again.alreadyForwarded, again.forwardedMessageId], ['delivered', true, forwarded.id]);
+  done(menxia);
+  as(zhongshu); const second = w.message(runId, menxia, 'W-001', 'And this', undefined, 1);
+  assert.equal(second.state, 'owner-required');
+  // The root forwards by hand between the relay's read and its own admission.
+  root(); const own = w.forward.bind(w);
+  w.forward = (id, messageId, relay) => { if (relay) own(id, messageId); return own(id, messageId, relay); };
+  const rows = w.relay(runId);
+  w.forward = own;
+  const row = rows.find(x => x.messageId === second.messageId);
+  assert.deepEqual([row.state, row.manualRequired, row.skipped], ['delivered', false, true]);
+});
+
+test('a kick starts the next polling relay round before its interval ends', async t => {
+  const s = world(t), { w, runId, root } = s;
+  root();
+  let rounds = 0; const own = w.relay.bind(w);
+  w.relay = (...args) => { rounds += 1; return own(...args); };
+  const stop = new AbortController();
+  const running = runRelay(w, runId, { interval: 30, remindInterval: 0, output: () => {}, signal: stop.signal });
+  const until = async ok => { for (let i = 0; i < 100 && !ok(); i++) await new Promise(r => setTimeout(r, 50)); };
+  await until(() => rounds === 1);
+  kickRelay(runId);
+  await until(() => rounds === 2);
+  stop.abort(); await running;
+  assert.equal(rounds, 2, 'the kick started a second round well inside the 30-second interval');
 });

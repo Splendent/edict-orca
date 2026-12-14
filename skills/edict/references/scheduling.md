@@ -60,6 +60,8 @@ report 只許頭領送既有頭領，仍核對真實身分、角色路由、共�
 edict team forward "$EDICT_MESSAGE_ID" --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID"
 ```
 
+relay 在執行時，send 回應 owner-required 的同時叫醒 relay 立刻跑一輪，不等輪詢間隔，所以多半在寄件頭領的回報到達原對話前就已轉送。原對話收到這類回報時不必先手動 forward；手動 forward 一則已轉送並送達的訊息會回 state=delivered、alreadyForwarded=true 與既有的 forwardedMessageId，不算失敗；正在轉送中（forwarding）的訊息則拒絕並寫明不要重送。
+
 forward 不帶任意 body，不讓 root 重做審查或擴大內容；保留原訊息 kind，不能把 handoff 換成 report 繞過控制。原訊息與代送操作的 ID、原發起者、目標、工作世代及結果保留。不要在 consumer_fenced 後直接改用裸原生 send，避免繞過業務與資源檢查。
 
 頭領之間的訊息多半要靠 relay 轉送，所以 relay 由 Edict 自動啟動：`run open` 及太子之後每個帶 `--run` 的 edict 命令，若此 Run 沒有 relay 程序在執行，會在背景啟動一個（紀錄寫到 EDICT_HOME 的 `relay/<RunID>.log`），結果見 `run open` 回應的 `relay` 欄位。成員的命令不會啟動 relay，只在 relay 沒有執行時通知太子。同一 Run 同時只會有一個 relay；relay 程序仍在但輪次延遲（例如 Orca 連不上）時不另開。環境變數 `EDICT_AUTO_RELAY=0` 停用自動啟動。
@@ -71,9 +73,9 @@ edict relay --run "$EDICT_RUN_ID" --session "$EDICT_SESSION_ID" --log /absolute/
 edict relay --run "$EDICT_RUN_ID" --session "$EDICT_SESSION_ID" --once --log /absolute/reports/relay.jsonl
 ```
 
-預設每 30 秒讀取 pending.ownerRequired，`--interval <秒>` 可改輪詢間隔；`--once` 只跑一輪，適合定期檢查呼叫。Ctrl+C 結束輪詢並關閉紀錄檔；已開始的原生呼叫仍完成既有收據保存。relay 逐則沿用 team forward 的原始 body、kind、世代、路由、控制與資源檢查，所有原生呼叫都在 workflow 鎖外，沒有業務判斷。
+預設每 30 秒讀取 pending.ownerRequired（有新的 owner-required 時提前一輪），`--interval <秒>` 可改輪詢間隔；`--once` 只跑一輪，適合定期檢查呼叫。Ctrl+C 結束輪詢並關閉紀錄檔；已開始的原生呼叫仍完成既有收據保存。relay 逐則沿用 team forward 的原始 body、kind、世代、路由、控制與資源檢查，所有原生呼叫都在 workflow 鎖外，沒有業務判斷。
 
-每則自動嘗試最多一次，嘗試紀錄與 forward 准入在同一交易保存，因此多個 relay 或程序重啟不重複送達。stdout 與可選的 JSONL 紀錄包含 messageId（原訊息）、forwardedMessageId（Edict 新訊息）、nativeMessageId（收據若有）、state、originalState、manualRequired 與錯誤。成功記錄「已由 relay 轉送 <新 id>」，不額外通知或喚醒寄件頭領。拒絕或結果未知時保留 forward 既有狀態與證據，不自動重試；manualRequired=true 交人工核對。明確拒絕後原訊息保留 owner-required；未知結果保留 forwarding 及未知操作，先由原發起身分 recover 核對，禁止直接重送。准入檢查失敗也保存一次嘗試，原訊息狀態不變。已嘗試過的訊息在同一個 relay 程序內只記錄嘗試結果與一次 skipped 列；狀態或錯誤改變時才再記錄，manualRequired 與結束碼不受影響。
+每則自動嘗試最多一次，嘗試紀錄與 forward 准入在同一交易保存，因此多個 relay 或程序重啟不重複送達。stdout 與可選的 JSONL 紀錄包含 messageId（原訊息）、forwardedMessageId（Edict 新訊息）、nativeMessageId（收據若有）、state、originalState、manualRequired 與錯誤。成功記錄「已由 relay 轉送 <新 id>」，不額外通知或喚醒寄件頭領。拒絕或結果未知時保留 forward 既有狀態與證據，不自動重試；manualRequired=true 交人工核對。明確拒絕後原訊息保留 owner-required；未知結果保留 forwarding 及未知操作，先由原發起身分 recover 核對，禁止直接重送。准入檢查失敗也保存一次嘗試，原訊息狀態不變；但原訊息在這期間已由他人轉送並送達時，記為 state=delivered、skipped=true，不要求人工處理。已嘗試過的訊息在同一個 relay 程序內只記錄嘗試結果與一次 skipped 列；狀態或錯誤改變時才再記錄，manualRequired 與結束碼不受影響。
 
 訊息是否送達依 Orca 收據的 effects 判定：有 `dispatch_input` 且 state 為 accepted（或是送進仍開啟 Dispatch 的純訊息收據）才算送達。收據帶有 Task／Dispatch 但沒有這一項時：
 
