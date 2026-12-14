@@ -112,7 +112,7 @@ edict team ensure hanlin --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --s
 
 ### 翰林學士
 
-翰林學士處理太子直接交辦的簡單、小或需要立刻回答的事，不建立工作項目，不經中書方案、門下核可與刑部驗收。root 以不帶 work 的 `team send` 交辦，正文寫要查或要改什麼；翰林學士以原生 worker_done 直接回報 root。中書、門下、尚書與六部都不能交辦給翰林學士，翰林學士也不能交接給它們。
+翰林學士處理太子直接交辦的簡單、小或需要立刻回答的事，不建立工作項目，不經中書方案、門下核可與刑部驗收。root 以不帶 work 的 `team send` 交辦，正文寫要查或要改什麼；翰林學士以原生 worker_done 直接回報 root。翰林學士可以同時有好幾位：與每位在辦的事都不相關的新事，root 以 `edict team ensure hanlin --new` 另開一位（spec 同空頭領）再 `team send` 給它；同一件事的後續交回已有前情的那位。同時最多 4 位，已滿時 `--new` 被拒絕並列出現有成員 ID，改交其中一位。不帶 `--new` 的 ensure 沿用既有的那位。中書、門下、尚書與六部都不能交辦給翰林學士，翰林學士也不能交接給它們。
 
 - 預設自己做：查證、讀程式碼或文件、回答問題。
 - 自己修改檔案前，先登記本輪要改的檔案：`edict claim --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --writes src/a.mjs,docs/b.md`。同一輪的登記累加，合計最多 3 個檔案，不接受目錄或 `*`；與任何 Run 的在途寫入衝突時拒絕。登記的檔案在本輪結束（worker_done 結算）後釋放，下一次交辦重新登記。

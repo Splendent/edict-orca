@@ -17,6 +17,8 @@ export const ROLES = {
 };
 // 翰林學士 acts without plan or review, so each turn or delegation may write only a few named files.
 export const HANLIN_WRITE_LIMIT = 3;
+// How many 翰林學士 the root may keep at once, each on its own unrelated errands.
+export const HANLIN_HEAD_LIMIT = 4;
 export const AGENTS = ['claude', 'codex', 'cursor'];
 // Root (taizi) duty card: printed by context and handoff so the coordinating conversation keeps its boundaries.
 export const TAIZI_DUTY = [

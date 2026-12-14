@@ -1621,6 +1621,14 @@ test('翰林學士 takes the root errands straight, edits at most three claimed 
   f.root();
   const hanlin = f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'Wait for errands from the root' }).member;
   assert.equal(hanlin.title, '翰林學士');
+  // Without new, ensure keeps the one 翰林學士; with new, the root opens more for unrelated errands, up to the limit.
+  assert.equal(f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'x' }).member.id, hanlin.id);
+  const more = [1, 2, 3].map(() => f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'x', new: true }).member.id);
+  assert.equal(new Set([hanlin.id, ...more]).size, 4);
+  assert.throws(() => f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'x', new: true }), /翰林學士已有 4 位（上限 4）/);
+  const zhongshu = f.w.launch('run-test', 'zhongshu', 'head', undefined, { spec: 'x' }).member.id;
+  assert.equal(f.w.launch('run-test', 'zhongshu', 'head', undefined, { spec: 'x', new: true }).member.id, zhongshu, 'only 翰林學士 opens another');
+  assert.equal(f.w.message('run-test', more[2].slice(0, 8), undefined, 'An unrelated question').state, 'delivered');
   assert.throws(() => f.w.launch('run-test', 'hanlin', 'head', 'W-001', { spec: 'x', generation: 1 }), /翰林學士不處理工作項目/);
   assert.throws(() => f.w.message('run-test', 'ffffffff', undefined, 'x'), /找不到成員 ffffffff/);
   assert.throws(() => f.w.message('run-test', hanlin.id.slice(0, 4), undefined, 'x'), /找不到成員/);

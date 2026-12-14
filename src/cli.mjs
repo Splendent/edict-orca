@@ -63,6 +63,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict run objective --run <RunID> --objective <新目標> --user-quote <使用者原話> --session <ID>
     （僅原協調者；修改 Edict 記錄的 Run 目標並記入 history。Orca 原生 Run 保留建立時的目標）
   edict team ensure <zhongshu|menxia|shangshu|hanlin> --run <RunID> --spec-file <JSON|-> --session <ID>
+  edict team ensure hanlin --new --run <RunID> --spec-file <JSON|-> --session <ID>   （另開一位翰林學士處理不相關的事，同時最多 4 位）
 
 頭領與執行代理的工作操作：
   edict work add --run <RunID> --spec-file <JSON|-> --session <ID>
@@ -206,7 +207,7 @@ export async function main(argv) {
     coordinator: { type: 'string' }, 'mode-confirmed': { type: 'boolean' },
     agent: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' },
     'clear-model': { type: 'boolean' }, 'clear-effort': { type: 'boolean' }, 'import-config': { type: 'string' },
-    'spec-file': { type: 'string' }, 'dry-run': { type: 'boolean' }, run: { type: 'string' },
+    'spec-file': { type: 'string' }, 'dry-run': { type: 'boolean' }, new: { type: 'boolean' }, run: { type: 'string' },
     task: { type: 'string' }, deps: { type: 'string' }, parent: { type: 'string' },
     'plan-file': { type: 'string' }, concurrency: { type: 'string' },
     worktree: { type: 'string' }, repo: { type: 'string' }, name: { type: 'string' },
@@ -458,7 +459,7 @@ async function executeCommand(options, command, sub, role) {
       print(result); return result.confirmed === false ? 1 : 0;
     }
     if (sub !== 'ensure' || !role) throw new Error('用法：team ensure <角色> --spec-file <JSON>');
-    const result = workflow.launch(options.run, role, 'head', options.work, input());
+    const result = workflow.launch(options.run, role, 'head', options.work, options.new ? { ...input(), new: true } : input());
     print(result); return result.confirmed === false ? 1 : 0;
   }
   if (command === 'queue') {

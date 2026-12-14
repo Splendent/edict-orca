@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { home, readSession, requireActive, atomicJSON, writeSession, readJSON } from './session.mjs';
-import { ROLES, HANLIN_WRITE_LIMIT, workerSpec } from './roles.mjs';
+import { ROLES, HANLIN_WRITE_LIMIT, HANLIN_HEAD_LIMIT, workerSpec } from './roles.mjs';
 import { resolveSettings } from './config.mjs';
 import { geometry, mergeGeometry, overlapDetails } from './ranges.mjs';
 import { NativeRuntime, sendArgs, startArgs, preflightNative, nativeArgs, HANDOFF_SUBJECT } from './native.mjs';
@@ -1365,7 +1365,13 @@ export class Workflow {
       if (!bootstrap && !['zhongshu', 'menxia', 'hanlin'].includes(role) && !approval(run, item)) fail('缺少門下對目前方案的正式核可');
       if (item && actor.scopes[0] !== '*' && !actor.scopes.includes(work)) fail('頭領沒有此工作項目的委派');
       if (position === 'head') {
-        const existing = Object.values(run.members).find(x => x.role === role && x.position === 'head' && !x.retired);
+        const heads = Object.values(run.members).filter(x => x.role === role && x.position === 'head' && !x.retired);
+        // The root opens another 翰林學士 for an unrelated errand (new), so errands run side by side; a follow-up goes to
+        // the one that already has the context, by team send to its member ID.
+        if (role === 'hanlin' && data?.new) {
+          if (heads.length >= HANLIN_HEAD_LIMIT) fail(`翰林學士已有 ${heads.length} 位（上限 ${HANLIN_HEAD_LIMIT}）；以 team send 把這件事交給其中一位：${heads.map(x => x.id.slice(0, 8)).join('、')}`);
+        }
+        const existing = role === 'hanlin' && data?.new ? null : heads[0];
         if (existing) { if (work && !existing.scopes.includes('*') && !existing.scopes.includes(work)) existing.scopes.push(work); return { existing }; }
         if (['menxia', 'shangshu'].includes(role) && !bootstrap) fail('原協調者須先建立無工作授權的三省頭領；以原生 ask 請原協調者處理，不自行增加巢狀深度');
       }
