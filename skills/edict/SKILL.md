@@ -33,7 +33,7 @@ disable-model-invocation: true
 
 Claude Code 會把這個技能資料夾當成外掛 `edict@skills-dir` 自動載入（因為安裝時連結到 `~/.claude/skills/edict`），提供兩件事，Codex 與 Cursor 沒有：
 
-- `/edict-panel [session]`：在對話旁開 Edict 面板，顯示看板的開頭幾行（待使用者回答以粗體顯示）與未完成的工作項目，每 30 秒更新。不帶 session 時看本對話。
+- 狀態列：本對話有啟用中的 Run 時，在提示列下方顯示一行 Run 狀態、待使用者回答、太子與太監的狀態及未完成工作數，每 30 秒更新。對話使用的 Edict session 取自本對話執行的 edict 指令的 `--session`；交棒或 resume 後 Claude 對話 ID 與 Edict session 不同也能對上。`/edict-status [session]` 立即更新並印出同一行，帶 session 時改看該 session。
 - 本對話的 Run 在使用者休息模式時，使用者送出任何訊息都會由外掛先執行 `remind back`，並要求太子在回覆第一行寫「已解除休息模式，太監恢復提醒」；Orca 的喚醒訊息不算。
 
 沒有啟用 Edict 的對話只在使用者送出訊息時查一次 status，不輪詢。EDICT_HOME 不是預設值時，在 `~/.claude/settings.json` 設 `"pluginConfigs": { "edict@skills-dir": { "options": { "edictHome": "<EDICT_HOME>" } } }`。

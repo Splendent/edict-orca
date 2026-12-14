@@ -1,17 +1,15 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { EdictView } from '../types'
-
 // Claude Code loads this folder as a plugin because the Edict skill is linked into ~/.claude/skills; it runs in every
 // conversation, so it stays quiet (one status check per user message, no polling) unless Edict is active here.
-const PANE = 'edict-panel'
 
+// The Edict session this conversation uses. It is not the Claude conversation id after a handoff or a resume, so it is
+// read from the --session of the edict commands the conversation runs, or set with /edict-status <session>.
 const target = atom({ plugin: 'edict', key: 'target' } as const, null, { shape: 'target-1' })
-const view = atom({ plugin: 'edict', key: 'view' } as const, null, { shape: 'view-1' })
 
 // Board text: header lines come before the first table; work items are the 4-column table rows.
-export function parseBoard(text: string): Pick<EdictView, 'header' | 'items'> {
+export function parseBoard(text: string) {
   const lines = text.split(/\r?\n/)
   const first = lines.findIndex(line => line.startsWith('|'))
   const header = (first < 0 ? lines : lines.slice(0, first)).filter(line => line.trim())
@@ -21,6 +19,19 @@ export function parseBoard(text: string): Pick<EdictView, 'header' | 'items'> {
     .filter(cells => cells.length === 4 && /^W-/.test(cells[0] ?? ''))
     .map(([id = '', title = '', status = '']) => ({ id, title, status }))
   return { header, items }
+}
+
+// One status line: Run state, the open question, what the root and the eunuch are doing, and the open work count.
+export function summary(board: ReturnType<typeof parseBoard>) {
+  const [state = '', ...rest] = board.header
+  const open = board.items.filter(item => item.status !== 'Done').length
+  const picked = rest.filter(line => /^(待使用者回答|太子：|太監：)/.test(line))
+  return [state.replace(/^Edict 狀態｜/, 'Edict｜'), ...picked, `未完成 ${open}`].join('｜')
+}
+
+// The --session of an edict CLI command (node .../edict.mjs <cmd> --session <id>), or null for any other command.
+export function sessionOf(command: string): string | null {
+  return /\bedict\.mjs\b[^\n]*?--session[ =]["']?([^\s"';|]+)/.exec(command)?.[1] ?? null
 }
 
 let edictHome = ''
@@ -33,31 +44,38 @@ async function edict($: EngineInterface, args: string[]) {
   return ran.stdout
 }
 
+async function sessionOfThis($: EngineInterface) {
+  return (await read($, target)) ?? `claude:${await $.session.id()}`
+}
+
 async function status($: EngineInterface, session: string): Promise<{ active?: boolean; runId?: string | null }> {
   return JSON.parse(await edict($, ['status', '--session', session]))
 }
 
-// Polls only once this conversation (or the one /edict-panel names) has an active Run.
+// Polls only once this conversation has an active Run.
 function startPolling($: EngineInterface) {
   if (polling) return
   polling = true
   $.clock.every(30_000, () => refresh($))
 }
 
-async function refresh($: EngineInterface) {
-  const session = (await read($, target)) ?? `claude:${await $.session.id()}`
-  const at = new Date().toLocaleTimeString()
+// Updates the status line and returns its text; an inactive conversation gets no status line.
+async function refresh($: EngineInterface): Promise<string> {
+  const session = await sessionOfThis($)
   try {
     const state = await status($, session)
     if (!state.active || !state.runId) {
-      await update($, view, () => ({ at, runId: null, header: [], items: [], error: `${session} 沒有啟用中的 Edict Run；用 /edict-panel <session> 指定太子的對話` }))
-      return
+      $.ui.status(undefined)
+      return `${session} 沒有啟用中的 Edict Run`
     }
     startPolling($)
-    const board = parseBoard(await edict($, ['board', '--session', session, '--run', state.runId]))
-    await update($, view, () => ({ at, runId: state.runId ?? null, ...board, error: null }))
+    const line = summary(parseBoard(await edict($, ['board', '--session', session, '--run', state.runId])))
+    $.ui.status(line)
+    return line
   } catch (err) {
-    await update($, view, () => ({ at, runId: null, header: [], items: [], error: String((err as Error).message ?? err) }))
+    const line = `Edict：讀取狀態失敗：${String((err as Error).message ?? err)}`
+    $.ui.status(line)
+    return line
   }
 }
 
@@ -66,7 +84,7 @@ export const isOrcaWake = (text: string) => /^\s*You have \d+ orchestration mess
 
 // The user wrote while this conversation's Run rests: end the rest in code instead of trusting the root to remember.
 async function releaseRest($: EngineInterface): Promise<string | null> {
-  const session = `claude:${await $.session.id()}`
+  const session = await sessionOfThis($)
   const state = await status($, session)
   if (!state.active || !state.runId) return null
   startPolling($)
@@ -89,38 +107,27 @@ export const register: Register = (on, options) => {
     return next({ ...e, context: [...(e.context ?? []), note] })
   })
 
+  // Learn this conversation's Edict session from the edict commands it runs.
+  on('tool.call', async ($, e, next) => {
+    const ran = await next(e)
+    const command = (e.tool === 'Bash' || e.tool === 'PowerShell') ? e.command : ''
+    const session = sessionOf(command)
+    if (session && ran.deny === undefined && ran.isError !== true && session !== (await read($, target))) {
+      await update($, target, () => session)
+      void refresh($)
+    }
+    return ran
+  })
+
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'edict-panel', description: 'Show an Edict Run in a pane: /edict-panel [session]' })
+    await $.command.register({ name: 'edict-status', description: 'Show this conversation\'s Edict Run in the status line: /edict-status [session]' })
     void refresh($)
     return next(e)
   })
 
-  on('command.run', { command: 'edict-panel' }, async ($, e) => {
-    const session = e.args.trim()
+  on('command.run', { command: 'edict-status' }, async ($, e) => {
+    const session = e.args.trim().replace(/[。，.,]+$/, '')
     if (session) await update($, target, () => session)
-    await refresh($)
-    await $.ui.open({ id: PANE, title: 'Edict' })
-    return { text: `Edict pane opened${session ? ` for ${session}` : ''}.` }
-  })
-
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
-    const shown = await read($, view)
-    if (!shown) return <Text dimColor>讀取中…</Text>
-    const open = shown.items.filter(item => item.status !== 'Done')
-
-    return (
-      <Box flexDirection="column">
-        <Text dimColor>更新於 {shown.at}{polling ? '（每 30 秒）' : ''}</Text>
-        {shown.error && <Text color="red" wrap="wrap">{shown.error}</Text>}
-        {shown.header.map(line => (
-          <Text bold={line.startsWith('待使用者回答')} wrap="wrap">{line}</Text>
-        ))}
-        {shown.runId && <Text bold>未完成工作（{open.length}）</Text>}
-        {open.map(item => (
-          <Text wrap="truncate-end">{item.status.padEnd(7)} {item.id} {item.title}</Text>
-        ))}
-      </Box>
-    )
+    return { text: await refresh($) }
   })
 }
