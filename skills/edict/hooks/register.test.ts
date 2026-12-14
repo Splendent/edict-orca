@@ -137,3 +137,30 @@ test('a head or a watcher that ran an edict command with the root\'s session sho
   expect(await ui.find({ type: 'Text', text: /Edict/ })).toBeUndefined()
   await ui.unmount()
 })
+
+test('in the root\'s conversation the user\'s message is recorded as the answer to the open question; an Orca wake line is not', async ($, on) => {
+  const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '-', eunuch: '-', owner: true, question: '甲或乙', questionAge: '剛剛', open: [] }
+  const calls: string[][] = []
+  on('process.run', (_, e) => {
+    calls.push(e.argv.slice(2))
+    const out = e.argv[2] === 'board' ? [brief] : e.argv[3] === 'list' ? { resting: null, userQuestion: { question: '甲或乙' } } : { answer: '甲' }
+    return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } }
+  })
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
+  on('session.id', () => ({ value: 'root' }))
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('tool.call', () => ({ result: 'ok' }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => { toasts.push(JSON.stringify(e)); return { value: undefined } })
+  const seen: string[][] = []
+  on('prompt.submit', (_, e) => { seen.push([...(e.context ?? [])].map(String)); return { text: e.text } })
+  await $.tool.call({ tool: 'Bash', command: 'node C:/x/scripts/edict.mjs sync --session claude:57e1 --run run_x' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  await $.prompt.submit({ text: 'You have 1 orchestration message. Run orca orchestration check', asUser: true })
+  expect(calls.some(c => c[1] === 'answer')).toBe(false)
+  await $.prompt.submit({ text: ' 甲 ', asUser: true })
+  expect(calls.find(c => c[1] === 'answer')).toEqual(['remind', 'answer', '--session', 'claude:57e1', '--run', 'run_x', '--user-quote', '甲'])
+  expect(seen.at(-1)?.some(note => note.includes('已自動記為待答問題的回答') && note.includes('甲或乙'))).toBe(true)
+  expect(toasts.some(t => t.includes('已把這則訊息記為 Edict 問題的回答'))).toBe(true)
+  await new Promise(resolve => setTimeout(resolve, 10))
+})
