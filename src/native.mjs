@@ -70,13 +70,16 @@ export class NativeRuntime {
     const data = this.call(['orchestration', 'run-current']);
     return data.run?.id || data.runId || null;
   }
-  identity(runId) {
+  // Whether the calling terminal coordinates the Run: Orca binds a Run to its coordinator's terminal.
+  ownsRun(runId) {
     const current = this.call(['orchestration', 'run-current']).run;
-    if (current?.id === runId) return { owner: true };
-    if (current?.coordinator_handle) {
-      const target = this.call(['orchestration', 'run-show', '--id', runId]).run;
-      if (target?.coordinator_handle === current.coordinator_handle && !target.legacy) return { owner: true };
-    }
+    if (current?.id === runId) return true;
+    if (!current?.coordinator_handle) return false;
+    const target = this.call(['orchestration', 'run-show', '--id', runId]).run;
+    return target?.coordinator_handle === current.coordinator_handle && !target.legacy;
+  }
+  identity(runId) {
+    if (this.ownsRun(runId)) return { owner: true };
     const data = this.call(['orchestration', 'check', '--peek']);
     if (data.runId !== runId || !data.dispatchId) throw Object.assign(new Error('Orca 未確認目前呼叫者屬於此 Run；不接受自行指定角色或成員身分'), { code: 'EDICT_NOT_RUN_CALLER' });
     const detail = this.call(['orchestration', 'worker-show', '--dispatch', data.dispatchId]);

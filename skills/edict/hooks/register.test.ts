@@ -43,7 +43,7 @@ test('outside an active Edict conversation a user message only asks for the brie
 test('after the conversation runs an edict command, the band shows that Edict session\'s line, with the question and unfinished work to reveal', async ($, on) => {
   const sessions: string[] = []
   const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '沒有在途工作', eunuch: '剛剛檢查：沒有卡住的事',
-    question: '甲或乙', questionAge: '剛剛', questionFile: 'C:/plans/mock.jpg', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+    owner: true, question: '甲或乙', questionAge: '剛剛', questionFile: 'C:/plans/mock.jpg', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
   on('process.run', (_, e) => {
     const i = e.argv.indexOf('--session')
     if (i > 0) sessions.push(e.argv[i + 1] ?? '')
@@ -76,7 +76,7 @@ test('after the conversation runs an edict command, the band shows that Edict se
 
 test('from the keyboard, Enter or a hotkey on a part pins its reveal open and a second press closes it', async ($, on) => {
   const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '沒有在途工作', eunuch: '剛剛檢查：沒有卡住的事',
-    question: '甲或乙', questionAge: '剛剛', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+    owner: true, question: '甲或乙', questionAge: '剛剛', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
   const stored: unknown[] = []
   on('state.set', (_, e, next) => { if (JSON.stringify(e).includes('expanded')) stored.push((e as { value?: { value?: unknown } }).value?.value); return next(e) })
   on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify([brief]), stderr: '' } }) as never)
@@ -113,25 +113,27 @@ test('a shell variable an earlier version stored as the session is ignored, so a
   expect(sessions).toEqual(['claude:s1'])
 })
 
-test('a conversation that only watches the Run does not try to end the root\'s rest on every message', async ($, on) => {
-  // An outsider is refused for having no member binding, a head for not being the root.
-  const refusals = ['失敗：原生呼叫者沒有有效團隊成員綁定', '失敗：只有目前協調此 Run 的對話可以設定太監提醒']
-  const brief = { runId: 'run_x', line: 'Edict｜你休息中，太監暫停提醒｜未完成 1', state: '進行中', root: '-', eunuch: '-', question: null, questionAge: null, open: [] }
+test('a head or a watcher that ran an edict command with the root\'s session shows no box and leaves the rest alone', async ($, on) => {
+  const brief = { runId: 'run_x', line: 'Edict｜你休息中，太監暫停提醒｜未完成 1', state: '進行中', root: '-', eunuch: '-', question: null, questionAge: null, open: [], owner: false }
+  const calls: string[] = []
   on('process.run', (_, e) => {
-    const sub = e.argv.slice(2, 4).join(' ')
-    if (sub === 'board --brief') return { value: { exitCode: 0, stdout: JSON.stringify([brief]), stderr: '' } }
-    if (sub === 'remind list') return { value: { exitCode: 0, stdout: '{"resting":{"at":"2026-01-01T00:00:00Z"}}', stderr: '' } }
-    return { value: { exitCode: 1, stdout: '', stderr: refusals.shift() ?? '' } }
+    calls.push(e.argv.slice(2, 4).join(' '))
+    return { value: { exitCode: 0, stdout: JSON.stringify([brief]), stderr: '' } }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
-  on('session.id', () => ({ value: 'watcher' }))
+  on('session.id', () => ({ value: 'head' }))
   on('clock.every', () => ({ value: undefined }) as never)
+  on('tool.call', () => ({ result: 'ok' }))
   const toasts: string[] = []
   on('ui.toast', (_, e) => { toasts.push(JSON.stringify(e)); return { value: undefined } })
-  const sent: string[][] = []
-  on('prompt.submit', (_, e) => { sent.push([...(e.context ?? [])].map(String)); return { text: e.text } })
-  await $.prompt.submit({ text: '繼續', asUser: true })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.tool.call({ tool: 'Bash', command: 'node C:/x/scripts/edict.mjs sync --session claude:57e1 --run run_x' })
+  await new Promise(resolve => setTimeout(resolve, 10))
   await $.prompt.submit({ text: '繼續', asUser: true })
   expect(toasts).toEqual([])
-  expect(sent).toEqual([[], []])
+  expect(calls.every(c => c === 'board --brief')).toBe(true)
+  const ui = await $.ui.mount({ plugin: 'edict', component: 'AbovePrompt', surface: 'terminal',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, scroll: { offset: 0, bodyRows: 20 } } } as never)
+  expect(await ui.find({ type: 'Text', text: /Edict/ })).toBeUndefined()
+  await ui.unmount()
 })

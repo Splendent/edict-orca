@@ -2,7 +2,7 @@ export type Brief = {
   runId: string; line: string; state: string; root: string; eunuch: string
   question: string | null; questionAge: string | null; questionFile?: string | null
   open: { id: string; title: string; status: string }[]
-  at?: string; error?: string | null
+  owner?: boolean; at?: string; error?: string | null
 }
 
 declare module 'claude-code' {

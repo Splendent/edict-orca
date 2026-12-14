@@ -55,10 +55,13 @@ function startPolling($: EngineInterface) {
 async function refresh($: EngineInterface): Promise<string> {
   const session = await sessionOfThis($)
   try {
-    const now = await brief($, session)
+    const found = await brief($, session)
+    // Only the root's conversation shows the box; a head or a watcher that ran an edict command with its session does not.
+    const now = found?.owner ? found : null
     const at = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     await update($, shown, () => (now ? { ...now, at, error: null } : null))
-    if (!now) return `${session} 沒有啟用中的 Edict Run`
+    if (!found) return `${session} 沒有啟用中的 Edict Run`
+    if (!now) return `${found.runId} 由其他對話（太子）協調；方框只顯示在太子的對話`
     startPolling($)
     return [now.line, ...(now.question ? [`待你回答：${now.question}`] : []), ...now.open.map(item => `${item.status} ${item.id} ${item.title}`)].join('\n')
   } catch (err) {
@@ -75,18 +78,13 @@ export const isOrcaWake = (text: string) => /^\s*You have \d+ orchestration mess
 async function releaseRest($: EngineInterface): Promise<string | null> {
   const session = await sessionOfThis($)
   const state = await brief($, session)
-  if (!state) return null
+  // Only the root's user ends the rest: a head or a watcher that ran an edict command with its session is not talking
+  // to the root, and Edict refuses remind back there.
+  if (!state?.owner) return null
   startPolling($)
   const run = ['--session', session, '--run', state.runId]
   if (!JSON.parse(await edict($, ['remind', 'list', ...run])).resting) return null
-  let back: { released?: boolean }
-  try { back = JSON.parse(await edict($, ['remind', 'back', ...run])) } catch (err) {
-    // A conversation that only watches the Run (it ran an edict command with the root's session) is not the root:
-    // its user is not talking to the root, so the rest stays and there is nothing to report.
-    // Edict refuses it as an outsider (no member binding) or as a member that is not the root.
-    if (/原生呼叫者沒有有效團隊成員綁定|只有目前協調此 Run 的對話/.test((err as Error).message)) return null
-    throw err
-  }
+  const back = JSON.parse(await edict($, ['remind', 'back', ...run]))
   return back.released ? `[edict] 使用者傳了訊息，已自動執行 edict remind back（Run ${state.runId}）：休息模式已解除，不必再執行。回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理這則訊息。` : null
 }
 
