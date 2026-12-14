@@ -74,18 +74,28 @@ async function refresh($: EngineInterface): Promise<string> {
 // Orca wakes the coordinator by typing this line into its terminal; it is not the user speaking.
 export const isOrcaWake = (text: string) => /^\s*You have \d+ orchestration messages?\b/.test(text)
 
-// The user wrote while this conversation's Run rests: end the rest in code instead of trusting the root to remember.
-async function releaseRest($: EngineInterface): Promise<string | null> {
+// The user's own message in the root's conversation ends the rest and answers the open question, so neither waits on the
+// root remembering a command. Returns the toasts and the notes the root reads with the message.
+async function userSpoke($: EngineInterface, text: string): Promise<{ toasts: string[]; notes: string[] }> {
+  const said = { toasts: [] as string[], notes: [] as string[] }
   const session = await sessionOfThis($)
   const state = await brief($, session)
-  // Only the root's user ends the rest: a head or a watcher that ran an edict command with its session is not talking
-  // to the root, and Edict refuses remind back there.
-  if (!state?.owner) return null
+  // Only the root's user: a head or a watcher that ran an edict command with its session is not talking to the root,
+  // and Edict refuses remind back and remind answer there.
+  if (!state?.owner) return said
   startPolling($)
   const run = ['--session', session, '--run', state.runId]
-  if (!JSON.parse(await edict($, ['remind', 'list', ...run])).resting) return null
-  const back = JSON.parse(await edict($, ['remind', 'back', ...run]))
-  return back.released ? `[edict] 使用者傳了訊息，已自動執行 edict remind back（Run ${state.runId}）：休息模式已解除，不必再執行。回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理這則訊息。` : null
+  const now = JSON.parse(await edict($, ['remind', 'list', ...run]))
+  if (now.resting && JSON.parse(await edict($, ['remind', 'back', ...run])).released) {
+    said.toasts.push('已解除 Edict 休息模式')
+    said.notes.push(`[edict] 使用者傳了訊息，已自動執行 edict remind back（Run ${state.runId}）：休息模式已解除，不必再執行。回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理這則訊息。`)
+  }
+  if (now.userQuestion && text.trim()) {
+    await edict($, ['remind', 'answer', ...run, '--user-quote', text.trim()])
+    said.toasts.push('已把這則訊息記為 Edict 問題的回答')
+    said.notes.push(`[edict] 使用者這則訊息已自動記為待答問題的回答（edict remind answer，不必再執行）。問題原文：「${now.userQuestion.question}」。這則訊息沒有回答到的部分，以 edict remind ask 重新登記；整則與問題無關時，以 remind ask 把原問題登記回去。`)
+  }
+  return said
 }
 
 export const register: Register = (on, options) => {
@@ -93,12 +103,12 @@ export const register: Register = (on, options) => {
 
   on('prompt.submit', async ($, e, next) => {
     if (e.command || e.isMeta || isOrcaWake(e.text)) return next(e)
-    let note: string | null = null
-    try { note = await releaseRest($) } catch (err) { $.ui.toast(`edict：解除休息失敗：${(err as Error).message}`) }
-    if (!note) return next(e)
-    $.ui.toast('已解除 Edict 休息模式')
+    let said = { toasts: [] as string[], notes: [] as string[] }
+    try { said = await userSpoke($, e.text) } catch (err) { $.ui.toast(`edict：${(err as Error).message}`) }
+    if (!said.notes.length) return next(e)
+    $.ui.toast(said.toasts.join('；'))
     void refresh($)
-    return next({ ...e, context: [...(e.context ?? []), note] })
+    return next({ ...e, context: [...(e.context ?? []), ...said.notes] })
   })
 
   // Learn this conversation's Edict session from the edict commands it runs.

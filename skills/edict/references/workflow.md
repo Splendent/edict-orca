@@ -43,11 +43,11 @@ edict work add --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --spec-file /
   "writes": ["src"],
   "resources": [],
   "acceptance": ["實際輸出符合需求", "相關測試成功"],
-  "viaHanlin": "<team send 交翰林學士回傳的 messageId>"
+  "reason": "<一句為什麼要走完整流程>"
 }
 ```
 
-`work add` 必須帶 `viaHanlin` 或 `userQuote`，兩者都沒有時 CLI 拒絕建立：事情先以 `team send` 交翰林學士，它回報「需走完整流程」後，把那次 `team send` 回傳的 `messageId` 填入 `viaHanlin`（每個 messageId 只能用於一個工作項目，且須是太子已送達翰林學士的訊息）；使用者明確要求走完整流程時，改填使用者原話到 `userQuote`。依據記在項目的 `route`。
+`work add` 必須帶 `reason`、`viaHanlin` 或 `userQuote` 其中之一，都沒有時 CLI 拒絕建立：明顯要改程式或重新設計的事直接建立，`reason` 寫一句為什麼要走完整流程；小事（查證、回答問題、一兩行修改）先以 `team send` 交翰林學士，它回報「需走完整流程」後，把那次 `team send` 回傳的 `messageId` 填入 `viaHanlin`（每個 messageId 只能用於一個工作項目，且須是太子已送達翰林學士的訊息）；使用者明確要求走完整流程時，改填使用者原話到 `userQuote`。依據記在項目的 `route`。
 
 新項目自動從 generation 1 開始。reads／writes 是專案相對檔案或目錄，可用單獨 `*`，不接受 glob 或越出專案的路徑。resources 是明確互斥資源名稱；方案與委派的 writes 和 resources 必須是需求授權的子集。
 
@@ -112,7 +112,7 @@ edict team ensure hanlin --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --s
 
 ### 翰林學士
 
-翰林學士處理太子直接交辦的簡單、小或需要立刻回答的事，不建立工作項目，不經中書方案、門下核可與刑部驗收。root 以不帶 work 的 `team send` 交辦，正文寫要查或要改什麼；翰林學士以原生 worker_done 直接回報 root。中書、門下、尚書與六部都不能交辦給翰林學士，翰林學士也不能交接給它們。
+翰林學士處理太子直接交辦的簡單、小或需要立刻回答的事，不建立工作項目，不經中書方案、門下核可與刑部驗收。root 以不帶 work 的 `team send` 交辦，正文寫要查或要改什麼；翰林學士以原生 worker_done 直接回報 root。翰林學士可以同時有好幾位：與每位在辦的事都不相關的新事，root 以 `edict team ensure hanlin --new` 另開一位（spec 同空頭領）再 `team send` 給它；同一件事的後續交回已有前情的那位。同時最多 4 位，已滿時 `--new` 被拒絕並列出現有成員 ID，改交其中一位。不帶 `--new` 的 ensure 沿用既有的那位。中書、門下、尚書與六部都不能交辦給翰林學士，翰林學士也不能交接給它們。
 
 - 預設自己做：查證、讀程式碼或文件、回答問題。
 - 自己修改檔案前，先登記本輪要改的檔案：`edict claim --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --writes src/a.mjs,docs/b.md`。同一輪的登記累加，合計最多 3 個檔案，不接受目錄或 `*`；與任何 Run 的在途寫入衝突時拒絕。登記的檔案在本輪結束（worker_done 結算）後釋放，下一次交辦重新登記。

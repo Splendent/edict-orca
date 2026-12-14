@@ -1621,6 +1621,14 @@ test('翰林學士 takes the root errands straight, edits at most three claimed 
   f.root();
   const hanlin = f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'Wait for errands from the root' }).member;
   assert.equal(hanlin.title, '翰林學士');
+  // Without new, ensure keeps the one 翰林學士; with new, the root opens more for unrelated errands, up to the limit.
+  assert.equal(f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'x' }).member.id, hanlin.id);
+  const more = [1, 2, 3].map(() => f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'x', new: true }).member.id);
+  assert.equal(new Set([hanlin.id, ...more]).size, 4);
+  assert.throws(() => f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'x', new: true }), /翰林學士已有 4 位（上限 4）/);
+  const zhongshu = f.w.launch('run-test', 'zhongshu', 'head', undefined, { spec: 'x' }).member.id;
+  assert.equal(f.w.launch('run-test', 'zhongshu', 'head', undefined, { spec: 'x', new: true }).member.id, zhongshu, 'only 翰林學士 opens another');
+  assert.equal(f.w.message('run-test', more[2].slice(0, 8), undefined, 'An unrelated question').state, 'delivered');
   assert.throws(() => f.w.launch('run-test', 'hanlin', 'head', 'W-001', { spec: 'x', generation: 1 }), /翰林學士不處理工作項目/);
   assert.throws(() => f.w.message('run-test', 'ffffffff', undefined, 'x'), /找不到成員 ffffffff/);
   assert.throws(() => f.w.message('run-test', hanlin.id.slice(0, 4), undefined, 'x'), /找不到成員/);
@@ -1629,7 +1637,8 @@ test('翰林學士 takes the root errands straight, edits at most three claimed 
   assert.equal(errand.state, 'delivered');
   // The root's CLI path: an item names the errand 翰林學士 sent back, or the user's words.
   const item = (id, extra) => f.w.add('run-test', { id, title: id, requirement: 'x', acceptance: ['x'], ...extra }, { requireRoute: true });
-  assert.throws(() => item('W-R1'), /必須帶 viaHanlin 或 userQuote/);
+  assert.throws(() => item('W-R1'), /必須帶 reason、viaHanlin 或 userQuote/);
+  assert.deepEqual(item('W-R0', { reason: '面板要重新設計' }).route, { reason: '面板要重新設計' });
   assert.throws(() => item('W-R1', { viaHanlin: f.started?.operation?.id ?? 'nope' }), /不是太子已送達翰林學士/);
   assert.deepEqual(item('W-R1', { viaHanlin: errand.id }).route, { viaHanlin: errand.id });
   assert.throws(() => item('W-R2', { viaHanlin: errand.id }), /已用於 W-R1/);

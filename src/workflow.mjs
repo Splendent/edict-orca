@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { home, readSession, requireActive, atomicJSON, writeSession, readJSON } from './session.mjs';
-import { ROLES, HANLIN_WRITE_LIMIT, workerSpec } from './roles.mjs';
+import { ROLES, HANLIN_WRITE_LIMIT, HANLIN_HEAD_LIMIT, workerSpec } from './roles.mjs';
 import { resolveSettings } from './config.mjs';
 import { geometry, mergeGeometry, overlapDetails } from './ranges.mjs';
 import { NativeRuntime, sendArgs, startArgs, preflightNative, nativeArgs, HANDOFF_SUBJECT } from './native.mjs';
@@ -1215,8 +1215,9 @@ export class Workflow {
       return { runId, previous, objective, native: 'Orca run-show 仍顯示建立時的目標；Edict 的看板、太監提醒與交棒檔使用新目標' };
     });
   }
-  // requireRoute: the root's CLI path must name where the item came from, so an errand is not sent down the full flow by
-  // habit: the root's earlier send to 翰林學士 (viaHanlin, its messageId), or the user's own words asking for it.
+  // requireRoute: the root's CLI path must name why the item takes the full flow, so an errand is not sent down it by
+  // habit: its own one-sentence reason, the root's earlier send to 翰林學士 that came back (viaHanlin, its messageId), or
+  // the user's own words asking for it.
   add(runId, data, { requireRoute = false } = {}) {
     return this.mutate(runId, (run, actor) => {
       // Only the root sets requirements and their acceptance; 中書 splits work inside a plan's 分工表, never into new items.
@@ -1232,7 +1233,8 @@ export class Workflow {
         if (used) fail(`viaHanlin ${data.viaHanlin} 已用於 ${used.id}；每次交辦只能轉成一個工作項目`);
         route = { viaHanlin: data.viaHanlin };
       } else if (data.userQuote !== undefined) route = { userQuote: text(data.userQuote, 'userQuote') };
-      else if (requireRoute) fail('work add 必須帶 viaHanlin 或 userQuote：先以 team send 交翰林學士，它回報「需走完整流程」後，把那次 team send 回傳的 messageId 填入 viaHanlin；使用者明確要求走完整流程時，把原話填入 userQuote');
+      else if (data.reason !== undefined) route = { reason: text(data.reason, 'reason') };
+      else if (requireRoute) fail('work add 必須帶 reason、viaHanlin 或 userQuote：明顯要改程式或重新設計的事，以 reason 寫一句為什麼要走完整流程；小事（查證、回答問題、一兩行修改）先交翰林學士，它回報「需走完整流程」時填那次 team send 的 messageId 到 viaHanlin；使用者明確要求走完整流程時把原話填入 userQuote');
       const item = { id, title: text(data.title, 'title'), requirement: text(data.requirement, 'requirement'), createdBy: actor.id, generation: 1, revision: 0,
         reads: safeRanges(data.reads || ['*'], 'reads'), extraReads: extraReadList(data.extraReads), writes: safeRanges(data.writes || [], 'writes'), resources: resourceList(data.resources || [], 'resources'),
         acceptance: list(data.acceptance, 'acceptance'), paused: false, cancelled: false, done: false, plan: null, result: null, authors: [], ...(route ? { route } : {}) };
@@ -1365,7 +1367,13 @@ export class Workflow {
       if (!bootstrap && !['zhongshu', 'menxia', 'hanlin'].includes(role) && !approval(run, item)) fail('缺少門下對目前方案的正式核可');
       if (item && actor.scopes[0] !== '*' && !actor.scopes.includes(work)) fail('頭領沒有此工作項目的委派');
       if (position === 'head') {
-        const existing = Object.values(run.members).find(x => x.role === role && x.position === 'head' && !x.retired);
+        const heads = Object.values(run.members).filter(x => x.role === role && x.position === 'head' && !x.retired);
+        // The root opens another 翰林學士 for an unrelated errand (new), so errands run side by side; a follow-up goes to
+        // the one that already has the context, by team send to its member ID.
+        if (role === 'hanlin' && data?.new) {
+          if (heads.length >= HANLIN_HEAD_LIMIT) fail(`翰林學士已有 ${heads.length} 位（上限 ${HANLIN_HEAD_LIMIT}）；以 team send 把這件事交給其中一位：${heads.map(x => x.id.slice(0, 8)).join('、')}`);
+        }
+        const existing = role === 'hanlin' && data?.new ? null : heads[0];
         if (existing) { if (work && !existing.scopes.includes('*') && !existing.scopes.includes(work)) existing.scopes.push(work); return { existing }; }
         if (['menxia', 'shangshu'].includes(role) && !bootstrap) fail('原協調者須先建立無工作授權的三省頭領；以原生 ask 請原協調者處理，不自行增加巢狀深度');
       }
