@@ -1637,7 +1637,8 @@ test('翰林學士 takes the root errands straight, edits at most three claimed 
   assert.equal(errand.state, 'delivered');
   // The root's CLI path: an item names the errand 翰林學士 sent back, or the user's words.
   const item = (id, extra) => f.w.add('run-test', { id, title: id, requirement: 'x', acceptance: ['x'], ...extra }, { requireRoute: true });
-  assert.throws(() => item('W-R1'), /必須帶 viaHanlin 或 userQuote/);
+  assert.throws(() => item('W-R1'), /必須帶 reason、viaHanlin 或 userQuote/);
+  assert.deepEqual(item('W-R0', { reason: '面板要重新設計' }).route, { reason: '面板要重新設計' });
   assert.throws(() => item('W-R1', { viaHanlin: f.started?.operation?.id ?? 'nope' }), /不是太子已送達翰林學士/);
   assert.deepEqual(item('W-R1', { viaHanlin: errand.id }).route, { viaHanlin: errand.id });
   assert.throws(() => item('W-R2', { viaHanlin: errand.id }), /已用於 W-R1/);

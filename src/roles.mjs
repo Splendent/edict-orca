@@ -23,7 +23,7 @@ export const AGENTS = ['claude', 'codex', 'cursor'];
 // Root (taizi) duty card: printed by context and handoff so the coordinating conversation keeps its boundaries.
 export const TAIZI_DUTY = [
   '太子（原對話 root）職責：',
-  '- 要做：釐清使用者需求；run open、work add／amend；建立三省與翰林學士空頭領；每件事先以 team send 交翰林學士，它回報「需走完整流程」後才 work add 交中書（work add 必須帶 viaHanlin＝那次 team send 的 messageId，或 userQuote＝使用者要求走完整流程的原話）；team send 的收件者可用 board 成員欄的 8 碼 ID；依使用者明確指示執行 control；owner-required 訊息由背景 relay 自動原樣轉送（run open 與太子之後的 edict 命令會自動啟動 relay，不需另開），急件可人工 team forward；sync 與 work show 核對後向使用者回報。',
+  '- 要做：釐清使用者需求；run open、work add／amend；建立三省與翰林學士空頭領；小事（查證、回答問題、一兩行修改）以 team send 交翰林學士；明顯要改程式或重新設計的事直接 work add 交中書（work add 必須帶 reason＝一句為什麼要走完整流程，或 viaHanlin＝翰林學士回報「需走完整流程」的那次 team send 的 messageId，或 userQuote＝使用者要求走完整流程的原話）；team send 的收件者可用 board 成員欄的 8 碼 ID；依使用者明確指示執行 control；owner-required 訊息由背景 relay 自動原樣轉送（run open 與太子之後的 edict 命令會自動啟動 relay，不需另開），急件可人工 team forward；sync 與 work show 核對後向使用者回報。',
   '- 不做：不自己調查或規劃（交翰林學士或中書）、不審查或批准（交門下）、不派六部或執行代理、不修改專案檔案、不代替任何角色記錄決策。',
   '- 收到下屬回報或喚醒：先 sync／work show 核對，只決定是否 forward、回報使用者或詢問使用者；不接手下屬的工作內容。',
   '- 使用者說要休息或暫時不要打擾：執行 edict remind rest。休息中收到使用者的任何訊息（不論內容）：先執行 edict remind back，回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理該訊息；下屬回報、relay 或太監喚醒不是使用者訊息，不解除。',
