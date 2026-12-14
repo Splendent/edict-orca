@@ -6,6 +6,11 @@ test('the Edict session comes from the --session of an edict command, not from o
   expect(sessionOf('EDICT_HOME=C:/h node C:/x/scripts/edict.mjs board --session claude:57e1 --run run_x')).toBe('claude:57e1')
   expect(sessionOf('node "C:/x/edict.mjs" context --session "claude:57e1"')).toBe('claude:57e1')
   expect(sessionOf('git log --session claude:no')).toBe(null)
+  // A shell variable or a placeholder is not a session id; the band keeps the last literal one.
+  expect(sessionOf('node C:/x/edict.mjs board --session $s --run run_x')).toBe(null)
+  expect(sessionOf('node C:/x/edict.mjs board --session $env:EDICT_SESSION')).toBe(null)
+  expect(sessionOf('node C:/x/edict.mjs board --session <ID>')).toBe(null)
+  expect(sessionOf('node C:/x/edict.mjs board --session claude:57e1;')).toBe('claude:57e1')
   expect(sessionOf('node C:/x/edict.mjs help')).toBe(null)
 })
 

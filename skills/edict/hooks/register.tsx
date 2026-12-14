@@ -15,8 +15,10 @@ const shown = atom({ plugin: 'edict', key: 'brief' } as const, null, { shape: 'b
 const expanded = atom({ plugin: 'edict', key: 'expanded' } as const, null, { shape: 'expanded-1' })
 
 // The --session of an edict CLI command (node .../edict.mjs <cmd> --session <id>), or null for any other command.
+// Only a literal Edict session id counts: a shell variable ($s, $env:X, %S%) or a placeholder (<ID>) is not the
+// session, and taking it would make every later refresh fail.
 export function sessionOf(command: string): string | null {
-  return /\bedict\.mjs\b[^\n]*?--session[ =]["']?([^\s"';|]+)/.exec(command)?.[1] ?? null
+  return /\bedict\.mjs\b[^\n]*?--session[ =]["']?((?:codex|claude|cursor|conversation):[\w.:-]{1,200})(?=["'\s;|]|$)/.exec(command)?.[1] ?? null
 }
 
 let edictHome = ''
