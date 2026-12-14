@@ -2577,6 +2577,19 @@ test('while the user rests or a question to the user is open, taijian sends noth
   assert.equal(f.w.run('run-test').userQuestion, null);
   assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer').userQuote, 'B');
   assert.throws(() => f.w.remindAnswer('run-test', 'B'), /沒有等待使用者回答的問題/);
+  // One question at a time: a numbered list is refused, questions queue in order, and each answer brings up the next.
+  assert.throws(() => f.w.remindAsk('run-test', '1) 甲或乙；2) 丙或丁'), /一次只登記一題/);
+  assert.equal(f.w.remindAsk('run-test', '甲或乙？').total, 1);
+  assert.deepEqual([f.w.remindAsk('run-test', '丙或丁？').position, f.w.remindAsk('run-test', '戊或己？').total], [2, 3]);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（1\/3，剛剛提出）：甲或乙？/);
+  const first = f.w.remindAnswer('run-test', '甲');
+  assert.deepEqual([first.question, first.next.question, first.left], ['甲或乙？', '丙或丁？', 2]);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（2\/3，剛剛提出）：丙或丁？/);
+  assert.equal(f.w.remindAsk('run-test', '庚或辛？').total, 4, 'a question asked while others wait joins the same set');
+  const rest = f.w.remindAnswer('run-test', '都照建議', { all: true });
+  assert.deepEqual([rest.answeredAll, rest.next, rest.left], [3, null, 0]);
+  assert.equal(f.w.remindAsk('run-test', '新的一題？').position, 1, 'a new set starts at 1');
+  f.w.remindAnswer('run-test', '好');
   f.as(f.zhongshu);
   assert.throws(() => f.w.remindRest('run-test', true), /只有目前協調此 Run 的對話/);
   assert.throws(() => f.w.remindAsk('run-test', 'x'), /只有目前協調此 Run 的對話/);

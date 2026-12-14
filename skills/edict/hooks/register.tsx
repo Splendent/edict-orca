@@ -91,9 +91,12 @@ async function userSpoke($: EngineInterface, text: string): Promise<{ toasts: st
     said.notes.push(`[edict] 使用者傳了訊息，已自動執行 edict remind back（Run ${state.runId}）：休息模式已解除，不必再執行。回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理這則訊息。`)
   }
   if (now.userQuestion && text.trim()) {
-    await edict($, ['remind', 'answer', ...run, '--user-quote', text.trim()])
-    said.toasts.push('已把這則訊息記為 Edict 問題的回答')
-    said.notes.push(`[edict] 使用者這則訊息已自動記為待答問題的回答（edict remind answer，不必再執行）。問題原文：「${now.userQuestion.question}」。這則訊息沒有回答到的部分，以 edict remind ask 重新登記；整則與問題無關時，以 remind ask 把原問題登記回去。`)
+    const answered = JSON.parse(await edict($, ['remind', 'answer', ...run, '--user-quote', text.trim()]))
+    const next = answered.next as { question: string; number?: number } | null
+    said.toasts.push(next ? `已記為第 ${now.userQuestion.number || 1} 題的回答，方框換到下一題` : '已把這則訊息記為 Edict 問題的回答')
+    said.notes.push(`[edict] 使用者這則訊息已自動記為這一題的回答（edict remind answer，不必再執行）：「${now.userQuestion.question}」。依這個回答立刻推進已決定的部分，不等其他題。${next
+      ? `還有 ${answered.left} 題待答；這次回覆只問下一題，不列出其他題：「${next.question}」。使用者一句話回答了剩下全部時，執行 edict remind answer --all --user-quote <原話>。`
+      : '待答問題已全部回答。'}整則與這一題無關時，以 remind ask 把這一題登記回去。`)
   }
   return said
 }

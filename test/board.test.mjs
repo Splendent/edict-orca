@@ -93,6 +93,7 @@ test('board reports an unobserved member, an undelivered reminder and the empty 
 test('the brief line says first whether the user must act, then what the root waits on, and counts every unfinished item', () => {
   const items = [{ id: 'W-001', status: 'Blocked' }, { id: 'REL-1', status: 'Blocked' }, { id: 'W-002', status: 'Done' }];
   assert.equal(briefLine(run({ items, userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲或乙' } }), now), 'Edict｜等你回答（5 分鐘前提出）｜未完成 2');
+  assert.equal(briefLine(run({ items, userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲或乙', number: 2 }, laterQuestions: [{ number: 3 }] }), now), 'Edict｜等你回答（2/3，5 分鐘前提出）｜未完成 2');
   assert.equal(briefLine(run({ items, resting: { at: '2026-01-01T00:00:00.000Z' } }), now), 'Edict｜你休息中，太監暫停提醒｜未完成 2');
   assert.equal(briefLine(run({ items, pending: { ownerRequired: [], unknown: [], inFlight: [{}] } }), now), 'Edict｜下屬工作中（1 項）｜未完成 2');
   assert.equal(briefLine(run({ items, paused: true }), now), 'Edict（已暫停）｜太子待推進｜未完成 2');

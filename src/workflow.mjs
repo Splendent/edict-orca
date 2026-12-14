@@ -2125,24 +2125,37 @@ export class Workflow {
     });
   }
   // A question the root put to the user: the 太監 stays quiet until the answer is recorded, so the root is not woken to ask again.
+  // The user answers one question at a time: userQuestion is the one shown now, laterQuestions wait their turn, and each
+  // carries its number in the current set (number / number + laterQuestions.length).
   remindAsk(runId, question, file) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以登記待答問題');
       if (file && !fs.existsSync(file)) fail(`找不到方案檔：${file}`);
+      const body = text(question, 'text');
+      // A numbered list in one question makes the user answer everything at once, and decided parts wait on the rest.
+      if (/(?:^|[\s；;。，,:：])1[)）、]/.test(body) && /(?:^|[\s；;。，,:：])2[)）、]/.test(body)) fail('一次只登記一題：把 1)、2)… 各自以 remind ask 分開登記，使用者會一題一題回答');
       const at = new Date().toISOString();
-      run.userQuestion = { at, question: text(question, 'text'), file: file ? path.resolve(file) : null };
+      const later = run.laterQuestions || [];
+      const last = later.at(-1) || run.userQuestion;
+      const entry = { at, question: body, file: file ? path.resolve(file) : null, number: last ? (last.number || 1) + 1 : 1 };
+      if (run.userQuestion) run.laterQuestions = [...later, entry]; else run.userQuestion = entry;
       run.history.push({ action: 'user-question', sequence: ++db.sequence, actor: actor.id, at });
-      return { userQuestion: run.userQuestion };
+      return { userQuestion: entry, position: entry.number, total: (run.userQuestion.number || 1) + (run.laterQuestions?.length || 0) };
     });
   }
-  remindAnswer(runId, quote) {
+  // Records the answer to the question shown now and brings the next one up; all answers every open question with the same words.
+  remindAnswer(runId, quote, { all = false } = {}) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以記錄使用者的回答');
       if (!run.userQuestion) fail('沒有等待使用者回答的問題');
-      const answered = { ...run.userQuestion, answer: text(quote, 'user-quote'), answeredAt: new Date().toISOString() };
-      run.userQuestion = null;
-      run.history.push({ action: 'user-answer', question: answered.question, userQuote: answered.answer, sequence: ++db.sequence, actor: actor.id, at: answered.answeredAt });
-      return answered;
+      const answeredAt = new Date().toISOString(), answer = text(quote, 'user-quote');
+      const open = [run.userQuestion, ...(run.laterQuestions || [])];
+      const taken = all ? open : open.slice(0, 1);
+      for (const question of taken) run.history.push({ action: 'user-answer', question: question.question, userQuote: answer, sequence: ++db.sequence, actor: actor.id, at: answeredAt });
+      const rest = open.slice(taken.length);
+      run.userQuestion = rest[0] || null;
+      run.laterQuestions = rest.slice(1);
+      return { ...taken[0], answer, answeredAt, ...(all ? { answeredAll: taken.length } : {}), next: run.userQuestion, left: rest.length };
     });
   }
   taijian(runId) {
@@ -2677,7 +2690,7 @@ export function workflowBoard(session, runId) {
       enabled: run.enabled, paused: run.paused, cancelled: run.cancelled, archived: run.archived || null,
       hierarchy: view.hierarchy, items: view.items.map(x => ({ id: x.id, title: x.title, status: x.status, generation: x.generation })),
       pending: handoffPending(run), reminders: (run.reminders || []).length, taijian: run.taijian || null, check: taijianChecks(run.id, 1)[0] || null,
-      resting: run.resting || null, userQuestion: run.userQuestion || null,
+      resting: run.resting || null, userQuestion: run.userQuestion || null, laterQuestions: run.laterQuestions || [],
       lastRootAction: run.history.findLast(x => x.actor === 'root') || null };
   });
 }

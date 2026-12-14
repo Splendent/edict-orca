@@ -143,7 +143,7 @@ test('in the root\'s conversation the user\'s message is recorded as the answer 
   const calls: string[][] = []
   on('process.run', (_, e) => {
     calls.push(e.argv.slice(2))
-    const out = e.argv[2] === 'board' ? [brief] : e.argv[3] === 'list' ? { resting: null, userQuestion: { question: '甲或乙' } } : { answer: '甲' }
+    const out = e.argv[2] === 'board' ? [brief] : e.argv[3] === 'list' ? { resting: null, userQuestion: { question: '甲或乙', number: 1 } } : { answer: '甲', next: { question: '丙或丁', number: 2 }, left: 1 }
     return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
@@ -160,7 +160,7 @@ test('in the root\'s conversation the user\'s message is recorded as the answer 
   expect(calls.some(c => c[1] === 'answer')).toBe(false)
   await $.prompt.submit({ text: ' 甲 ', asUser: true })
   expect(calls.find(c => c[1] === 'answer')).toEqual(['remind', 'answer', '--session', 'claude:57e1', '--run', 'run_x', '--user-quote', '甲'])
-  expect(seen.at(-1)?.some(note => note.includes('已自動記為待答問題的回答') && note.includes('甲或乙'))).toBe(true)
-  expect(toasts.some(t => t.includes('已把這則訊息記為 Edict 問題的回答'))).toBe(true)
+  expect(seen.at(-1)?.some(note => note.includes('已自動記為這一題的回答') && note.includes('甲或乙') && note.includes('只問下一題') && note.includes('丙或丁') && note.includes('不等其他題'))).toBe(true)
+  expect(toasts.some(t => t.includes('已記為第 1 題的回答'))).toBe(true)
   await new Promise(resolve => setTimeout(resolve, 10))
 })

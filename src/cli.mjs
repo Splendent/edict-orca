@@ -91,8 +91,8 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict remind remove --run <RunID> --id <提醒ID> --session <ID>   移除額外提醒
   edict remind rest --run <RunID> --session <ID>                   使用者離開：太監不寄信（僅太子）
   edict remind back --run <RunID> --session <ID>                   使用者回來：恢復太監提醒
-  edict remind ask --run <RunID> --text <問題全文> [--file <方案檔>] --session <ID>   登記等待使用者回答的問題；回答前太監不寄信（僅太子）
-  edict remind answer --run <RunID> --user-quote <使用者原話> --session <ID>        記錄使用者的回答並結束等待
+  edict remind ask --run <RunID> --text <問題全文> [--file <方案檔>] --session <ID>   登記等待使用者回答的問題，一次一題；多題依登記順序一題一題問；回答前太監不寄信（僅太子）
+  edict remind answer --run <RunID> --user-quote <使用者原話> [--all] --session <ID>  記錄目前這題的回答並換下一題；--all 以同一句話回答全部待答題
   edict remind log --run <RunID> [--limit <筆數，預設10>] --session <ID>            列出太監最近的檢查結果（含沒寄信的檢查）
   edict remind list --run <RunID> --session <ID>                   列出額外提醒、離開狀態、待答問題與上次寄信紀錄
   edict remind show --run <RunID> --session <ID>                   預覽太監提醒內容（不送出）
@@ -250,7 +250,7 @@ export async function main(argv) {
     limits: ['session', 'executors'],
     queue: ['session', 'run', 'all'],
     relay: ['session', 'run', 'once', 'interval', 'log', 'unstick', 'remind-interval'],
-    remind: ['session', 'run', 'text', 'id', 'file', 'user-quote', 'limit'],
+    remind: ['session', 'run', 'text', 'id', 'file', 'user-quote', 'limit', 'all'],
     stalls: ['session', 'run', 'unstick'],
   };
   if (!allowed[command]) throw new Error(`未知命令：${command}；執行 edict help`);
@@ -390,14 +390,14 @@ async function executeCommand(options, command, sub, role) {
     if (sub === 'remove') { if (!options.id) throw new Error('必須指定 --id'); print(workflow.remindRemove(options.run, options.id)); return 0; }
     if (sub === 'rest' || sub === 'back') { print(workflow.remindRest(options.run, sub === 'rest')); return 0; }
     if (sub === 'ask') { if (!options.text) throw new Error('必須指定 --text <問題全文>'); print(workflow.remindAsk(options.run, options.text, options.file)); return 0; }
-    if (sub === 'answer') { if (!options['user-quote']) throw new Error('必須指定 --user-quote <使用者原話>'); print(workflow.remindAnswer(options.run, options['user-quote'])); return 0; }
+    if (sub === 'answer') { if (!options['user-quote']) throw new Error('必須指定 --user-quote <使用者原話>'); print(workflow.remindAnswer(options.run, options['user-quote'], { all: Boolean(options.all) })); return 0; }
     if (sub === 'log') {
       const limit = options.limit === undefined ? 10 : Number(options.limit);
       if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit 必須是正整數');
       console.log(workflow.checks(options.run, limit).map(x => `${x.at}｜${checkText(x)}${x.stuck?.length ? `\n${x.stuck.map(y => `  - ${y.text}`).join('\n')}` : ''}`).join('\n') || '尚無太監檢查紀錄');
       return 0;
     }
-    if (sub === 'list') { const run = workflow.run(options.run); print({ reminders: run.reminders || [], resting: run.resting || null, userQuestion: run.userQuestion || null, last: run.taijian || null }); return 0; }
+    if (sub === 'list') { const run = workflow.run(options.run); print({ reminders: run.reminders || [], resting: run.resting || null, userQuestion: run.userQuestion || null, laterQuestions: run.laterQuestions || [], last: run.taijian || null }); return 0; }
     if (sub === 'show') { const { previous, ...reminder } = workflow.taijian(options.run); print(reminder); return 0; }
     throw new Error('用法：remind add --text <內容> | remove --id <ID> | rest | back | ask --text <問題> [--file <方案檔>] | answer --user-quote <原話> | log [--limit N] | list | show');
   }
