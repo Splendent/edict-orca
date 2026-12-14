@@ -306,7 +306,9 @@ async function executeCommand(options, command, sub, role) {
     // The current Run in one line for a status bar; an inactive conversation gets none.
     const state = readSession(id);
     const runs = state?.active && (options.run || state.runId) ? workflowBoard(id, options.run || state.runId) : [];
-    print(runs.map(run => briefOf(run)));
+    // owner: whether this terminal is the root's, so a status box can stay out of the heads' conversations.
+    const owns = runId => { try { return new Workflow(id).runtime.ownsRun(runId); } catch { return false; } };
+    print(runs.map(run => ({ ...briefOf(run), owner: owns(run.runId) })));
     return 0;
   }
   if (command === 'board') { console.log(renderBoard(workflowBoard(id, options.run), { all: !!options.all })); return 0; }

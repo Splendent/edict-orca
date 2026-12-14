@@ -15,8 +15,11 @@ const shown = atom({ plugin: 'edict', key: 'brief' } as const, null, { shape: 'b
 const expanded = atom({ plugin: 'edict', key: 'expanded' } as const, null, { shape: 'expanded-1' })
 
 // The --session of an edict CLI command (node .../edict.mjs <cmd> --session <id>), or null for any other command.
+// Only a literal Edict session id counts: a shell variable ($s, $env:X, %S%) or a placeholder (<ID>) is not the
+// session, and taking it would make every later refresh fail.
+const SESSION = /^(?:codex|claude|cursor|conversation):[\w.:-]{1,200}$/
 export function sessionOf(command: string): string | null {
-  return /\bedict\.mjs\b[^\n]*?--session[ =]["']?([^\s"';|]+)/.exec(command)?.[1] ?? null
+  return /\bedict\.mjs\b[^\n]*?--session[ =]["']?((?:codex|claude|cursor|conversation):[\w.:-]{1,200})(?=["'\s;|]|$)/.exec(command)?.[1] ?? null
 }
 
 let edictHome = ''
@@ -29,8 +32,10 @@ async function edict($: EngineInterface, args: string[]) {
   return ran.stdout
 }
 
+// A value an earlier version stored from a shell variable ($s) is not a session id and is ignored.
 async function sessionOfThis($: EngineInterface) {
-  return (await read($, target)) ?? `claude:${await $.session.id()}`
+  const stored = await read($, target)
+  return stored && SESSION.test(stored) ? stored : `claude:${await $.session.id()}`
 }
 
 // The conversation's current Run in one line with its question and unfinished work, computed by Edict; null when the
@@ -50,10 +55,13 @@ function startPolling($: EngineInterface) {
 async function refresh($: EngineInterface): Promise<string> {
   const session = await sessionOfThis($)
   try {
-    const now = await brief($, session)
+    const found = await brief($, session)
+    // Only the root's conversation shows the box; a head or a watcher that ran an edict command with its session does not.
+    const now = found?.owner ? found : null
     const at = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     await update($, shown, () => (now ? { ...now, at, error: null } : null))
-    if (!now) return `${session} 沒有啟用中的 Edict Run`
+    if (!found) return `${session} 沒有啟用中的 Edict Run`
+    if (!now) return `${found.runId} 由其他對話（太子）協調；方框只顯示在太子的對話`
     startPolling($)
     return [now.line, ...(now.question ? [`待你回答：${now.question}`] : []), ...now.open.map(item => `${item.status} ${item.id} ${item.title}`)].join('\n')
   } catch (err) {
@@ -70,7 +78,9 @@ export const isOrcaWake = (text: string) => /^\s*You have \d+ orchestration mess
 async function releaseRest($: EngineInterface): Promise<string | null> {
   const session = await sessionOfThis($)
   const state = await brief($, session)
-  if (!state) return null
+  // Only the root's user ends the rest: a head or a watcher that ran an edict command with its session is not talking
+  // to the root, and Edict refuses remind back there.
+  if (!state?.owner) return null
   startPolling($)
   const run = ['--session', session, '--run', state.runId]
   if (!JSON.parse(await edict($, ['remind', 'list', ...run])).resting) return null
@@ -107,7 +117,7 @@ export const register: Register = (on, options) => {
   })
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'edict-status', description: 'Show this conversation\'s Edict Run in the status line: /edict-status [session]' })
+    await $.command.register({ name: 'edict-status', description: 'Refresh the Edict box above the prompt and print it: /edict-status [session]' })
     void refresh($)
     return next(e)
   })

@@ -6,6 +6,11 @@ test('the Edict session comes from the --session of an edict command, not from o
   expect(sessionOf('EDICT_HOME=C:/h node C:/x/scripts/edict.mjs board --session claude:57e1 --run run_x')).toBe('claude:57e1')
   expect(sessionOf('node "C:/x/edict.mjs" context --session "claude:57e1"')).toBe('claude:57e1')
   expect(sessionOf('git log --session claude:no')).toBe(null)
+  // A shell variable or a placeholder is not a session id; the band keeps the last literal one.
+  expect(sessionOf('node C:/x/edict.mjs board --session $s --run run_x')).toBe(null)
+  expect(sessionOf('node C:/x/edict.mjs board --session $env:EDICT_SESSION')).toBe(null)
+  expect(sessionOf('node C:/x/edict.mjs board --session <ID>')).toBe(null)
+  expect(sessionOf('node C:/x/edict.mjs board --session claude:57e1;')).toBe('claude:57e1')
   expect(sessionOf('node C:/x/edict.mjs help')).toBe(null)
 })
 
@@ -38,7 +43,7 @@ test('outside an active Edict conversation a user message only asks for the brie
 test('after the conversation runs an edict command, the band shows that Edict session\'s line, with the question and unfinished work to reveal', async ($, on) => {
   const sessions: string[] = []
   const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '沒有在途工作', eunuch: '剛剛檢查：沒有卡住的事',
-    question: '甲或乙', questionAge: '剛剛', questionFile: 'C:/plans/mock.jpg', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+    owner: true, question: '甲或乙', questionAge: '剛剛', questionFile: 'C:/plans/mock.jpg', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
   on('process.run', (_, e) => {
     const i = e.argv.indexOf('--session')
     if (i > 0) sessions.push(e.argv[i + 1] ?? '')
@@ -71,7 +76,7 @@ test('after the conversation runs an edict command, the band shows that Edict se
 
 test('from the keyboard, Enter or a hotkey on a part pins its reveal open and a second press closes it', async ($, on) => {
   const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '沒有在途工作', eunuch: '剛剛檢查：沒有卡住的事',
-    question: '甲或乙', questionAge: '剛剛', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+    owner: true, question: '甲或乙', questionAge: '剛剛', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
   const stored: unknown[] = []
   on('state.set', (_, e, next) => { if (JSON.stringify(e).includes('expanded')) stored.push((e as { value?: { value?: unknown } }).value?.value); return next(e) })
   on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify([brief]), stderr: '' } }) as never)
@@ -87,4 +92,48 @@ test('from the keyboard, Enter or a hotkey on a part pins its reveal open and a 
   await ui.press({ key: 'question' })
   await ui.unmount()
   expect(JSON.stringify(stored)).toBe(JSON.stringify(['open', null, 'question']))
+})
+
+test('a shell variable an earlier version stored as the session is ignored, so a user message does not fail', async ($, on) => {
+  const sessions: string[] = []
+  // What beta.25 stored from `--session $s`.
+  on('state.get', (_, e) => ({ value: (e as { key?: string }).key === 'target' ? { value: { shape: 'target-1', value: '$s' }, version: 1 } : { value: undefined, version: 0 } }) as never)
+  on('process.run', (_, e) => {
+    const i = e.argv.indexOf('--session')
+    if (i > 0) sessions.push(e.argv[i + 1] ?? '')
+    return { value: { exitCode: 0, stdout: '[]', stderr: '' } }
+  })
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
+  on('session.id', () => ({ value: 's1' }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => { toasts.push(JSON.stringify(e)); return { value: undefined } })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit({ text: '繼續', asUser: true })
+  expect(toasts).toEqual([])
+  expect(sessions).toEqual(['claude:s1'])
+})
+
+test('a head or a watcher that ran an edict command with the root\'s session shows no box and leaves the rest alone', async ($, on) => {
+  const brief = { runId: 'run_x', line: 'Edict｜你休息中，太監暫停提醒｜未完成 1', state: '進行中', root: '-', eunuch: '-', question: null, questionAge: null, open: [], owner: false }
+  const calls: string[] = []
+  on('process.run', (_, e) => {
+    calls.push(e.argv.slice(2, 4).join(' '))
+    return { value: { exitCode: 0, stdout: JSON.stringify([brief]), stderr: '' } }
+  })
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
+  on('session.id', () => ({ value: 'head' }))
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('tool.call', () => ({ result: 'ok' }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => { toasts.push(JSON.stringify(e)); return { value: undefined } })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.tool.call({ tool: 'Bash', command: 'node C:/x/scripts/edict.mjs sync --session claude:57e1 --run run_x' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  await $.prompt.submit({ text: '繼續', asUser: true })
+  expect(toasts).toEqual([])
+  expect(calls.every(c => c === 'board --brief')).toBe(true)
+  const ui = await $.ui.mount({ plugin: 'edict', component: 'AbovePrompt', surface: 'terminal',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, scroll: { offset: 0, bodyRows: 20 } } } as never)
+  expect(await ui.find({ type: 'Text', text: /Edict/ })).toBeUndefined()
+  await ui.unmount()
 })

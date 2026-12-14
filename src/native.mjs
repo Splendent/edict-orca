@@ -70,13 +70,16 @@ export class NativeRuntime {
     const data = this.call(['orchestration', 'run-current']);
     return data.run?.id || data.runId || null;
   }
-  identity(runId) {
+  // Whether the calling terminal coordinates the Run: Orca binds a Run to its coordinator's terminal.
+  ownsRun(runId) {
     const current = this.call(['orchestration', 'run-current']).run;
-    if (current?.id === runId) return { owner: true };
-    if (current?.coordinator_handle) {
-      const target = this.call(['orchestration', 'run-show', '--id', runId]).run;
-      if (target?.coordinator_handle === current.coordinator_handle && !target.legacy) return { owner: true };
-    }
+    if (current?.id === runId) return true;
+    if (!current?.coordinator_handle) return false;
+    const target = this.call(['orchestration', 'run-show', '--id', runId]).run;
+    return target?.coordinator_handle === current.coordinator_handle && !target.legacy;
+  }
+  identity(runId) {
+    if (this.ownsRun(runId)) return { owner: true };
     const data = this.call(['orchestration', 'check', '--peek']);
     if (data.runId !== runId || !data.dispatchId) throw Object.assign(new Error('Orca 未確認目前呼叫者屬於此 Run；不接受自行指定角色或成員身分'), { code: 'EDICT_NOT_RUN_CALLER' });
     const detail = this.call(['orchestration', 'worker-show', '--dispatch', data.dispatchId]);
@@ -199,6 +202,11 @@ export class NativeRuntime {
     if (screen?.handle !== handle) throw new Error('終端畫面讀取結果的 handle 與 Dispatch 不符');
     const lines = value => Array.isArray(value?.tail) ? value.tail.filter(line => typeof line === 'string') : [];
     const visible = [...lines(terminal), ...lines(screen)];
+    // Orca's draft field also carries text drawn in an empty composer that nobody typed (the agent's grey input
+    // suggestion), so a draft counts only when the rendered screen shows its start; an empty screen read proves nothing.
+    const typed = typeof terminal.draft === 'string' && terminal.draft.trim() ? terminal.draft : null;
+    const head = typed?.trim().split('\n')[0].slice(0, 40);
+    const draft = typed && (!lines(screen).length || lines(screen).some(line => line.includes(head))) ? typed : null;
     return {
       handle, state: w.state ?? null, stage: w.stage ?? null, liveness: data.projection?.liveness?.verdict ?? null,
       activity: data.projection?.stage?.activity ?? null,
@@ -206,7 +214,7 @@ export class NativeRuntime {
       // Absent means Orca did not look; only a non-null value proves a human-only wait.
       agentWait: data.observation?.agentWait ?? null,
       terminalStatus: terminal.status ?? null, screenSource: screen.source ?? null,
-      draft: typeof terminal.draft === 'string' && terminal.draft.trim() ? terminal.draft : null,
+      draft,
       updatePrompt: visible.some(line => /Update available/i.test(line)),
       menu: lines(screen).find(line => MENU_PATTERNS.some(pattern => pattern.test(line))) ?? null,
     };
