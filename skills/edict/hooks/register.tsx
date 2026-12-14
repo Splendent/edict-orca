@@ -79,7 +79,14 @@ async function releaseRest($: EngineInterface): Promise<string | null> {
   startPolling($)
   const run = ['--session', session, '--run', state.runId]
   if (!JSON.parse(await edict($, ['remind', 'list', ...run])).resting) return null
-  const back = JSON.parse(await edict($, ['remind', 'back', ...run]))
+  let back: { released?: boolean }
+  try { back = JSON.parse(await edict($, ['remind', 'back', ...run])) } catch (err) {
+    // A conversation that only watches the Run (it ran an edict command with the root's session) is not the root:
+    // its user is not talking to the root, so the rest stays and there is nothing to report.
+    // Edict refuses it as an outsider (no member binding) or as a member that is not the root.
+    if (/原生呼叫者沒有有效團隊成員綁定|只有目前協調此 Run 的對話/.test((err as Error).message)) return null
+    throw err
+  }
   return back.released ? `[edict] 使用者傳了訊息，已自動執行 edict remind back（Run ${state.runId}）：休息模式已解除，不必再執行。回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理這則訊息。` : null
 }
 
@@ -112,7 +119,7 @@ export const register: Register = (on, options) => {
   })
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'edict-status', description: 'Show this conversation\'s Edict Run in the status line: /edict-status [session]' })
+    await $.command.register({ name: 'edict-status', description: 'Refresh the Edict box above the prompt and print it: /edict-status [session]' })
     void refresh($)
     return next(e)
   })

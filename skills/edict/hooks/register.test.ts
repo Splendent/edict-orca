@@ -112,3 +112,26 @@ test('a shell variable an earlier version stored as the session is ignored, so a
   expect(toasts).toEqual([])
   expect(sessions).toEqual(['claude:s1'])
 })
+
+test('a conversation that only watches the Run does not try to end the root\'s rest on every message', async ($, on) => {
+  // An outsider is refused for having no member binding, a head for not being the root.
+  const refusals = ['失敗：原生呼叫者沒有有效團隊成員綁定', '失敗：只有目前協調此 Run 的對話可以設定太監提醒']
+  const brief = { runId: 'run_x', line: 'Edict｜你休息中，太監暫停提醒｜未完成 1', state: '進行中', root: '-', eunuch: '-', question: null, questionAge: null, open: [] }
+  on('process.run', (_, e) => {
+    const sub = e.argv.slice(2, 4).join(' ')
+    if (sub === 'board --brief') return { value: { exitCode: 0, stdout: JSON.stringify([brief]), stderr: '' } }
+    if (sub === 'remind list') return { value: { exitCode: 0, stdout: '{"resting":{"at":"2026-01-01T00:00:00Z"}}', stderr: '' } }
+    return { value: { exitCode: 1, stdout: '', stderr: refusals.shift() ?? '' } }
+  })
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
+  on('session.id', () => ({ value: 'watcher' }))
+  on('clock.every', () => ({ value: undefined }) as never)
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => { toasts.push(JSON.stringify(e)); return { value: undefined } })
+  const sent: string[][] = []
+  on('prompt.submit', (_, e) => { sent.push([...(e.context ?? [])].map(String)); return { text: e.text } })
+  await $.prompt.submit({ text: '繼續', asUser: true })
+  await $.prompt.submit({ text: '繼續', asUser: true })
+  expect(toasts).toEqual([])
+  expect(sent).toEqual([[], []])
+})
