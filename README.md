@@ -142,7 +142,7 @@ node bin/edict.mjs --version
 | --- | --- |
 | `/edict init` | 問代理／模型、保存設定，啟用目前對話 |
 | `/edict status` | 顯示 active、角色設定與協作工作摘要 |
-| `/edict board` | 以文字表格顯示太子與各部官員目前狀態及工作項目狀態，不啟用 |
+| `/edict board` | 以文字表格顯示太子與各部官員目前狀態及工作項目狀態，不啟用；`--brief` 改為輸出目前 Run 的一行摘要與待回答問題（JSON），供狀態列使用 |
 | `/edict config` | 修改此對話未來派工的角色或職位設定 |
 | `/edict off` | 關閉新派工與推進，保留資料，不自動取消現有代理 |
 | `/edict update` | 手動更新共用安裝並由本對話重讀指引 |
