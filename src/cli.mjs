@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
+import { bindRun, measure, report } from './performance.mjs';
 import { ROLES, TAIZI_DUTY, workerSpec } from './roles.mjs';
 import { defaults, validateConfig, resolveSettings } from './config.mjs';
 import { configure } from './configure.mjs';
@@ -35,6 +36,7 @@ export { ROOT, defaults, validateConfig, dispatchArgs, orcaCommand };
 const PACKAGE = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
 const HELP = `Edict：手動啟用目前對話的三省六部團隊協作（新版 v2 資料）
+  edict perf [--run <RunID>]  查看本機效能摘要，指定 Run 時附事件時間表
 
 對話命令：init、status、board、config、off、update、help。Codex 使用 $edict；Claude／Cursor 使用 /edict。
 init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。安裝不啟用對話。
@@ -224,6 +226,7 @@ export async function main(argv) {
   }
   if (options.help || !command || command === 'help') { console.log(HELP); return 0; }
   const allowed = {
+    perf: ['run'],
     init: ['yes', 'session', 'project', 'agent', 'model', 'effort', 'import-config', 'coordinator', 'mode-confirmed'],
     config: ['session', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'position', 'inherit'],
     roles: [], status: ['session'], board: ['session', 'run', 'all'], context: ['session'], off: ['session'], doctor: ['session'],
@@ -252,6 +255,19 @@ export async function main(argv) {
   if (!allowed[command]) throw new Error(`未知命令：${command}；執行 edict help`);
   for (const key of Object.keys(options)) if (!allowed[command].includes(key)) throw new Error(`${command} 不接受 --${key}`);
   if (positionals.length > (['config', 'team', 'queue'].includes(command) ? 3 : ['dispatch','task-create','continue','run','work','review','control','delegate','handoff','remind'].includes(command) ? 2 : 1)) throw new Error('多餘的命令參數');
+  if (command === 'perf') {
+    if (options.run !== undefined && !options.run.trim()) throw new Error('請指定有效的 RunID');
+    print(report(home(), options.run)); return 0;
+  }
+  const execute = () => executeCommand(options, command, sub, role);
+  if (!Object.hasOwn(allowed, command) || !allowed[command].includes('run') || ['dispatch', 'task-create'].includes(command)) return execute();
+  const known = ['open', 'carry', 'objective', 'show', 'add', 'plan', 'amend', 'result', 'send', 'forward', 'dismiss',
+    'swap', 'replace', 'ensure', 'list', 'cancel', 'start', 'record', 'pause', 'resume', 'restart', 'export', 'accept',
+    'remove', 'rest', 'back', 'ask', 'answer', 'log'];
+  return measure(home(), known.includes(sub) ? command + ' ' + sub : command, options, execute);
+}
+
+async function executeCommand(options, command, sub, role) {
   if (command === 'roles') { for (const [key, info] of Object.entries(ROLES)) console.log(`${key}\t${info.name}\t${info.duty}`); return 0; }
   if (command === 'update') {
     const supplied = options.session || process.env.EDICT_SESSION_ID || (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : null);
@@ -272,6 +288,7 @@ export async function main(argv) {
     if (path.resolve(home()) !== packet.edictHome) throw new Error(`交棒檔屬於 EDICT_HOME=${packet.edictHome}；請以同一 EDICT_HOME 執行，不另建狀態`);
     const workflow = new Workflow(target);
     const result = workflow.handoffAccept(packet);
+    bindRun(result.runId);
     // A fresh-Run handoff leaves the old Run with this conversation until its held items have moved.
     const previousRelay = result.previousRunId ? autoRelay(workflow, result.previousRunId, target) : undefined;
     print({ ...result, relay: autoRelay(workflow, result.runId, target), ...(previousRelay !== undefined ? { previousRelay } : {}), roleCard: TAIZI_DUTY,

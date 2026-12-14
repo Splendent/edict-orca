@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
 import { beat } from './relay-heartbeat.mjs';
 import { coordinatorEpoch } from './workflow.mjs';
+import { beginRound, finishRound } from './performance.mjs';
 
 const message = error => String(error?.message ?? error);
 const UNREACHABLE_CODES = ['ENOENT', 'EACCES', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE'];
@@ -23,9 +24,10 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, r
   process.on('SIGTERM', stop);
   signal?.addEventListener('abort', stop, { once: true });
   if (signal?.aborted) stop();
-  let fd, manualRequired = false, roundFailed = false, roundBroken = false;
+  let fd, manualRequired = false, roundFailed = false, roundBroken = false, failedThisRound = false;
   const reportedStallErrors = new Set(), reportedStalls = new Set(), reportedForwards = new Set();
   const emit = row => {
+    if (row.type === 'round-error') failedThisRound = true;
     const entry = { at: new Date().toISOString(), runId, ...row };
     if (fd !== undefined) fs.writeSync(fd, JSON.stringify(entry) + '\n');
     output(entry);
@@ -84,7 +86,8 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
     const loaded = !once && stamp && restart ? stamp() : null;
     if (log) fd = fs.openSync(log, 'a', 0o600);
     do {
-      roundBroken = false;
+      beginRound();
+      failedThisRound = roundBroken = false;
       if (controller.signal.aborted) break;
       try {
         if (workflow.run(runId).archived || !workflow.runtime.identity(runId).owner) { emit({ type: 'stopped', note: 'Run 已封存或本對話不再是 owner；relay 結束' }); break; }
@@ -238,6 +241,7 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       // A relay that just lost the Run must not overwrite the new coordinator's record.
       if (!controller.signal.aborted && coordinatorEpoch(workflow.run(runId)) !== epoch) { emit({ type: 'stopped', note: '此 Run 已由新的協調者接手；relay 結束' }); break; }
       if (!roundBroken && !controller.signal.aborted) try { beat(runId, interval, { once, session: workflow.session, epoch }); } catch (error) { emit({ type: 'round-error', phase: 'heartbeat', error: message(error), code: error?.code ?? null }); }
+      finishRound(!failedThisRound && !roundBroken);
       if (once || controller.signal.aborted) break;
       if (loaded !== null) try {
         if (stamp() !== loaded) { emit({ type: 'restarted', pid: restart({ session: workflow.session, epoch, interval }), note: 'Edict 已更新；relay 以新版程式重新啟動' }); break; }
