@@ -93,3 +93,22 @@ test('from the keyboard, Enter or a hotkey on a part pins its reveal open and a 
   await ui.unmount()
   expect(JSON.stringify(stored)).toBe(JSON.stringify(['open', null, 'question']))
 })
+
+test('a shell variable an earlier version stored as the session is ignored, so a user message does not fail', async ($, on) => {
+  const sessions: string[] = []
+  // What beta.25 stored from `--session $s`.
+  on('state.get', (_, e) => ({ value: (e as { key?: string }).key === 'target' ? { value: { shape: 'target-1', value: '$s' }, version: 1 } : { value: undefined, version: 0 } }) as never)
+  on('process.run', (_, e) => {
+    const i = e.argv.indexOf('--session')
+    if (i > 0) sessions.push(e.argv[i + 1] ?? '')
+    return { value: { exitCode: 0, stdout: '[]', stderr: '' } }
+  })
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
+  on('session.id', () => ({ value: 's1' }))
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => { toasts.push(JSON.stringify(e)); return { value: undefined } })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit({ text: '繼續', asUser: true })
+  expect(toasts).toEqual([])
+  expect(sessions).toEqual(['claude:s1'])
+})

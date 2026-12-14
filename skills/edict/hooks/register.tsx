@@ -17,6 +17,7 @@ const expanded = atom({ plugin: 'edict', key: 'expanded' } as const, null, { sha
 // The --session of an edict CLI command (node .../edict.mjs <cmd> --session <id>), or null for any other command.
 // Only a literal Edict session id counts: a shell variable ($s, $env:X, %S%) or a placeholder (<ID>) is not the
 // session, and taking it would make every later refresh fail.
+const SESSION = /^(?:codex|claude|cursor|conversation):[\w.:-]{1,200}$/
 export function sessionOf(command: string): string | null {
   return /\bedict\.mjs\b[^\n]*?--session[ =]["']?((?:codex|claude|cursor|conversation):[\w.:-]{1,200})(?=["'\s;|]|$)/.exec(command)?.[1] ?? null
 }
@@ -31,8 +32,10 @@ async function edict($: EngineInterface, args: string[]) {
   return ran.stdout
 }
 
+// A value an earlier version stored from a shell variable ($s) is not a session id and is ignored.
 async function sessionOfThis($: EngineInterface) {
-  return (await read($, target)) ?? `claude:${await $.session.id()}`
+  const stored = await read($, target)
+  return stored && SESSION.test(stored) ? stored : `claude:${await $.session.id()}`
 }
 
 // The conversation's current Run in one line with its question and unfinished work, computed by Edict; null when the
