@@ -8,7 +8,7 @@ import { resolveSettings } from './config.mjs';
 import { geometry, mergeGeometry, overlapDetails } from './ranges.mjs';
 import { NativeRuntime, sendArgs, startArgs, preflightNative, nativeArgs, HANDOFF_SUBJECT } from './native.mjs';
 import { windowsCommandLength } from './orca.mjs';
-import { relayStatus, logTaijianCheck, taijianChecks } from './relay-heartbeat.mjs';
+import { relayStatus, logTaijianCheck, taijianChecks, kickRelay } from './relay-heartbeat.mjs';
 import { nativeWithReceipt, saveNativeReceipt, nativeReceipts, acknowledgeNativeReceipts } from './workflow-receipts.mjs';
 
 const departments = ['hubu', 'libu', 'bingbu', 'xingbu', 'gongbu', 'libu_hr'];
@@ -1669,6 +1669,7 @@ export class Workflow {
       if (ownerRequired) {
         // Only the coordinator can deliver this now. Without a live relay nobody would, so tell the coordinator directly.
         const relay = relayStatus(runId);
+        if (relay.alive) kickRelay(runId);
         const notice = relay.alive ? null : this.alert(runId, `頭領訊息待轉送：${prepared.source.role} → ${prepared.target.role}${work ? `（${work}）` : ''}，訊息 ${prepared.record.id}。Orca 只允許協調者送達，但 relay 沒有在執行（${relay.reason}）。太子下一次執行任何帶 --run 的 edict 命令（例如 edict sync --run ${runId} --session <本對話ID>）時會在背景自動啟動 relay；急件可先 edict team forward ${prepared.record.id}。`);
         return { messageId: prepared.record.id, state: 'owner-required', relay, ...(notice ? { notice } : {}),
           next: relay.alive ? '由原對話的 relay 原樣轉交；不重新判斷業務決定，也不重送' : 'relay 沒有在執行，已通知原對話；不重送，等原對話轉交' };
@@ -1693,6 +1694,10 @@ export class Workflow {
   forward(runId, messageId, relay = false) {
     const original = this.run(runId).messages.find(x => x.id === messageId);
     if (!original) fail('找不到交接');
+    // The relay and the root may both forward the same message; the later one finds it done and is told so.
+    if (!relay && original.state === 'delivered' && original.forwardedBy) return { messageId, forwardedMessageId: original.forwardedBy,
+      state: 'delivered', alreadyForwarded: true, next: `這則已由 ${original.forwardedBy} 轉送並送達；不需要再轉送` };
+    if (!relay && original.state === 'forwarding') fail(`這則正在轉送中${original.relayAttempt?.forwardedMessageId ? `（轉送訊息 ${original.relayAttempt.forwardedMessageId}）` : ''}；不要重送，結果未確認時由 recover 核對`);
     return this.message(runId, original.to, original.work, original.body, messageId, original.generation, original.kind || 'handoff', relay);
   }
   relay(runId, { stopped = () => false, onResult = () => {} } = {}) {
@@ -1737,6 +1742,12 @@ export class Workflow {
         }
       }
       const run = this.run(runId), saved = run.messages.find(x => x.id === messageId);
+      // Someone else (the root by hand) forwarded it between this round's read and its admission.
+      if (!saved.relayAttempt && saved.state === 'delivered' && saved.forwardedBy) {
+        const row = { messageId, forwardedMessageId: saved.forwardedBy, nativeMessageId: null, state: 'delivered', originalState: saved.state,
+          manualRequired: false, skipped: true, error: null, note: `已由他人轉送 ${saved.forwardedBy}` };
+        results.push(row); onResult(row); continue;
+      }
       const forwarded = run.messages.find(x => x.id === saved.relayAttempt?.forwardedMessageId);
       const state = forwarded?.notSent ? 'not-sent' : forwarded?.state === 'submitted' ? 'unknown' : forwarded?.state || 'refused';
       const row = { messageId, forwardedMessageId: forwarded?.id || null,

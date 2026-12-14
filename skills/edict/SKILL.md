@@ -31,6 +31,13 @@ disable-model-invocation: true
 
 明確呼叫入口卻未給子命令時顯示 help。已啟用後的一般工作要求照協調流程處理，不要求每次重打命令；引用範例不構成授權。
 
+Claude Code 會把這個技能資料夾當成外掛 `edict@skills-dir` 自動載入（因為安裝時連結到 `~/.claude/skills/edict`），提供兩件事，Codex 與 Cursor 沒有：
+
+- `/edict-panel [session]`：在對話旁開 Edict 面板，顯示看板的開頭幾行（待使用者回答以粗體顯示）與未完成的工作項目，每 30 秒更新。不帶 session 時看本對話。
+- 本對話的 Run 在使用者休息模式時，使用者送出任何訊息都會由外掛先執行 `remind back`，並要求太子在回覆第一行寫「已解除休息模式，太監恢復提醒」；Orca 的喚醒訊息不算。
+
+沒有啟用 Edict 的對話只在使用者送出訊息時查一次 status，不輪詢。EDICT_HOME 不是預設值時，在 `~/.claude/settings.json` 設 `"pluginConfigs": { "edict@skills-dir": { "options": { "edictHome": "<EDICT_HOME>" } } }`。
+
 ## 初始化與模型
 
 1. 已有 session 先讀 status，保存的 v2 設定有效且使用者未要求改動時，用同一 ID `init --yes --session <ID>` 沿用。

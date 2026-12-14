@@ -148,6 +148,7 @@ node bin/edict.mjs --version
 | `/edict update` | 手動更新共用安裝並由本對話重讀指引 |
 | `/edict handoff` | 產生交棒檔，把太子職責交給另一個對話；接手對話執行 `/edict handoff accept <交棒檔>` |
 | `/edict help` | 顯示說明，不啟用 |
+| `/edict-panel [session]` | Claude Code 限定：在對話旁開 Edict 面板（看板開頭與未完成工作，每 30 秒更新）；EDICT_HOME 非預設時在使用者設定 `pluginConfigs["edict@skills-dir"].options.edictHome` 指定 |
 
 Codex 將 `/edict` 換成 `$edict`。安裝、引用範例及一般工作要求均不代表授權 init。`--yes` 只供代理保存使用者已明確選擇的設定，不代表可自選供應商或模型。
 

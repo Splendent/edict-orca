@@ -1,0 +1,14 @@
+{
+  "name": "edict",
+  "version": "0.1.0",
+  "description": "Edict pane beside the chat, and ending user rest when the user writes",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "edictHome": {
+      "type": "string",
+      "title": "EDICT_HOME",
+      "description": "Edict state folder; empty uses EDICT_HOME from the environment or Edict's default",
+      "default": ""
+    }
+  }
+}
