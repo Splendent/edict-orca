@@ -1354,6 +1354,7 @@ test('pause after durable submission preserves native receipt and reports in-fli
 test('cancel persists across late results and cannot be cleared by resume', t => {
   const f = fixture(t), started = f.launch(); f.root();
   f.w.control('run-test', 'cancel', 'W-001');
+  assert.equal(f.w.show('run-test').items.find(x => x.id === 'W-001').status, 'Cancelled', 'a cancelled item is closed, not Blocked');
   assert.throws(() => f.w.control('run-test', 'resume', 'W-001'), /取消世代/);
   const file = path.join(f.project, 'src/result.txt'); fs.writeFileSync(file, 'late result');
   f.as(started.member); const archived = f.w.result('run-test', started.operation.id, { files: [file] });

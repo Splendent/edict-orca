@@ -35,6 +35,9 @@ const pendingStates = node => node.outstanding?.length ? node.outstanding : ['su
 const controlState = run => run.archived ? '已封存' : run.cancelled ? '已取消' : run.enabled === false ? '已停用' : run.paused ? '已暫停' : '進行中';
 
 // The root's activity is derived from stored state only; Edict cannot observe the conversation itself.
+// Done and Cancelled are closed; every other status still needs work.
+const unfinished = items => items.filter(item => !['Done', 'Cancelled'].includes(item.status));
+
 export function rootActivity(run) {
   if (run.archived) return '已交棒，此 Run 封存為唯讀';
   if (run.cancelled) return '已取消整個 Run';
@@ -44,7 +47,7 @@ export function rootActivity(run) {
     ...(run.pending.unknown.length ? [`${run.pending.unknown.length} 個操作結果未知待 recover`] : []),
     ...(run.items.some(item => item.status === 'Review') ? [`${run.items.filter(item => item.status === 'Review').length} 項待核可或驗收`] : []),
   ];
-  const open = run.items.filter(item => item.status !== 'Done').length;
+  const open = unfinished(run.items).length;
   const activity = waiting.length ? `待處理：${waiting.join('、')}`
     : run.pending.inFlight.length ? `等待下屬回報（${run.pending.inFlight.length} 個在途操作）`
     : open ? `沒有在途工作，${open} 項未完成待推進`
@@ -84,7 +87,7 @@ function memberRows(run, now, all) {
 
 // One short line for a status bar: whether the user must act, else what the root waits on, and the open work count.
 export function briefLine(run, now = Date.now()) {
-  const open = run.items.filter(item => item.status !== 'Done').length;
+  const open = unfinished(run.items).length;
   const state = controlState(run);
   const main = run.userQuestion ? `等你回答（${age(run.userQuestion.at, now)}提出）`
     : run.resting ? '你休息中，太監暫停提醒'
@@ -102,7 +105,18 @@ export function briefOf(run, now = Date.now()) {
     eunuch: run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查',
     question: run.userQuestion?.question || null, questionAge: run.userQuestion ? age(run.userQuestion.at, now) : null,
     questionFile: run.userQuestion?.file || null,
-    open: run.items.filter(item => item.status !== 'Done').map(({ id, title, status }) => ({ id, title, status })) };
+    open: unfinished(run.items).map(({ id, title, status }) => ({ id, title, status })) };
+}
+
+// Cancelled items are closed and listed only with --all; a line says how many were left out.
+function workTable(run, all) {
+  if (!run.items.length) return ['工作項目：（尚無）'];
+  const shown = all ? run.items : run.items.filter(item => item.status !== 'Cancelled');
+  const hidden = run.items.length - shown.length;
+  return [
+    ...(shown.length ? [table(['工作', '標題', '狀態', '世代'], shown.map(item => [item.id, item.title, item.status, item.generation]))] : []),
+    ...(hidden ? [`${shown.length ? '\n' : ''}另有 ${hidden} 項已取消的工作未列出（--all 顯示全部）`] : []),
+  ];
 }
 
 export function renderBoard(runs, { now = Date.now(), all = false } = {}) {
@@ -125,7 +139,7 @@ export function renderBoard(runs, { now = Date.now(), all = false } = {}) {
       table(['官員', '工作', '目前任務', '狀態', '最後觀測', '成員'], rows),
       ...(hidden ? ['', `另有 ${hidden} 位已結束或已停用的成員未列出（--all 顯示全部）`] : []),
       '',
-      run.items.length ? table(['工作', '標題', '狀態', '世代'], run.items.map(item => [item.id, item.title, item.status, item.generation])) : '工作項目：（尚無）',
+      ...workTable(run, all),
       ...(pending.length ? ['', '待太子處理：', ...pending.map(line => `- ${line}`)] : []),
       '',
       `官員的狀態與最後觀測取自最後一次 sync（relay 只在有成員結束時更新）；要更新先執行 edict sync --run ${run.runId}。`,
