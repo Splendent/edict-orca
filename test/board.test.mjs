@@ -105,3 +105,15 @@ test('the brief fields carry the whole question with its plan file and age', () 
   assert.equal(brief.questionFile, 'C:/plans/mock.jpg');
   assert.equal(brief.questionAge, '5 分鐘前');
 });
+
+test('cancelled work is closed: not counted as unfinished, and left off the board unless --all', () => {
+  const items = [{ id: 'W-001', title: '特效', status: 'Cancelled', generation: 1 }, { id: 'W-002', title: '敵人', status: 'Todo', generation: 1 }];
+  assert.equal(rootActivity(run({ items })), '沒有在途工作，1 項未完成待推進');
+  assert.equal(briefLine(run({ items }), now), 'Edict｜太子待推進｜未完成 1');
+  assert.deepEqual(briefOf(run({ items }), now).open.map(x => x.id), ['W-002']);
+  const board = renderBoard([run({ items })], { now });
+  assert.doesNotMatch(board, /W-001/);
+  assert.match(board, /另有 1 項已取消的工作未列出（--all 顯示全部）/);
+  assert.match(renderBoard([run({ items })], { now, all: true }), /\| W-001 \| 特效 \| Cancelled/);
+  assert.equal(rootActivity(run({ items: [items[0]] })), '全部工作項目已結案');
+});

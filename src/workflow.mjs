@@ -2128,7 +2128,7 @@ export class Workflow {
     if (attention.length) findings.push(`有 ${attention.length} 項等待太子處理`);
     if (stale.length) findings.push(`其中 ${stale.length} 項自上次提醒（${previous.at}）至今未處理`);
     if (previous && previous.sequence === db.sequence && (running.length || attention.length)) findings.push('自上次提醒以來狀態沒有任何變化；確認是否仍在檢查進度');
-    if (!running.length && !attention.length && items.some(x => x.status !== 'Done')) findings.push('沒有執行中的工作也沒有待處理事項，但仍有未完成項目；確認是否該推進下一步');
+    if (!running.length && !attention.length && items.some(x => !['Done', 'Cancelled'].includes(x.status))) findings.push('沒有執行中的工作也沒有待處理事項，但仍有未完成項目；確認是否該推進下一步');
     const source = run.carriedFrom && db.runs[run.carriedFrom], held = source ? Object.values(source.items).filter(x => x.carryPending === runId).map(x => x.id) : [];
     if (held.length) findings.push(`舊 Run ${source.id} 仍有項目等待在途工作結束後搬入：${held.join('、')}`);
     const reminders = run.reminders || [];
@@ -2579,7 +2579,8 @@ export class Workflow {
   view(run) {
     const items = Object.values(run.items).map(item => { const blockers = acceptanceBlockers(run, item); return { ...item,
       // A result that can never pass acceptance as it stands is Blocked, with the reason, rather than awaiting review.
-      status: item.done ? 'Done' : item.cancelled || item.paused || run.paused || run.cancelled || blockers.length ? 'Blocked' : item.plan && !approval(run, item) ? 'Review' : implementing(run, item).length ? 'WIP' : item.result ? 'Review' : outstanding(run, item).length ? 'WIP' : 'Todo',
+      // A cancelled generation is closed like Done: nothing waits on it, so it is not shown as Blocked.
+      status: item.done ? 'Done' : item.cancelled ? 'Cancelled' : item.paused || run.paused || run.cancelled || blockers.length ? 'Blocked' : item.plan && !approval(run, item) ? 'Review' : implementing(run, item).length ? 'WIP' : item.result ? 'Review' : outstanding(run, item).length ? 'WIP' : 'Todo',
       ...(blockers.length ? { blockers, blockedReason: blockerText(item, blockers) } : {}),
       controlResult: item.cancelled || run.cancelled ? outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding'].includes(x.state)) ? '取消已受理，仍有在途或未確認工作' : '取消已完成' : null }; });
     return { ...run, items, hierarchy: hierarchy(run) };
