@@ -96,6 +96,14 @@ export function briefLine(run, now = Date.now()) {
   return `Edict${state === '進行中' ? '' : `（${state}）`}｜${main}｜未完成 ${open}`;
 }
 
+// The fields a status box draws: the short line, the root's and the eunuch's state, the open question and the open work.
+export function briefOf(run, now = Date.now()) {
+  return { runId: run.runId, line: briefLine(run, now), state: controlState(run), root: rootActivity(run),
+    eunuch: run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查',
+    question: run.userQuestion?.question || null, questionAge: run.userQuestion ? age(run.userQuestion.at, now) : null,
+    open: run.items.filter(item => item.status !== 'Done').map(({ id, title, status }) => ({ id, title, status })) };
+}
+
 export function renderBoard(runs, { now = Date.now(), all = false } = {}) {
   if (!runs.length) return '此對話沒有可顯示的 Run；請先 run open，或以 --run 指定已封存的 Run。';
   return runs.map(run => {

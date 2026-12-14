@@ -37,7 +37,8 @@ test('outside an active Edict conversation a user message only asks for the brie
 
 test('after the conversation runs an edict command, the band shows that Edict session\'s line, with the question and unfinished work to reveal', async ($, on) => {
   const sessions: string[] = []
-  const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', question: '甲或乙', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+  const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '沒有在途工作', eunuch: '剛剛檢查：沒有卡住的事',
+    question: '甲或乙', questionAge: '剛剛', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
   on('process.run', (_, e) => {
     const i = e.argv.indexOf('--session')
     if (i > 0) sessions.push(e.argv[i + 1] ?? '')
@@ -52,15 +53,24 @@ test('after the conversation runs an edict command, the band shows that Edict se
   expect(sessions.length > 0 && sessions.every(s => s === 'claude:57e1')).toBe(true)
   const ui = await $.ui.mount({ plugin: 'edict', component: 'AbovePrompt', surface: 'terminal',
     props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, scroll: { offset: 0, bodyRows: 20 } } } as never)
-  expect((await ui.find({ type: 'Text', text: /等你回答/ }))?.text).toBe('Edict｜等你回答（剛剛提出）')
-  expect((await ui.find({ type: 'Text', text: /^未完成/ }))?.text).toBe('未完成 1')
-  expect((await ui.find({ type: 'Text', text: /待你回答/ }))?.text).toBe('待你回答：甲或乙')
-  expect((await ui.find({ type: 'Text', text: /REL-1/ }))?.text).toContain('發布')
+  expect((await ui.find({ type: 'Text', text: /^Edict/ }))?.text).toBe('Edict｜進行中')
+  expect((await ui.find({ type: 'Text', text: /等你回答/ }))?.text).toBe('等你回答（剛剛提出）')
+  expect((await ui.find({ type: 'Text', text: /未完成/ }))?.text).toBe('▸ 未完成 1')
+  // Folded: the question and the work titles are not drawn until a press.
+  expect(await ui.find({ type: 'Text', text: /甲或乙/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /發布/ })).toBeUndefined()
+  await ui.press({ key: 'open' })
+  expect((await ui.find({ type: 'Text', text: /發布/ }))?.text).toContain('Blocked')
+  expect((await ui.find({ type: 'Text', text: /未完成/ }))?.text).toBe('▾ 未完成 1')
+  await ui.press({ key: 'question' })
+  expect((await ui.find({ type: 'Text', text: /甲或乙/ }))?.text).toBe('甲或乙')
+  expect(await ui.find({ type: 'Text', text: /發布/ })).toBeUndefined()
   await ui.unmount()
 })
 
 test('from the keyboard, Enter or a hotkey on a part pins its reveal open and a second press closes it', async ($, on) => {
-  const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', question: '甲或乙', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+  const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '沒有在途工作', eunuch: '剛剛檢查：沒有卡住的事',
+    question: '甲或乙', questionAge: '剛剛', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
   const stored: unknown[] = []
   on('state.set', (_, e, next) => { if (JSON.stringify(e).includes('expanded')) stored.push((e as { value?: { value?: unknown } }).value?.value); return next(e) })
   on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify([brief]), stderr: '' } }) as never)

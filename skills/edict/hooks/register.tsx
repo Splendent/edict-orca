@@ -10,7 +10,7 @@ import type { Brief } from '../types'
 // read from the --session of the edict commands the conversation runs, or set with /edict-status <session>.
 const target = atom({ plugin: 'edict', key: 'target' } as const, null, { shape: 'target-1' })
 // What the band above the prompt draws; null hides it.
-const shown = atom({ plugin: 'edict', key: 'brief' } as const, null, { shape: 'brief-1' })
+const shown = atom({ plugin: 'edict', key: 'brief' } as const, null, { shape: 'brief-2' })
 // Which reveal a press (Enter, a hotkey or a click) keeps open; pointing at a part reveals it without a press.
 const expanded = atom({ plugin: 'edict', key: 'expanded' } as const, null, { shape: 'expanded-1' })
 
@@ -51,13 +51,14 @@ async function refresh($: EngineInterface): Promise<string> {
   const session = await sessionOfThis($)
   try {
     const now = await brief($, session)
-    await update($, shown, () => now)
+    const at = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    await update($, shown, () => (now ? { ...now, at, error: null } : null))
     if (!now) return `${session} 沒有啟用中的 Edict Run`
     startPolling($)
     return [now.line, ...(now.question ? [`待你回答：${now.question}`] : []), ...now.open.map(item => `${item.status} ${item.id} ${item.title}`)].join('\n')
   } catch (err) {
     const line = `Edict：讀取狀態失敗：${String((err as Error).message ?? err)}`
-    await update($, shown, () => ({ runId: '', line, question: null, open: [] }))
+    await update($, shown, current => current && { ...current, error: line })
     return line
   }
 }
@@ -95,10 +96,13 @@ export const register: Register = (on, options) => {
     const ran = await next(e)
     const command = (e.tool === 'Bash' || e.tool === 'PowerShell') ? e.command : ''
     const session = sessionOf(command)
-    if (session && ran.deny === undefined && ran.isError !== true && session !== (await read($, target))) {
-      await update($, target, () => session)
-      void refresh($)
-    }
+    // Learning the session must never change the tool call's own result.
+    try {
+      if (session && ran.deny === undefined && ran.isError !== true && session !== (await read($, target))) {
+        await update($, target, () => session)
+        void refresh($)
+      }
+    } catch { /* the band keeps its previous session */ }
     return ran
   })
 
@@ -114,45 +118,38 @@ export const register: Register = (on, options) => {
     return { text: await refresh($) }
   })
 
-  // One line above the prompt. Its two parts are Buttons: pointing at one reveals what it summarizes (the open
-  // question, the unfinished work); a press keeps it open (ctrl+x tab focuses the band, then Enter, q or o).
-  // Reveals sit above the line so the line itself stays under the pointer.
+  // A framed box above the prompt: the Run's state and what the root is doing (or that it waits for the user) at a
+  // glance; the open question and the unfinished work stay folded until a press (a click, or ctrl+x tab then Enter).
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const now = await read($, shown)
     if (!now || e.props.hasSurvey) return next(e)
     const open = await read($, expanded)
     const { Box, Button, Text } = $.ui.resolve(e)
-    const parts = now.line.split('｜')
-    const count = parts.length > 1 ? parts.pop() ?? '' : ''
     const toggle = (what: 'question' | 'open') => update($, expanded, current => (current === what ? null : what))
-    const reveal = (what: 'question' | 'open') => open === what ? {} : { display: 'none' as const, hover: { scope: `edict-${what}`, display: 'flex' as const } }
     return (
-      <Box flexDirection="column">
-        {now.question && (
-          <Box {...reveal('question')}>
-            <Text wrap="wrap">待你回答：{now.question}</Text>
-          </Box>
-        )}
-        {now.open.length > 0 && (
-          <Box flexDirection="column" {...reveal('open')}>
-            {now.open.map(item => <Text wrap="truncate-end">{item.status.padEnd(8)}{item.id}  {item.title}</Text>)}
-          </Box>
-        )}
-        <Box flexDirection="row">
-          <Box hover={{ scope: 'edict-question' }}>
-            {now.question
-              ? <Button key="question" plain hotkey="q" label="問題" onPress={() => toggle('question')}><Text underline>{parts.join('｜')}</Text></Button>
-              : <Text>{parts.join('｜')}</Text>}
-          </Box>
-          {count && <Text>｜</Text>}
-          {count && (
-            <Box hover={{ scope: 'edict-open' }}>
-              {now.open.length > 0
-                ? <Button key="open" plain hotkey="o" label="未完成工作" onPress={() => toggle('open')}><Text underline>{count}</Text></Button>
-                : <Text>{count}</Text>}
-            </Box>
-          )}
+      <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text bold>Edict｜{now.state}</Text>
+          <Text dimColor>{now.at} 更新</Text>
         </Box>
+        {now.question
+          ? <Text color="yellow" bold wrap="truncate-end">等你回答（{now.questionAge}提出）</Text>
+          : <Text wrap="truncate-end">太子：{now.root}</Text>}
+        {now.error && <Text color="red" wrap="truncate-end">{now.error}</Text>}
+        <Box flexDirection="row" gap={3}>
+          {now.question && (
+            <Button key="question" plain hotkey="q" label="問題" onPress={() => toggle('question')}>
+              <Text>{open === 'question' ? '▾' : '▸'} 問題</Text>
+            </Button>
+          )}
+          <Button key="open" plain hotkey="o" label="未完成工作" onPress={() => toggle('open')}>
+            <Text>{open === 'open' ? '▾' : '▸'} 未完成 {now.open.length}</Text>
+          </Button>
+        </Box>
+        {open === 'question' && now.question && <Text wrap="wrap">{now.question}</Text>}
+        {open === 'open' && now.open.map(item => (
+          <Text wrap="truncate-end"><Text dimColor>{item.status}</Text> {item.title}</Text>
+        ))}
       </Box>
     )
   })

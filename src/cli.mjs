@@ -9,7 +9,7 @@ import { dispatchArgs, taskArgs, continueArgs, orcaCommand, runOrca, printResult
 import { ROOT, home, atomicJSON, activate, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
 import { updateInstallation } from './update.mjs';
 import { Workflow, handoffFrozen, coordinatorEpoch, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
-import { renderBoard, briefLine, checkText } from './board.mjs';
+import { renderBoard, briefOf, checkText } from './board.mjs';
 import { runRelay } from './relay.mjs';
 import { quietCodexStartup } from './agent-config.mjs';
 import { relayBlocks, relayStatus, startRelay, codeStamp, respawnRelay } from './relay-heartbeat.mjs';
@@ -289,8 +289,7 @@ export async function main(argv) {
     // The current Run in one line for a status bar; an inactive conversation gets none.
     const state = readSession(id);
     const runs = state?.active && (options.run || state.runId) ? workflowBoard(id, options.run || state.runId) : [];
-    print(runs.map(run => ({ runId: run.runId, line: briefLine(run), question: run.userQuestion?.question || null,
-      open: run.items.filter(item => item.status !== 'Done').map(({ id, title, status }) => ({ id, title, status })) })));
+    print(runs.map(run => briefOf(run)));
     return 0;
   }
   if (command === 'board') { console.log(renderBoard(workflowBoard(id, options.run), { all: !!options.all })); return 0; }
