@@ -45,7 +45,7 @@ test('after the conversation runs an edict command, the band shows that Edict se
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
   on('session.id', () => ({ value: 'resumed-id' }))
-  on('clock.every', () => ({ value: { cancel: () => {} } }))
+  on('clock.every', () => ({ value: undefined }) as never)
   on('tool.call', () => ({ result: 'ok' }))
   await $.tool.call({ tool: 'Bash', command: 'node C:/x/scripts/edict.mjs context --session claude:57e1' })
   await new Promise(resolve => setTimeout(resolve, 10))
@@ -57,4 +57,23 @@ test('after the conversation runs an edict command, the band shows that Edict se
   expect((await ui.find({ type: 'Text', text: /待你回答/ }))?.text).toBe('待你回答：甲或乙')
   expect((await ui.find({ type: 'Text', text: /REL-1/ }))?.text).toContain('發布')
   await ui.unmount()
+})
+
+test('from the keyboard, Enter or a hotkey on a part pins its reveal open and a second press closes it', async ($, on) => {
+  const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', question: '甲或乙', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+  const stored: unknown[] = []
+  on('state.set', (_, e, next) => { if (JSON.stringify(e).includes('expanded')) stored.push((e as { value?: { value?: unknown } }).value?.value); return next(e) })
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify([brief]), stderr: '' } }) as never)
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('tool.call', () => ({ result: 'ok' }))
+  await $.tool.call({ tool: 'Bash', command: 'node C:/x/scripts/edict.mjs context --session claude:57e1' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const ui = await $.ui.mount({ plugin: 'edict', component: 'AbovePrompt', surface: 'terminal',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, scroll: { offset: 0, bodyRows: 20 } } } as never)
+  await ui.press({ key: 'open' })
+  await ui.press({ key: 'open' })
+  await ui.press({ key: 'question' })
+  await ui.unmount()
+  expect(JSON.stringify(stored)).toBe(JSON.stringify(['open', null, 'question']))
 })

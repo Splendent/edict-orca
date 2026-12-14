@@ -11,6 +11,8 @@ import type { Brief } from '../types'
 const target = atom({ plugin: 'edict', key: 'target' } as const, null, { shape: 'target-1' })
 // What the band above the prompt draws; null hides it.
 const shown = atom({ plugin: 'edict', key: 'brief' } as const, null, { shape: 'brief-1' })
+// Which reveal a press (Enter, a hotkey or a click) keeps open; pointing at a part reveals it without a press.
+const expanded = atom({ plugin: 'edict', key: 'expanded' } as const, null, { shape: 'expanded-1' })
 
 // The --session of an edict CLI command (node .../edict.mjs <cmd> --session <id>), or null for any other command.
 export function sessionOf(command: string): string | null {
@@ -112,30 +114,44 @@ export const register: Register = (on, options) => {
     return { text: await refresh($) }
   })
 
-  // One line above the prompt. Pointing at its first part shows the open question, at the count the unfinished work;
-  // both reveal rows above the line so the line itself stays under the pointer.
+  // One line above the prompt. Its two parts are Buttons: pointing at one reveals what it summarizes (the open
+  // question, the unfinished work); a press keeps it open (ctrl+x tab focuses the band, then Enter, q or o).
+  // Reveals sit above the line so the line itself stays under the pointer.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const now = await read($, shown)
     if (!now || e.props.hasSurvey) return next(e)
-    const { Box, Text } = $.ui.resolve(e)
+    const open = await read($, expanded)
+    const { Box, Button, Text } = $.ui.resolve(e)
     const parts = now.line.split('｜')
     const count = parts.length > 1 ? parts.pop() ?? '' : ''
+    const toggle = (what: 'question' | 'open') => update($, expanded, current => (current === what ? null : what))
+    const reveal = (what: 'question' | 'open') => open === what ? {} : { display: 'none' as const, hover: { scope: `edict-${what}`, display: 'flex' as const } }
     return (
       <Box flexDirection="column">
         {now.question && (
-          <Box display="none" hover={{ scope: 'edict-question', display: 'flex' }}>
+          <Box {...reveal('question')}>
             <Text wrap="wrap">待你回答：{now.question}</Text>
           </Box>
         )}
         {now.open.length > 0 && (
-          <Box display="none" flexDirection="column" hover={{ scope: 'edict-open', display: 'flex' }}>
+          <Box flexDirection="column" {...reveal('open')}>
             {now.open.map(item => <Text wrap="truncate-end">{item.status.padEnd(8)}{item.id}  {item.title}</Text>)}
           </Box>
         )}
         <Box flexDirection="row">
-          <Box hover={{ scope: 'edict-question' }}><Text underline={!!now.question}>{parts.join('｜')}</Text></Box>
+          <Box hover={{ scope: 'edict-question' }}>
+            {now.question
+              ? <Button key="question" plain hotkey="q" label="問題" onPress={() => toggle('question')}><Text underline>{parts.join('｜')}</Text></Button>
+              : <Text>{parts.join('｜')}</Text>}
+          </Box>
           {count && <Text>｜</Text>}
-          {count && <Box hover={{ scope: 'edict-open' }}><Text underline={now.open.length > 0}>{count}</Text></Box>}
+          {count && (
+            <Box hover={{ scope: 'edict-open' }}>
+              {now.open.length > 0
+                ? <Button key="open" plain hotkey="o" label="未完成工作" onPress={() => toggle('open')}><Text underline>{count}</Text></Button>
+                : <Text>{count}</Text>}
+            </Box>
+          )}
         </Box>
       </Box>
     )

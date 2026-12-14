@@ -2,6 +2,6 @@ export type Brief = { runId: string; line: string; question: string | null; open
 
 declare module 'claude-code' {
   interface PluginState {
-    'edict': { target: Shaped<string | null>; brief: Shaped<Brief | null> }
+    'edict': { target: Shaped<string | null>; brief: Shaped<Brief | null>; expanded: Shaped<'question' | 'open' | null> }
   }
 }
