@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { recordOrca } from './performance.mjs';
 import { ROLES } from './roles.mjs';
 import { validateConfig } from './config.mjs';
 // CreateProcessW allows 32,767 UTF-16 code units including the terminating NUL.
@@ -81,7 +82,10 @@ export function runOrca(command, args, options = {}) {
   preflightOrca(command, args);
   // The relay runs detached without a console; without windowsHide each Orca call opens a window on Windows.
   // A long Run's full inbox (--full) passed 16 MB (17.7 MB at about 1200 Dispatches), so recover failed with ENOBUFS.
-  const result = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, ...options });
+  const start = performance.now();
+  let result;
+  try { result = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, ...options }); }
+  finally { recordOrca(args, start, result); }
   if (result.error) throw spawnFailure(command, args, result);
   return result;
 }

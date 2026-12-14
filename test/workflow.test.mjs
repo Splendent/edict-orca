@@ -14,6 +14,7 @@ import { activate, deactivate } from '../src/session.mjs';
 import { defaults } from '../src/config.mjs';
 import { spawnFailure } from '../src/orca.mjs';
 import { runRelay } from '../src/relay.mjs';
+import { measure, report } from '../src/performance.mjs';
 import { saveNativeReceipt, nativeReceipts } from '../src/workflow-receipts.mjs';
 import { beat, relayBlocks, relayStatus, codeStamp } from '../src/relay-heartbeat.mjs';
 
@@ -415,6 +416,30 @@ test('relay preserves report kind after off and accepts messages without a work 
   const forwarded = f.w.run('run-test').messages.find(x => x.forwardOf === first.messageId);
   assert.equal(forwarded.kind, 'report');
   assert.equal(forwarded.body, 'Unscoped report');
+});
+
+test('performance links committed launches and forwarded messages without recording bodies', async t => {
+  const f = relayFixture(t), home = process.env.EDICT_HOME, options = { run: 'run-test' };
+  f.as(f.bingbu);
+  await measure(home, 'delegate', options, () => { f.launch(); return 0; });
+  f.as(f.zhongshu);
+  await measure(home, 'team send', options, () => {
+    f.w.message('run-test', f.menxia.id, 'W-001', 'Private second message', undefined, 1, 'handoff');
+    return 0;
+  });
+  f.root();
+  f.runtime.send = (run, dispatch, body, requestId) => ({ messageId: 'logged-native-' + requestId });
+  await measure(home, 'relay', options, () => runRelay(f.w, options.run, { once: true, remindInterval: 0, output() {} }));
+  const { commands, timeline } = report(home, options.run);
+  assert.equal(commands.length, 3);
+  assert.ok(commands.every(c => c.reads > 0 && c.writes > 0 && c.heldMs > 0));
+  assert.equal(timeline.filter(e => e.type === 'dispatch' && e.role === 'bingbu').length, 1);
+  assert.ok(timeline.some(e => e.type === 'dispatch' && e.confirmationMs >= 0));
+  const forward = timeline.find(e => e.type === 'forwarding' && e.queueMs >= 0);
+  assert.ok(forward.message);
+  assert.equal(timeline.filter(e => e.message === forward.message && e.type === 'delivered').length, 1, JSON.stringify(timeline));
+  assert.doesNotMatch(JSON.stringify(timeline), /Literal body|Private second message|logged-native|W-001|dispatch-|run-test/);
+  assert.deepEqual(report(home, 'other').commands, []);
 });
 
 test('relay --once exits after one round and appends parseable results to its log', async t => {

@@ -10,6 +10,7 @@ import { NativeRuntime, sendArgs, startArgs, preflightNative, nativeArgs, HANDOF
 import { windowsCommandLength } from './orca.mjs';
 import { relayStatus, logTaijianCheck, taijianChecks, kickRelay } from './relay-heartbeat.mjs';
 import { nativeWithReceipt, saveNativeReceipt, nativeReceipts, acknowledgeNativeReceipts } from './workflow-receipts.mjs';
+import { bindRun, profile, stageEvent } from './performance.mjs';
 
 const departments = ['hubu', 'libu', 'bingbu', 'xingbu', 'gongbu', 'libu_hr'];
 // A department hands a delivery straight to 刑部 for acceptance and 刑部 returns rework straight to it, so the
@@ -251,7 +252,7 @@ function readDb() {
   };
   for (;;) {
     const before = version();
-    const db = before === null ? { version: 2, sequence: 0, runs: {}, intents: {} } : readJSON(file);
+    const db = before === null ? { version: 2, sequence: 0, runs: {}, intents: {} } : readJSON(file, profile());
     if (db.version !== 2) fail('工作資料格式不支援；未轉換或覆寫');
     const applied = [];
     db.appliedNativeReceipts ??= {};
@@ -387,13 +388,11 @@ function recoverLock(file) {
   } finally { fs.closeSync(fd); fs.unlinkSync(recovery); }
 }
 
-function transaction(fn) {
-  fs.mkdirSync(home(), { recursive: true, mode: 0o700 });
-  const lock = path.join(home(), 'workflow.lock'), deadline = Date.now() + 30_000;
+function acquireWorkflowLock(lock) {
+  const deadline = Date.now() + 30_000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  let fd;
-  while (fd === undefined) {
-    try { fd = fs.openSync(lock, 'wx', 0o600); }
+  for (;;) {
+    try { return fs.openSync(lock, 'wx', 0o600); }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       if (recoverLock(lock)) continue;
@@ -401,19 +400,39 @@ function transaction(fn) {
       Atomics.wait(pause, 0, 0, 20);
     }
   }
+}
+function transaction(fn) {
+  fs.mkdirSync(home(), { recursive: true, mode: 0o700 });
+  const lock = path.join(home(), 'workflow.lock');
+  const stats = profile(), start = performance.now();
+  let fd;
+  try { fd = acquireWorkflowLock(lock); }
+  finally { if (stats) stats.waitMs += performance.now() - start; }
+  const acquired = performance.now();
   try {
     fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, host: os.hostname(), nonce: randomUUID(), acquiredAt: new Date().toISOString() }));
-    const db = readDb(), result = fn(db);
+    if (stats) stats.pending = [];
+    const db = readDb();
+    const result = fn(db);
     db.sequence++;
     if (process.env.EDICT_CHECK_INVARIANTS === '1') {
       const found = Object.entries(db.runs || {}).flatMap(([id, run]) => invariantViolations(run).map(x => `${id}: ${x}`));
       if (found.length) throw Object.assign(new Error(`Invariant violated:\n${found.join('\n')}`), { code: 'EDICT_INVARIANT' });
     }
     compactGeometry(db);
-    atomicJSON(path.join(home(), 'workflow.json'), db, { keepPrevious: true });
+    const writing = performance.now();
+    try { atomicJSON(path.join(home(), 'workflow.json'), db, { keepPrevious: true }); }
+    finally { if (stats) stats.writeMs += performance.now() - writing; }
+    if (stats) {
+      stats.writes++;
+      for (const event of stats.pending) stats.events.push(event);
+    }
     acknowledgeNativeReceipts(db[appliedReceipts]);
     return result;
-  } finally { fs.closeSync(fd); fs.unlinkSync(lock); }
+  } finally {
+    if (stats) { delete stats.pending; stats.heldMs += performance.now() - acquired; }
+    fs.closeSync(fd); fs.unlinkSync(lock);
+  }
 }
 
 // A held composer draft belongs to this Dispatch only when it is Orca's own dispatch preamble or wake-up notice, the
@@ -919,6 +938,7 @@ export function inputOutcome(receipt) {
 // revived self or replacement; a direct message is carried in that member's revive notice), or waiting for its
 // recipient to start (settle resolves it from the Dispatch's later state).
 function applyDelivery(run, message, outcome, receipt) {
+  if (message.state !== outcome) stageEvent(outcome, run.operations[message.id] || message, message);
   message.receipt = receipt;
   const original = message.forwardOf && run.messages.find(x => x.id === message.forwardOf);
   if (outcome === 'awaiting-start') { message.state = 'awaiting-start'; return; }
@@ -994,7 +1014,9 @@ function finalizeReceipt(run, operationId, receipt) {
   op.receipt = receipt;
   const member = run.members[op.memberId];
   if (validPair) {
+    const changed = op.dispatchId !== normalized.dispatchId;
     op.dispatchId = normalized.dispatchId; op.taskId = normalized.taskId;
+    if (changed) stageEvent('dispatch', op, message);
     if (op.state !== 'settled') op.state = 'accepted';
     const currentSequence = member.dispatchSequence ?? Math.max(0, ...Object.values(run.operations).filter(x => x.dispatchId === member.dispatchId).map(x => x.sequence));
     if (op.sequence >= currentSequence) { member.dispatchId = normalized.dispatchId; member.dispatchSequence = op.sequence; }
@@ -1159,6 +1181,7 @@ export class Workflow {
     try { runId = nativeWithReceipt({ kind: 'open', session: this.session, requestId: id, project: session.project }, () => this.runtime.open(objective, id)); }
     catch (error) { transaction(db => { db.intents[id].state = 'unknown'; db.intents[id].error = error.message; }); throw error; }
     transaction(db => {
+      bindRun(runId);
       db.intents[id].state = 'accepted'; db.intents[id].runId = runId;
       db.runs[runId] ??= newRun(runId, this.session, session.project);
       if (from) {
@@ -1214,6 +1237,7 @@ export class Workflow {
         reads: safeRanges(data.reads || ['*'], 'reads'), extraReads: extraReadList(data.extraReads), writes: safeRanges(data.writes || [], 'writes'), resources: resourceList(data.resources || [], 'resources'),
         acceptance: list(data.acceptance, 'acceptance'), paused: false, cancelled: false, done: false, plan: null, result: null, authors: [], ...(route ? { route } : {}) };
       if (!item.acceptance.length) fail('工作必須有驗收條件');
+      stageEvent('work-added', { work: id, role: actor.role });
       run.items[id] = item; return item;
     });
   }
@@ -1289,6 +1313,7 @@ export class Workflow {
       // in-flight executors; the new read declarations replace the old ones.
       if (item.plan && planContent(item.plan) === planContent(plan)) { item.plan.reads = plan.reads; item.plan.extraReads = plan.extraReads; return item.plan; }
       item.revision++; plan.revision = item.revision; plan.generation = item.generation; plan.digest = hash(plan); item.plan = plan; item.result = null;
+      stageEvent('planned', { work, role: actor.role });
       return plan;
     });
   }
@@ -1321,6 +1346,7 @@ export class Workflow {
         if (data.verdict === 'approved') item.done = true;
       } else fail('未知審查種類');
       const record = { id: randomUUID(), kind, work, generation: item.generation, digest: data.digest, verdict: data.verdict, actor: actor.id, evidence: proof, reason: data.reason || '', at: new Date().toISOString() };
+      stageEvent(kind + '-' + data.verdict, { work, role: actor.role });
       run.decisions.push(record); return record;
     });
   }
@@ -1381,6 +1407,7 @@ export class Workflow {
         spec: text(data.spec, 'spec'), title: data.title === undefined ? null : displayText(text(data.title, 'title')),
         phase, operationKind: 'start', replaces: replaces?.id || null, planDigest: item?.plan?.digest || null, tagged: true, submittedAt: new Date().toISOString() };
       if (entry) op.queueId = entry.id;
+      stageEvent('requested', op);
       run.members[member.id] = member; run.operations[op.id] = op;
       if (op.phase === 'implementation' && item) item.authors.push(member.id);
       const overwrites = op.phase === 'implementation' && item ? unacceptedOverlap(run, work, root, writes) : [];
@@ -1438,6 +1465,7 @@ export class Workflow {
         worktree: scope.worktree, root: scope.root, ...shape, settings, state: 'submitted', sequence: ++db.sequence,
         spec: `${text(data.spec, 'spec')}\n\n${handover}`, title: previous?.title || null, phase: target.position === 'head' ? 'coordination' : previous.phase,
         operationKind: 'replacement', replacesMember: target.id, supersedes: previous?.id || null, replaces: null, planDigest: item?.plan?.digest || null, tagged: true, submittedAt: new Date().toISOString() };
+      stageEvent('requested', op);
       run.members[member.id] = member; run.operations[op.id] = op;
       if (op.phase === 'implementation') item.authors.push(member.id);
       run.history.push({ action: 'replace', member: target.id, by: member.id, operation: op.id, settings, ...(revive ? { revive: true } : {}), ...(swap ? { swap: true } : {}), sequence: db.sequence, actor: actor.id, at: new Date().toISOString() });
@@ -1557,6 +1585,7 @@ export class Workflow {
       }
       const result = { files, author: actor.id, generation: op.generation, planDigest: op.planDigest, operationId, at: new Date().toISOString() };
       result.digest = hash(result); op.result = result;
+      stageEvent('result', op);
       const archivedOnly = !!item.cancelled || item.generation !== op.generation || op.revision !== item.revision;
       if (!archivedOnly) item.result = resultBundle(run, item);
       return { result: archivedOnly ? result : item.result, contribution: result, archivedOnly };
@@ -1643,6 +1672,7 @@ export class Workflow {
         reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, ...shape,
         planDigest: item?.plan?.digest || null, work: work || null, generation: item?.generation || 0, revision: item?.revision || 0,
         state: 'submitted', sequence: record.sequence, result: null, receipt: null, ...(revive ? { revive: true } : {}), ...(interrupt ? { interrupt: true } : {}) };
+      stageEvent(forwardId ? 'forwarding' : 'sending', run.operations[record.id], record);
       const previousResult = item?.result;
       // Only an implementation continuation owes a new delivery; a verification or other read-only one keeps the result.
       if (item && target.position === 'executor' && previous.phase === 'implementation') item.result = null;
@@ -1660,6 +1690,7 @@ export class Workflow {
         const run = getRun(db, this.session, runId), record = run.messages.find(x => x.id === prepared.record.id), op = run.operations[record.id];
         record.state = ownerRequired ? 'owner-required' : refused ? 'refused' : 'unknown'; record.error = error.message; record.rawReceipt = error.receipt || null;
         op.state = record.state; op.error = error.message; op.rawReceipt = error.receipt || null;
+        stageEvent(record.state, op, record);
         if (refused) {
           op.effectsApplied = record.effectsApplied = false;
           if (op.work && prepared.previousResult) run.items[op.work].result = prepared.previousResult;
@@ -1992,6 +2023,7 @@ export class Workflow {
             // Ended without finishing (not a parent Orca failed in favour of its follow-up): revive wakes or replaces the member.
             if (op.state !== 'settled' && !followUps.has(id) && ['failed', 'abandoned'].includes(nativeState))
               op.interrupted ??= { state: nativeState, stage: row.stage || row.projection?.stage?.detail || null, at: new Date().toISOString() };
+            if (op.state !== 'settled') stageEvent('settled', op);
             op.state = 'settled'; op.stopRequested = false;
             if (followUps.has(id)) op.settlementEvidence = followUps.get(id);
           }

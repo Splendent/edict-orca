@@ -93,9 +93,16 @@ function renameWithRetry(temp, file) {
     }
   }
 }
-export function readJSON(file) {
+export function readJSON(file, stats) {
   const before = fileIdentity(file);
+  const start = performance.now();
   const content = fs.readFileSync(file, 'utf8');
+  const loaded = performance.now();
+  if (stats) {
+    stats.reads++;
+    stats.readMs += loaded - start;
+    stats.sizeBytes = Number(before.split(':')[2]);
+  }
   let value;
   try {
     value = JSON.parse(content);
@@ -107,6 +114,7 @@ export function readJSON(file) {
       ? `可用的前一份狀態位於 ${file}.prev，請確認後手動還原；未覆寫主檔，也未改用 prev`
       : '沒有可解析的 prev 備份；未覆寫主檔'), { cause: error });
   }
+  finally { if (stats) stats.parseMs += performance.now() - loaded; }
   if (value && typeof value === 'object') {
     try {
       if (before === fileIdentity(file)) validatedReads.set(value, { file: path.resolve(file), identity: before });
