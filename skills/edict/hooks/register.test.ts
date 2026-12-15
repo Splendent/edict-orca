@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { isOrcaWake, sessionOf } from './register'
+import { isOrcaWake, sessionOf, lastQuestion } from './register'
 
 test('the Edict session comes from the --session of an edict command, not from other commands', async () => {
   expect(sessionOf('EDICT_HOME=C:/h node C:/x/scripts/edict.mjs board --session claude:57e1 --run run_x')).toBe('claude:57e1')
@@ -12,6 +12,15 @@ test('the Edict session comes from the --session of an edict command, not from o
   expect(sessionOf('node C:/x/edict.mjs board --session <ID>')).toBe(null)
   expect(sessionOf('node C:/x/edict.mjs board --session claude:57e1;')).toBe('claude:57e1')
   expect(sessionOf('node C:/x/edict.mjs help')).toBe(null)
+})
+
+test('the question a reply leaves the user with is its last paragraph ending in a question mark', () => {
+  expect(lastQuestion('做完了。\n\n先從旋風斬開始：C:/a/slow.gif，可以用還是要改？')).toBe('先從旋風斬開始：C:/a/slow.gif，可以用還是要改？')
+  expect(lastQuestion('要我照「方案甲」做嗎？」\n')).toBe('要我照「方案甲」做嗎？」')
+  expect(lastQuestion('**要發佈嗎？**')).toBe('**要發佈嗎？**')
+  expect(lastQuestion('你要甲還是乙？\n\n下一步：等你回覆。')).toBeNull()
+  expect(lastQuestion('已完成。')).toBeNull()
+  expect(lastQuestion('')).toBeNull()
 })
 
 test('an Orca wake line is not the user speaking', async () => {
@@ -143,7 +152,7 @@ test('in the root\'s conversation the user\'s message is recorded as the answer 
   const calls: string[][] = []
   on('process.run', (_, e) => {
     calls.push(e.argv.slice(2))
-    const out = e.argv[2] === 'board' ? [brief] : e.argv[3] === 'list' ? { resting: null, userQuestion: { question: '甲或乙' } } : { answer: '甲' }
+    const out = e.argv[2] === 'board' ? [brief] : e.argv[3] === 'list' ? { resting: null, userQuestion: { question: '甲或乙', number: 1 } } : { answer: '甲', next: { question: '丙或丁', number: 2 }, left: 1 }
     return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
@@ -160,7 +169,7 @@ test('in the root\'s conversation the user\'s message is recorded as the answer 
   expect(calls.some(c => c[1] === 'answer')).toBe(false)
   await $.prompt.submit({ text: ' 甲 ', asUser: true })
   expect(calls.find(c => c[1] === 'answer')).toEqual(['remind', 'answer', '--session', 'claude:57e1', '--run', 'run_x', '--user-quote', '甲'])
-  expect(seen.at(-1)?.some(note => note.includes('已自動記為待答問題的回答') && note.includes('甲或乙'))).toBe(true)
-  expect(toasts.some(t => t.includes('已把這則訊息記為 Edict 問題的回答'))).toBe(true)
+  expect(seen.at(-1)?.some(note => note.includes('已自動記為這一題的回答') && note.includes('甲或乙') && note.includes('只問下一題') && note.includes('丙或丁') && note.includes('不等其他題'))).toBe(true)
+  expect(toasts.some(t => t.includes('已記為第 1 題的回答'))).toBe(true)
   await new Promise(resolve => setTimeout(resolve, 10))
 })

@@ -2553,7 +2553,7 @@ test('open items with nothing in flight and no change since the last check count
   assert.equal(f.w.checks('run-test').at(-1).result, 'quiet');
 });
 
-test('while the user rests or a question to the user is open, taijian sends nothing and logs why', t => {
+test('while the user rests taijian sends nothing; an open question holds back only the items it blocks', t => {
   const f = relayFixture(t), check = () => f.w.remind('run-test', { interval: 0 });
   f.root();
   assert.equal(f.w.remindRest('run-test', true).released, undefined);
@@ -2567,19 +2567,49 @@ test('while the user rests or a question to the user is open, taijian sends noth
   assert.ok(check());
   const plan = path.join(f.project, 'plan.md'); fs.writeFileSync(plan, 'A or B');
   assert.throws(() => f.w.remindAsk('run-test', 'A or B?', path.join(f.project, 'missing.md')), /找不到方案檔/);
-  f.w.remindAsk('run-test', 'A or B?', plan);
+  assert.throws(() => f.w.remindAsk('run-test', 'A or B?', plan, ['W-404']), /找不到工作項目 W-404/);
+  f.w.remindAsk('run-test', 'A or B?', plan, ['W-001']);
   f.w.dismiss('run-test', f.first.messageId, 'not needed');
-  assert.equal(check(), null); assert.equal(check(), null);
-  assert.deepEqual(f.w.checks('run-test', 2).map(x => x.reason), ['等待使用者回答問題', '等待使用者回答問題']);
+  f.runtime.rows.forEach(x => { x.state = 'succeeded'; }); f.w.sync('run-test');
+  // Nothing runs and W-001 waits on the answer, so the idle Run is not chased.
+  assert.equal(check(), null); assert.equal(check(), null); assert.equal(check(), null);
+  assert.deepEqual(f.w.checks('run-test', 2).map(x => x.result), ['quiet', 'quiet']);
+  assert.equal(f.w.taijian('run-test').inFlight, 0);
   assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（剛剛提出）：A or B\?/);
   const answered = f.w.remindAnswer('run-test', 'B');
   assert.equal(answered.answer, 'B');
   assert.equal(f.w.run('run-test').userQuestion, null);
   assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer').userQuote, 'B');
   assert.throws(() => f.w.remindAnswer('run-test', 'B'), /沒有等待使用者回答的問題/);
+  // A question that blocks nothing does not quiet the 太監: idle work is still chased while the user decides.
+  f.w.remindAsk('run-test', '要不要改標題？');
+  assert.equal(check(), null);
+  assert.match(check().body, /沒有執行中的工作也沒有待處理事項，但仍有未完成項目/);
+  f.w.remindAnswer('run-test', '不用');
+  // One question at a time: questions queue in order, and each answer brings up the next.
+  assert.equal(f.w.remindAsk('run-test', '採用哪個：1) 續修 master 2) 退回 ed317ed').total, 1, 'options in one question are one question');
+  f.w.remindAnswer('run-test', '續修');
+  assert.equal(f.w.remindAsk('run-test', '甲或乙？').total, 1);
+  assert.deepEqual([f.w.remindAsk('run-test', '丙或丁？').position, f.w.remindAsk('run-test', '戊或己？').total], [2, 3]);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（1\/3，剛剛提出）：甲或乙？/);
+  const first = f.w.remindAnswer('run-test', '甲');
+  assert.deepEqual([first.question, first.next.question, first.left], ['甲或乙？', '丙或丁？', 2]);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（2\/3，剛剛提出）：丙或丁？/);
+  assert.equal(f.w.remindAsk('run-test', '庚或辛？').total, 4, 'a question asked while others wait joins the same set');
+  // A message recorded as an answer that was not one: reopen puts the question back in front with its number.
+  f.w.remindAnswer('run-test', '等一下，先看圖');
+  assert.deepEqual(f.w.remindReopen('run-test').voided, '等一下，先看圖');
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（2\/4，剛剛提出）：丙或丁？/);
+  assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer-void').userQuote, '等一下，先看圖');
+  for (const answer of ['丙', '戊', '庚']) f.w.remindAnswer('run-test', answer);
+  assert.equal(f.w.run('run-test').userQuestion, null);
+  assert.equal(f.w.remindAsk('run-test', '新的一題？').position, 1, 'a new set starts at 1');
+  assert.throws(() => f.w.remindReopen('run-test'), /沒有可撤回的回答/, 'a new set does not reopen the last set');
+  f.w.remindAnswer('run-test', '好');
   f.as(f.zhongshu);
   assert.throws(() => f.w.remindRest('run-test', true), /只有目前協調此 Run 的對話/);
   assert.throws(() => f.w.remindAsk('run-test', 'x'), /只有目前協調此 Run 的對話/);
+  assert.throws(() => f.w.remindReopen('run-test'), /只有目前協調此 Run 的對話/);
 });
 
 test('taijian stays quiet while the Run or every open item is paused, and reminds again after resume', t => {

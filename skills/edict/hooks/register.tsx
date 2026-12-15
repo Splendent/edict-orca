@@ -74,6 +74,27 @@ async function refresh($: EngineInterface): Promise<string> {
 // Orca wakes the coordinator by typing this line into its terminal; it is not the user speaking.
 export const isOrcaWake = (text: string) => /^\s*You have \d+ orchestration messages?\b/.test(text)
 
+// The question a reply leaves the user with: its last paragraph, when that ends in a question mark (closing quotes or
+// brackets may follow). shortcut: a question asked earlier in the reply and followed by more text is not caught.
+export function lastQuestion(reply: string): string | null {
+  const last = reply.split(/\n\s*\n/).map(part => part.trim()).filter(Boolean).at(-1) ?? ''
+  return /[？?][」』）)"'*\s]*$/.test(last) ? last.slice(0, 4000) : null
+}
+
+// The root asked the user something in its reply without remind ask: register it, so the box shows it and the user's
+// answer is recorded against it.
+async function askedInReply($: EngineInterface, reply: string): Promise<void> {
+  const question = lastQuestion(reply)
+  if (!question) return
+  const session = await sessionOfThis($)
+  const state = await brief($, session)
+  if (!state?.owner) return
+  const run = ['--session', session, '--run', state.runId]
+  if (JSON.parse(await edict($, ['remind', 'list', ...run])).userQuestion) return
+  await edict($, ['remind', 'ask', ...run, '--text', question])
+  await refresh($)
+}
+
 // The user's own message in the root's conversation ends the rest and answers the open question, so neither waits on the
 // root remembering a command. Returns the toasts and the notes the root reads with the message.
 async function userSpoke($: EngineInterface, text: string): Promise<{ toasts: string[]; notes: string[] }> {
@@ -91,9 +112,12 @@ async function userSpoke($: EngineInterface, text: string): Promise<{ toasts: st
     said.notes.push(`[edict] 使用者傳了訊息，已自動執行 edict remind back（Run ${state.runId}）：休息模式已解除，不必再執行。回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理這則訊息。`)
   }
   if (now.userQuestion && text.trim()) {
-    await edict($, ['remind', 'answer', ...run, '--user-quote', text.trim()])
-    said.toasts.push('已把這則訊息記為 Edict 問題的回答')
-    said.notes.push(`[edict] 使用者這則訊息已自動記為待答問題的回答（edict remind answer，不必再執行）。問題原文：「${now.userQuestion.question}」。這則訊息沒有回答到的部分，以 edict remind ask 重新登記；整則與問題無關時，以 remind ask 把原問題登記回去。`)
+    const answered = JSON.parse(await edict($, ['remind', 'answer', ...run, '--user-quote', text.trim()]))
+    const next = answered.next as { question: string; number?: number } | null
+    said.toasts.push(next ? `已記為第 ${now.userQuestion.number || 1} 題的回答，方框換到下一題` : '已把這則訊息記為 Edict 問題的回答')
+    said.notes.push(`[edict] 使用者這則訊息已自動記為這一題的回答（edict remind answer，不必再執行）：「${now.userQuestion.question}」。依這個回答立刻推進已決定的部分，不等其他題。${next
+      ? `還有 ${answered.left} 題待答；這次回覆只問下一題，不列出其他題：「${next.question}」。這則訊息也回答了下一題時，再執行一次 edict remind answer --user-quote <原話>。`
+      : '待答問題已全部回答。'}這則訊息不是在回答這一題（例如反問或講別的事）時，執行 edict remind reopen 撤回，這一題會回到第一位。`)
   }
   return said
 }
@@ -109,6 +133,13 @@ export const register: Register = (on, options) => {
     $.ui.toast(said.toasts.join('；'))
     void refresh($)
     return next({ ...e, context: [...(e.context ?? []), ...said.notes] })
+  })
+
+  // A main-loop reply that ends by asking the user something gets that question registered (subagents' runs do not).
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+    if (e.reason === 'answer' && e.agentId === undefined) void askedInReply($, e.answer).catch(() => { /* the box stays as it was */ })
+    return done
   })
 
   // Learn this conversation's Edict session from the edict commands it runs.
