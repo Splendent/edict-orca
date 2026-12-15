@@ -36,7 +36,7 @@ export { ROOT, defaults, validateConfig, dispatchArgs, orcaCommand };
 const PACKAGE = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
 const HELP = `Edict：手動啟用目前對話的三省六部團隊協作（新版 v2 資料）
-  edict perf [--run <RunID>]  查看本機效能摘要，指定 Run 時附事件時間表
+  edict perf [--run <RunID> [--work <ID>]]  查看效能摘要，指定 Run 時附工作耗時、等待原因與事件時間表
 
 對話命令：init、status、board、config、off、update、help。Codex 使用 $edict；Claude／Cursor 使用 /edict。
 init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。安裝不啟用對話。
@@ -93,8 +93,8 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict remind back --run <RunID> --session <ID>                   使用者回來：恢復太監提醒
   edict remind ask --run <RunID> --text <問題全文> [--file <方案檔>] [--blocks <W-ID,...>] --session <ID>
     登記等待使用者回答的問題，一次一題；多題依登記順序一題一題問；--blocks 列出等這個回答的工作項目，太監不催這些項目（僅太子）
-  edict remind answer --run <RunID> --user-quote <使用者原話> --session <ID>        記錄目前這題的回答並換下一題；一句話答了幾題就執行幾次
-  edict remind reopen --run <RunID> --session <ID>                             撤回剛記錄的回答（使用者那句話不是在回答）：問題回到第一位、保留編號
+  edict remind answer --run <RunID> --user-quote "A1: 答案" --session <ID>        傳入完整原話，一行只回答目前題號（此例為 Q1）
+  edict remind reopen --run <RunID> --session <ID>                             撤回本組最後一筆回答：問題回到第一位、保留編號
   edict remind log --run <RunID> [--limit <筆數，預設10>] --session <ID>            列出太監最近的檢查結果（含沒寄信的檢查）
   edict remind list --run <RunID> --session <ID>                   列出額外提醒、離開狀態、待答問題與上次寄信紀錄
   edict remind show --run <RunID> --session <ID>                   預覽太監提醒內容（不送出）
@@ -229,7 +229,7 @@ export async function main(argv) {
   }
   if (options.help || !command || command === 'help') { console.log(HELP); return 0; }
   const allowed = {
-    perf: ['run'],
+    perf: ['run', 'work'],
     init: ['yes', 'session', 'project', 'agent', 'model', 'effort', 'import-config', 'coordinator', 'mode-confirmed'],
     config: ['session', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'position', 'inherit'],
     roles: [], status: ['session'], board: ['session', 'run', 'all', 'brief'], context: ['session'], off: ['session'], doctor: ['session'],
@@ -260,7 +260,8 @@ export async function main(argv) {
   if (positionals.length > (['config', 'team', 'queue'].includes(command) ? 3 : ['dispatch','task-create','continue','run','work','review','control','delegate','handoff','remind'].includes(command) ? 2 : 1)) throw new Error('多餘的命令參數');
   if (command === 'perf') {
     if (options.run !== undefined && !options.run.trim()) throw new Error('請指定有效的 RunID');
-    print(report(home(), options.run)); return 0;
+    if (options.work !== undefined && (!options.run || !options.work.trim())) throw new Error('查詢特定工作須指定 --run 與 --work');
+    print(report(home(), options.run, options.work)); return 0;
   }
   const execute = () => executeCommand(options, command, sub, role);
   if (!Object.hasOwn(allowed, command) || !allowed[command].includes('run') || ['dispatch', 'task-create'].includes(command)) return execute();
@@ -393,7 +394,7 @@ async function executeCommand(options, command, sub, role) {
     if (sub === 'rest' || sub === 'back') { print(workflow.remindRest(options.run, sub === 'rest')); return 0; }
     if (sub === 'ask') { if (!options.text) throw new Error('必須指定 --text <問題全文>'); print(workflow.remindAsk(options.run, options.text, options.file, options.blocks ? options.blocks.split(',').map(x => x.trim()).filter(Boolean) : [])); return 0; }
     if (sub === 'reopen') { print(workflow.remindReopen(options.run)); return 0; }
-    if (sub === 'answer') { if (!options['user-quote']) throw new Error('必須指定 --user-quote <使用者原話>'); print(workflow.remindAnswer(options.run, options['user-quote'])); return 0; }
+    if (sub === 'answer') { if (!options['user-quote']) throw new Error('必須指定 --user-quote "A題號: 答案"'); print(workflow.remindAnswer(options.run, options['user-quote'])); return 0; }
     if (sub === 'log') {
       const limit = options.limit === undefined ? 10 : Number(options.limit);
       if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit 必須是正整數');

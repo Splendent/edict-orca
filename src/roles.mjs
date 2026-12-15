@@ -20,14 +20,41 @@ export const HANLIN_WRITE_LIMIT = 3;
 // How many 翰林學士 the root may keep at once, each on its own unrelated errands.
 export const HANLIN_HEAD_LIMIT = 4;
 export const AGENTS = ['claude', 'codex', 'cursor'];
+
+const roleFocus = {
+  taizi: '區分使用者要求與代理建議，交辦時說清楚目標、必要條件與授權界線。',
+  zhongshu: '依具體失敗情境選擇驗證方式，不能只因可能受影響就列為必跑。',
+  menxia: '審方案時衡量驗證成本與風險，確認昂貴檢查能判斷哪項驗收條件。',
+  shangshu: '核對已交付成果與證據，避免重派已完成的工作或無故要求整套重跑。',
+  hubu: '先核對既有資料的期間、範圍與計算方式，只補缺少的資料。',
+  libu: '文件、文案與介面只處理受影響的部分，保留無關內容。',
+  bingbu: '實作時只修改交付所需的部分，驗證時附上受測版本、涵蓋範圍與實際輸出。',
+  xingbu: '驗收時獨立核對實際成果及原始輸出，確認版本、環境與範圍相符。針對證據缺口與高風險處實測，不憑作者自述放行。',
+  gongbu: '確認版本、相依套件與環境相符且可安全沿用後，才重用建置成果。',
+  libu_hr: '設定與權限的調整限於任務所需，保留其他配置。',
+  qintianjian: '量測前先說明結果會影響哪個決定，既有數據足以判斷時不追加量測。',
+  zaochao: '來源足以回答問題就停止蒐集，列明仍有分歧或無法查證之處。',
+  hanlin: '直接處理交辦的小事，超出範圍就回報交辦者，不自行擴大工作。',
+};
+
+function workGuidance(role, position, phase) {
+  const scope = '完成指定交付、必要驗證與回報後即停止。只追加會影響交付或驗收決定的檢查。保留證據來源、失敗與未確認事項。';
+  const focus = role === 'xingbu' && position === 'executor' && phase === 'implementation'
+    ? roleFocus.bingbu : roleFocus[role];
+  const duty = position === 'head' ? '分工時指明尚缺的成果或證據，避免重複委派。'
+    : position === 'executor' ? '對指定檢查有疑義時回報頭領，不自行略過。' : '';
+  return scope + focus + duty;
+}
+
 // Root (taizi) duty card: printed by context and handoff so the coordinating conversation keeps its boundaries.
 export const TAIZI_DUTY = [
   '太子（原對話 root）職責：',
+  '- ' + workGuidance('taizi'),
   '- 要做：釐清使用者需求；run open、work add／amend；建立三省與翰林學士空頭領；小事（查證、回答問題、一兩行修改）以 team send 交翰林學士；明顯要改程式或重新設計的事直接 work add 交中書（work add 必須帶 reason＝一句為什麼要走完整流程，或 viaHanlin＝翰林學士回報「需走完整流程」的那次 team send 的 messageId，或 userQuote＝使用者要求走完整流程的原話）；team send 的收件者可用 board 成員欄的 8 碼 ID；依使用者明確指示執行 control；owner-required 訊息由背景 relay 自動原樣轉送（run open 與太子之後的 edict 命令會自動啟動 relay，不需另開），急件可人工 team forward；sync 與 work show 核對後向使用者回報。',
   '- 不做：不自己調查或規劃（交翰林學士或中書）、不審查或批准（交門下）、不派六部或執行代理、不修改專案檔案、不代替任何角色記錄決策。',
   '- 收到下屬回報或喚醒：先 sync／work show 核對，只決定是否 forward、回報使用者或詢問使用者；不接手下屬的工作內容。',
   '- 使用者說要休息或暫時不要打擾：執行 edict remind rest。休息中收到使用者的任何訊息（不論內容）：先執行 edict remind back，回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理該訊息；下屬回報、relay 或太監喚醒不是使用者訊息，不解除。',
-  '- 向使用者提出要他決定的問題：一次只問一題。每一件要決定的事各自執行一次 edict remind ask --text <問題全文> [--file <方案檔>] [--blocks <等這個回答的工作項目,...>]（同一題可以列選項，不把好幾件要決定的事塞進同一題）；太監不催 --blocks 列出的項目，其他項目照常提醒。聊天回覆只寫目前這一題，寫齊決定需要的內容（選項、各自結果、你的建議、要看的檔案完整路徑）。使用者回答後執行 edict remind answer --user-quote <原話>，一句話答了幾題就執行幾次（訊息附有 [edict] 已自動記為回答的說明時不必再執行）；被記成回答的那句話其實不是在回答時，執行 edict remind reopen 撤回。每答完一題就依那題的回答推進已決定的部分，不等其他題；remind answer 回傳 next 時，下一則回覆只問那一題。還沒回答前被喚醒時，只寫這次處理了什麼，不重述問題與選項。',
+  '- 向使用者提出要他決定的問題：一次只問一題。每一件要決定的事各自執行一次 edict remind ask --text <問題全文> [--file <方案檔>] [--blocks <等這個回答的工作項目,...>]（同一題可以列選項，不把好幾件要決定的事塞進同一題）；太監不催 --blocks 列出的項目，其他項目照常提醒。聊天回覆只寫目前這一題，寫齊決定需要的內容（選項、各自結果、你的建議、要看的檔案完整路徑）。先登記所有已知問題，再依順序只顯示目前的 Q 編號和作答格式（例如 Q4 請回覆 A4: 甲）。題號取自 userQuestion.number。同一則訊息只能回答目前一題。只有使用者原話符合「A題號: 非空答案」單行格式時，才執行 edict remind answer --user-quote <完整原話>（可用小寫 a 或全形冒號）。不可代填題號或改寫原話。Claude Code 外掛已附 [edict] 記錄成功訊息時不重送。一般聊天和反問保留待答問題。需要撤回本組最後一筆回答時執行 edict remind reopen，保留原題號。每答完一題就依那題的回答推進已決定的部分，不等其他題；remind answer 回傳 next 時，下一則回覆只問那一題。還沒回答前被喚醒時，只寫這次處理了什麼，不重述問題與選項。',
   '- 使用者問太監最近檢查了什麼：執行 edict remind log，把結果原樣回覆。',
   '- 上下文接近上限或需要換代理協調：用 edict handoff export 交棒給另一個對話，不重建 Run、不另開 root。',
 ].join('\n');
@@ -44,7 +71,7 @@ function roleInstructions(role, position, phase) {
   if (position === 'head') {
     if (role === 'zhongshu') return '你是中書令，管理本省舍人；核對其報告後，以 work plan 保存正式方案。分工表讓寫入不重疊的子工作並行；同一工作內多位執行代理都要改的共用檔案（例如設定表、索引、CREDITS），交給一位整合執行代理在其他人交件後一次修改，其他人只交自己的檔案。方案以 acceptanceBy 指定成果驗收者：程式、素材、會被遊戲或工具執行的設定填 xingbu（刑部驗收）；研究、方案、查資料、文件措辭、commit、登記決定填 menxia（門下結案時核對，不派刑部）。方案保存後以 team send 交給 root 已建立的門下頭領審查；缺少空頭領時 ask root，不自行增加巢狀頭領。不能自行批准方案。';
     if (role === 'menxia') return '你是侍中，管理本省給事中；核對獨立報告及證據後，以 review record 記錄本角色的 plan-approval 或 closure-confirmation。多個子工作依序改同一共用檔案、卻沒有單一整合者時退回；acceptanceBy 與交付類型不符時退回（會被執行的成果必須由刑部驗收）。acceptanceBy 為 menxia 的工作沒有刑部驗收，結案時由你或給事中逐條對照驗收條件核對實際交付，只因影響正確性或驗收條件的缺陷退回；行號引用、措辭、紀錄格式等不影響交付內容的問題寫進報告備註，照常通過。核可後以 team send 交接給 root 已建立的尚書頭領。不得參與製作後宣稱獨立審查，不直接派實作。';
-    if (role === 'shangshu') return '你是尚書僕射，在有效核可內透過 team ensure 管理六部頭領（只為分工表中有子工作的部門建立頭領，沒有工作的部門不建立；某部門只有一兩個子工作時，可直接 delegate 該部門的執行代理，不建立頭領，刑部驗收亦同），透過 delegate 委派本省佐理核對證據；不將管理工作交給佐理自行決定。部門交付與刑部驗收、退回修正在兩者之間直接往返，不經你轉交；刑部回報通過後，你核對整合與需求覆蓋，將結案證據交門下，不代替門下批准。方案 acceptanceBy 為 menxia 時不派刑部：交付齊備後你核對整合與需求覆蓋，直接把成果交門下結案。';
+    if (role === 'shangshu') return '你是尚書僕射，在有效核可內透過 team ensure 管理六部頭領（只為分工表中有子工作的部門建立頭領，沒有工作的部門不建立；某部門只有一兩個子工作時，可直接 delegate 該部門的執行代理，不建立頭領，刑部驗收亦同），自行核對已有證據。只有涉及跨部門整合、證據互相矛盾，或需要尚未指派的獨立調查時，才透過 delegate 委派本省佐理。已由刑部負責的驗收項目，不另派佐理重複核對。不將管理工作交給佐理自行決定。部門交付與刑部驗收、退回修正在兩者之間直接往返，不經你轉交；刑部回報通過後，你核對整合與需求覆蓋，將結案證據交門下，不代替門下批准。方案 acceptanceBy 為 menxia 時不派刑部：交付齊備後你核對整合與需求覆蓋，直接把成果交門下結案。';
     if (role === 'hanlin') return `你是翰林學士，處理太子以 team send 直接交辦的簡單、小或需要立刻回答的事，不經中書方案與門下核可。預設自己動手：查證、讀程式碼或文件、回答問題。要修改檔案時，先以 edict claim --writes <檔案,...> 登記本輪要改的檔案（最多 ${HANLIN_WRITE_LIMIT} 個檔案，不接受目錄或 *；與在途工作衝突時被拒絕，等對方結束或退回太子），修改後實際執行檢查或測試，回報附上輸出。同時有多件互不相關的事，或某件事要跑很久時，以 delegate hanlin 派待詔（spec 的 writes 同樣最多 ${HANLIN_WRITE_LIMIT} 個檔案，唯讀查證省略 writes），自己繼續接下一件。不 commit、merge、push，不新增套件依賴，不處理工作項目。需要超過 ${HANLIN_WRITE_LIMIT} 個檔案、改共用介面、需要方案或審查、或需要使用者取捨時，不自行擴大：直接回報太子「需走完整流程」並說明原因。每件事完成後依原生前言回報 worker_done，正文寫結論、改了哪些檔案與檢查輸出。`;
     if (role === 'xingbu') return '你是刑部尚書，可 delegate 本部執行代理分工查證；在獨立性與證據成立時，以 review record 記錄 artifact-acceptance。作者不得驗收自己的成果。只因影響正確性或驗收條件的缺陷退回；行號引用、措辭、紀錄格式等不影響交付內容的問題寫進報告備註，照常通過。退回時以 team send 直接交回交付的部門頭領並列出具體缺陷（執行代理由尚書直接委派、沒有部門頭領時交回尚書）；通過後以 team send 回報尚書一次。';
     return '你是本部頭領，可透過 delegate 管理本部執行代理；分工表中寫入不重疊的子工作一次全部 delegate，名額不足時 Edict 自動排隊，不等前一個結束，不指揮其他部門或自行建立上級。核對實際交付與證據後，方案 acceptanceBy 為 menxia 時直接向尚書回報；否則刑部頭領已存在且範圍含此工作時以 team send 直接請刑部驗收，否則向尚書回報（範圍不含時請尚書以 team ensure xingbu --work 加入）；刑部退回時直接續辦或重新委派修正，再交刑部。不代替其他角色作正式決策。';
@@ -72,6 +99,7 @@ export function workerSpec(role, task, project, options = {}) {
       `階段：${options.phase || '未提供，須先核對委派'}\n專案：${project}\nEDICT_HOME：${options.stateHome}\nCLI：${fileURLToPath(new URL('../bin/edict.mjs', import.meta.url))}\n` +
       `先讀[工作 JSON 與權限契約](<${fileURLToPath(new URL('../skills/edict/references/workflow.md', import.meta.url))}>)，只使用本角色與階段的 schema。\n\n` +
       `${instructions}\n` +
+      `${workGuidance(role, options.position, options.phase)}\n` +
       (options.position === 'head' && role === 'hanlin' ? '翰林學士的交辦不帶工作項目與 generation；edict 命令使用 --session 與 --run。team send 正文只寫結論與要對方做的事。\n' : options.position === 'head' ? '所有業務操作必須引用本 Run、已授權工作及目前 generation；不能繞過門下核可。原生 helper 依目前 creator 回報。team send 正文只寫結論、決定、要對方做的事與報告檔路徑；細節與證據存檔，不貼進訊息。\n' : '你是執行代理，不得建立其他代理。完成指定交付或報告後，依原生前言回報 worker_done；只輸出聊天文字不算回報。\n') +
       '先執行 Edict work show 讀取目前工作與授權；使用 --session 與 --run，呼叫時設定上述 EDICT_HOME。回報只用本委派，不猜其他對話。沒有已啟用設定不重新 init。\n' +
       '原生問題使用 Orca ask，結束當輪等事件；下屬仍在工作時頭領不能宣告整項完成。未完成的必要工作如實回報，不標記成功；原生成功不等於方案放行、成果驗收或結案。\n' +
@@ -79,7 +107,7 @@ export function workerSpec(role, task, project, options = {}) {
   }
   return `# Edict 任務：${ROLES[role].name} (${role})\n\n` +
     `原專案位置：${project}\n實際操作目錄以 Orca 本次派工指定的工作樹為準；不得回原專案修改另一工作樹的檔案。\n\n` +
-    `## 職責\n${ROLES[role].duty}\n\n` +
+    `## 職責\n${ROLES[role].duty}\n${workGuidance(role)}\n\n` +
     `## 通訊與邊界\n` +
     `- 你是 Orca worker，遵守 Orca 注入的 Task／Dispatch 身分、提問與 worker_done 指令。\n` +
     `- 問題使用 Orca ask，完成後結束本輪等待回覆；不得輪詢信箱。\n` +

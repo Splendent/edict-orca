@@ -1,6 +1,6 @@
 export type Brief = {
   runId: string; line: string; state: string; root: string; eunuch: string
-  question: string | null; questionAge: string | null; questionFile?: string | null
+  question: string | null; questionAge: string | null; questionFile?: string | null; questionLabel?: string | null
   open: { id: string; title: string; status: string }[]
   owner?: boolean; at?: string; error?: string | null
 }

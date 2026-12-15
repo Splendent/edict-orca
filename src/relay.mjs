@@ -26,6 +26,7 @@ export async function runRelay(workflow, runId, { once = false, interval = 30, r
   if (signal?.aborted) stop();
   let fd, manualRequired = false, roundFailed = false, roundBroken = false, failedThisRound = false;
   const reportedStallErrors = new Set(), reportedStalls = new Set(), reportedForwards = new Set();
+  let pendingNotices = new Map();
   const emit = row => {
     if (row.type === 'round-error') failedThisRound = true;
     const entry = { at: new Date().toISOString(), runId, ...row };
@@ -111,7 +112,14 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       } catch (error) { roundError('relay', error); }
       if (controller.signal.aborted) break;
       try {
-        for (const row of workflow.stalls(runId, { unstick })) {
+        const previous = pendingNotices;
+        pendingNotices = new Map();
+        const deferNotice = (dispatchId, { handle, draft, lastOutputAt }) => {
+          const observation = JSON.stringify([handle, draft, lastOutputAt]);
+          pendingNotices.set(dispatchId, observation);
+          return previous.get(dispatchId) !== observation;
+        };
+        for (const row of workflow.stalls(runId, { unstick, deferNotice })) {
           const who = `${row.role || ''} ${row.work || ''} Dispatch ${row.dispatchId}（終端 ${row.handle || '未知'}）`;
           if (row.error) {
             const key = `${row.dispatchId}\n${row.error}`;
