@@ -35,7 +35,7 @@ Claude Code 會把這個技能資料夾當成外掛 `edict@skills-dir` 自動載
 
 - Edict 方框：本對話是協調 Run 的太子時（Orca 確認本終端是 Run 的協調者），在輸入框上方顯示；頭領或只是執行過帶太子 session 指令的其他對話不顯示。每 30 秒更新：有待使用者回答時寫「等你回答」，否則寫太子目前在等什麼，最後是未完成工作數；內容取自 `edict board --brief`。滑鼠指到「等你回答」顯示完整問題，指到「未完成 N」列出未完成的工作；鍵盤以 ctrl+x tab 移到這一行後，Enter 或 q（問題）、o（未完成工作）固定展開，再按一次收起；ctrl+x ctrl+a 收合整行。對話使用的 Edict session 取自本對話執行的 edict 指令的 `--session`；交棒或 resume 後 Claude 對話 ID 與 Edict session 不同也能對上。`/edict-status [session]` 立即更新並印出同一行、待回答的完整問題與未完成的工作，帶 session 時改看該 session。
 - 本對話的 Run 在使用者休息模式時，使用者送出任何訊息都會由外掛先執行 `remind back`，並要求太子在回覆第一行寫「已解除休息模式，太監恢復提醒」；Orca 的喚醒訊息不算。
-- 待答問題一題一題問：太子每件要決定的事各自 `remind ask` 一次，方框一次顯示一題（例如「等你回答（1/3，…提出）」）。使用者在太子對話送出的訊息由外掛以 `remind answer` 記為目前這題的回答（原話），方框換到下一題，太子依這題的回答推進、下一則回覆只問下一題；Orca 的喚醒訊息不算。
+- 待答問題一題一題問：太子每件要決定的事各自 `remind ask` 一次，方框一次顯示一題（例如「等你回答（1/3，…提出）」）。使用者在太子對話送出的訊息由外掛以 `remind answer` 記為目前這題的回答（原話），方框換到下一題，太子依這題的回答推進、下一則回覆只問下一題；那句話不是在回答時，太子以 `remind reopen` 撤回。Orca 的喚醒訊息不算。太子回覆的最後一段以問號結尾、卻沒有登記問題時，外掛自動以那一段 `remind ask`。
 
 沒有啟用 Edict 的對話只在使用者送出訊息時查一次 status，不輪詢。EDICT_HOME 不是預設值時，在 `~/.claude/settings.json` 設 `"pluginConfigs": { "edict@skills-dir": { "options": { "edictHome": "<EDICT_HOME>" } } }`。
 

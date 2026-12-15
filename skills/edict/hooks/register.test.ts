@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { isOrcaWake, sessionOf } from './register'
+import { isOrcaWake, sessionOf, lastQuestion } from './register'
 
 test('the Edict session comes from the --session of an edict command, not from other commands', async () => {
   expect(sessionOf('EDICT_HOME=C:/h node C:/x/scripts/edict.mjs board --session claude:57e1 --run run_x')).toBe('claude:57e1')
@@ -12,6 +12,15 @@ test('the Edict session comes from the --session of an edict command, not from o
   expect(sessionOf('node C:/x/edict.mjs board --session <ID>')).toBe(null)
   expect(sessionOf('node C:/x/edict.mjs board --session claude:57e1;')).toBe('claude:57e1')
   expect(sessionOf('node C:/x/edict.mjs help')).toBe(null)
+})
+
+test('the question a reply leaves the user with is its last paragraph ending in a question mark', () => {
+  expect(lastQuestion('做完了。\n\n先從旋風斬開始：C:/a/slow.gif，可以用還是要改？')).toBe('先從旋風斬開始：C:/a/slow.gif，可以用還是要改？')
+  expect(lastQuestion('要我照「方案甲」做嗎？」\n')).toBe('要我照「方案甲」做嗎？」')
+  expect(lastQuestion('**要發佈嗎？**')).toBe('**要發佈嗎？**')
+  expect(lastQuestion('你要甲還是乙？\n\n下一步：等你回覆。')).toBeNull()
+  expect(lastQuestion('已完成。')).toBeNull()
+  expect(lastQuestion('')).toBeNull()
 })
 
 test('an Orca wake line is not the user speaking', async () => {

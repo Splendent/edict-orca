@@ -1053,6 +1053,8 @@ function finalizeReceipt(run, operationId, receipt) {
   return { operation: op, member, confirmed: true, cancelPending, message };
 }
 
+// Items an open question to the user holds up (remind ask --blocks): the 太監 does not chase them while the user decides.
+const waitingOnUser = run => new Set([run.userQuestion, ...(run.laterQuestions || [])].flatMap(q => q?.blocks || []));
 export class Workflow {
   constructor(session, runtime = new NativeRuntime()) { this.session = session; this.runtime = runtime; }
   run(runId) { return getRun(readDb(), this.session, runId); }
@@ -2124,38 +2126,52 @@ export class Workflow {
       return { resting: run.resting, ...(released ? { released: true, tellUser: '已解除休息模式，太監恢復提醒' } : {}) };
     });
   }
-  // A question the root put to the user: the 太監 stays quiet until the answer is recorded, so the root is not woken to ask again.
-  // The user answers one question at a time: userQuestion is the one shown now, laterQuestions wait their turn, and each
-  // carries its number in the current set (number / number + laterQuestions.length).
-  remindAsk(runId, question, file) {
+  // A question the root put to the user. The user answers one question at a time: userQuestion is the one shown now,
+  // laterQuestions wait their turn, and each carries its number in the current set (number / number + laterQuestions.length).
+  // blocks names the items the answer holds up; the 太監 leaves those alone and keeps chasing the rest.
+  remindAsk(runId, question, file, blocks = []) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以登記待答問題');
       if (file && !fs.existsSync(file)) fail(`找不到方案檔：${file}`);
+      for (const id of blocks) if (!run.items[id]) fail(`找不到工作項目 ${id}`);
       const body = text(question, 'text');
-      // A numbered list in one question makes the user answer everything at once, and decided parts wait on the rest.
-      if (/(?:^|[\s；;。，,:：])1[)）、]/.test(body) && /(?:^|[\s；;。，,:：])2[)）、]/.test(body)) fail('一次只登記一題：把 1)、2)… 各自以 remind ask 分開登記，使用者會一題一題回答');
       const at = new Date().toISOString();
       const later = run.laterQuestions || [];
       const last = later.at(-1) || run.userQuestion;
-      const entry = { at, question: body, file: file ? path.resolve(file) : null, number: last ? (last.number || 1) + 1 : 1 };
+      if (!last) run.answeredQuestions = [];
+      const entry = { at, question: body, file: file ? path.resolve(file) : null, number: last ? (last.number || 1) + 1 : 1, blocks };
       if (run.userQuestion) run.laterQuestions = [...later, entry]; else run.userQuestion = entry;
       run.history.push({ action: 'user-question', sequence: ++db.sequence, actor: actor.id, at });
       return { userQuestion: entry, position: entry.number, total: (run.userQuestion.number || 1) + (run.laterQuestions?.length || 0) };
     });
   }
-  // Records the answer to the question shown now and brings the next one up; all answers every open question with the same words.
-  remindAnswer(runId, quote, { all = false } = {}) {
+  // Records the answer to the question shown now and brings the next one up.
+  remindAnswer(runId, quote) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以記錄使用者的回答');
       if (!run.userQuestion) fail('沒有等待使用者回答的問題');
-      const answeredAt = new Date().toISOString(), answer = text(quote, 'user-quote');
-      const open = [run.userQuestion, ...(run.laterQuestions || [])];
-      const taken = all ? open : open.slice(0, 1);
-      for (const question of taken) run.history.push({ action: 'user-answer', question: question.question, userQuote: answer, sequence: ++db.sequence, actor: actor.id, at: answeredAt });
-      const rest = open.slice(taken.length);
+      const answeredAt = new Date().toISOString(), answer = text(quote, 'user-quote'), question = run.userQuestion;
+      run.history.push({ action: 'user-answer', question: question.question, userQuote: answer, sequence: ++db.sequence, actor: actor.id, at: answeredAt });
+      run.answeredQuestions = [...(run.answeredQuestions || []), { ...question, answer, answeredAt }];
+      const rest = run.laterQuestions || [];
       run.userQuestion = rest[0] || null;
       run.laterQuestions = rest.slice(1);
-      return { ...taken[0], answer, answeredAt, ...(all ? { answeredAll: taken.length } : {}), next: run.userQuestion, left: rest.length };
+      return { ...question, answer, answeredAt, next: run.userQuestion, left: rest.length };
+    });
+  }
+  // The message recorded as the last answer did not answer it (the user said something else): the question goes back in
+  // front with its number, and the history marks that answer void.
+  remindReopen(runId) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以撤回回答');
+      const answered = run.answeredQuestions || [];
+      if (!answered.length) fail('這一組問題沒有可撤回的回答');
+      const { answer, answeredAt, ...question } = answered.at(-1);
+      run.answeredQuestions = answered.slice(0, -1);
+      run.laterQuestions = [...(run.userQuestion ? [run.userQuestion] : []), ...(run.laterQuestions || [])];
+      run.userQuestion = question;
+      run.history.push({ action: 'user-answer-void', question: question.question, userQuote: answer, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
+      return { userQuestion: question, voided: answer };
     });
   }
   taijian(runId) {
@@ -2163,16 +2179,17 @@ export class Workflow {
     if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以取得太監提醒');
     const previous = run.taijian || null, at = new Date().toISOString();
     const objective = objectiveOf(db, runId);
+    const waiting = waitingOnUser(run);
     const items = this.view(run).items.map(x => ({ id: x.id, title: x.title, status: x.status, blockedReason: x.blockedReason }));
     const pending = handoffPending(run), running = pending.inFlight.filter(x => x.position === 'executor');
     const attention = [
-      ...items.filter(x => x.status === 'Review').map(x => {
+      ...items.filter(x => x.status === 'Review' && !waiting.has(x.id)).map(x => {
         const key = `review:${x.id}`, again = previous?.keys.includes(key);
         // Name who acts next; an item already listed last time also gets the way to drop it if it is no longer needed.
         // busy: someone (a reviewer, an acceptor) is still working on it, so waiting is not being stuck.
         return { key, busy: pending.inFlight.some(op => op.work === x.id), text: `${x.id}（${x.title}）等待${reviewStep(run, run.items[x.id])}${again ? `；上次提醒後仍未推進，若已不需要（例如被其他項目取代），執行 edict control cancel --work ${x.id} 結束它` : ''}` };
       }),
-      ...items.filter(x => x.blockedReason).map(x => ({ key: `blocked:${x.id}`, text: `${x.id}（${x.title}）無法驗收：${x.blockedReason}` })),
+      ...items.filter(x => x.blockedReason && !waiting.has(x.id)).map(x => ({ key: `blocked:${x.id}`, text: `${x.id}（${x.title}）無法驗收：${x.blockedReason}` })),
       ...pending.ownerRequired.map(x => ({ key: `owner:${x.messageId}`, text: `訊息 ${x.messageId} 需要原對話轉送（relay 或 team forward）` })),
       ...pending.unknown.map(x => ({ key: `unknown:${x.operationId}`, text: `操作 ${x.operationId}（${x.role}/${x.position}）結果未知，待 recover` })),
     ];
@@ -2228,12 +2245,13 @@ export class Workflow {
     if (!force && last && now - Date.parse(last.at) < interval * 60_000) return null;
     const log = entry => { try { logTaijianCheck(runId, entry); } catch { /* the log is for the user to read; a failed write must not stop the relay */ } };
     const muted = run.movedTo ? '工作已搬到新 Run' : run.paused || items.some(x => x.paused) && items.every(x => x.done || x.cancelled || x.paused) ? 'Run 或未結案項目暫停中'
-      : run.resting ? '使用者休息中' : run.userQuestion ? '等待使用者回答問題' : null;
+      : run.resting ? '使用者休息中' : null;
     if (!force && muted) { log({ at: new Date(now).toISOString(), result: 'muted', reason: muted, sent: false }); return null; }
     const reminder = this.taijian(runId), seen = new Set(last?.keys || []);
     const since = Object.fromEntries(reminder.attention.map(x => [x.key, last?.since?.[x.key] || reminder.at]));
     const stale = reminder.attention.filter(x => seen.has(x.key) && !x.busy);
-    const idle = !!last && !reminder.inFlight && !reminder.attention.length && last.sequence === reminder.sequence && items.some(x => !x.done && !x.cancelled);
+    const waiting = waitingOnUser(run);
+    const idle = !!last && !reminder.inFlight && !reminder.attention.length && last.sequence === reminder.sequence && items.some(x => !x.done && !x.cancelled && !waiting.has(x.id));
     const minutes = at => Math.round((Date.parse(reminder.at) - Date.parse(at)) / 60_000);
     const stuck = [...stale.map(x => ({ key: x.key, text: x.text, since: since[x.key] })),
       ...(idle ? [{ key: 'idle', text: '沒有執行中的工作也沒有待處理事項，但仍有未完成項目，狀態自上次檢查後沒有變化', since: last.idleSince || last.at }] : [])];
@@ -2690,7 +2708,7 @@ export function workflowBoard(session, runId) {
       enabled: run.enabled, paused: run.paused, cancelled: run.cancelled, archived: run.archived || null,
       hierarchy: view.hierarchy, items: view.items.map(x => ({ id: x.id, title: x.title, status: x.status, generation: x.generation })),
       pending: handoffPending(run), reminders: (run.reminders || []).length, taijian: run.taijian || null, check: taijianChecks(run.id, 1)[0] || null,
-      resting: run.resting || null, userQuestion: run.userQuestion || null, laterQuestions: run.laterQuestions || [],
+      resting: run.resting || null, userQuestion: run.userQuestion || null, laterQuestions: run.laterQuestions || [], answeredQuestions: run.answeredQuestions || [],
       lastRootAction: run.history.findLast(x => x.actor === 'root') || null };
   });
 }
