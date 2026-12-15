@@ -678,6 +678,34 @@ test('stalls sends one CR only for a live draft of this Dispatch with no prompt 
   assert.throws(() => f.w.stalls('run-test'), /owner/);
 });
 
+test('relay waits for an unchanged Orca notice across consecutive inactive polls', async t => {
+  const f = fixture(t), started = f.launch();
+  f.root();
+  const draft = 'Run orca orchestration check --terminal term_held';
+  const full = 'You have 1 orchestration message. Run orca orchestration check --run run-test --terminal term_held.';
+  const lastOutputAt = Date.now();
+  const polls = [
+    { draft }, { draft: null }, { draft }, { draft, activity: 'working' },
+    { draft }, ...Array(3).fill({ draft, lastOutputAt }),
+    { draft: full }, { draft: null }, { draft: full }, { draft: full },
+    { draft, agentWait: { source: 'hook' } }, { draft: 'unfinished human input' },
+  ];
+  const signal = new AbortController(), alerts = [], sent = [];
+  let round = 0;
+  f.runtime.stallEvidence = (_, id) => {
+    if (id !== started.member.dispatchId) return { draft: null };
+    if (round === polls.length) { signal.abort(); return { draft: null }; }
+    return { handle: 'term_held', liveness: 'live', activity: 'idle', lastOutputAt: lastOutputAt - 1000,
+      ...polls[round++] };
+  };
+  f.runtime.submitDraft = () => { sent.push(round); return { sent: true }; };
+  await runRelay(f.w, 'run-test', { remindInterval: 0, interval: 0.001, signal: signal.signal,
+    output: row => { if (row.type === 'alert' && row.kind === 'stall') alerts.push([round, row.body]); } });
+  assert.deepEqual(sent, [12]);
+  assert.deepEqual(alerts.map(([n]) => n), [7, 13, 14]);
+  assert.match(alerts[1][1], /需要你回應/);
+});
+
 test('relay clears a matching draft by default and alerts the root once for a stall it cannot clear', async t => {
   const f = fixture(t), started = f.launch();
   f.root();
@@ -1574,7 +1602,18 @@ test('a new Run takes the quiet items at once; a busy item waits in the old Run 
   const stateFile = path.join(process.env.EDICT_HOME, 'workflow.json'), db = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   db.runs['run-test'].items['W-003'].done = true; fs.writeFileSync(stateFile, JSON.stringify(db));
   f.runtime.open = () => 'run-next';
-  f.root(); const opened = f.w.open('Next goal', 'run-test');
+  f.root();
+  f.w.remindAsk('run-test', 'First?', null, ['W-002']);
+  f.w.remindAsk('run-test', 'Second?', null, ['W-001']);
+  const { resting } = f.w.remindRest('run-test', true);
+  const opened = f.w.open('Next goal', 'run-test');
+  assert.deepEqual(opened.resting, resting);
+  assert.deepEqual(opened.userQuestion.blocks, ['W-002']);
+  assert.deepEqual(opened.laterQuestions[0].blocks, ['W-001']);
+  assert.equal(f.w.run('run-test').userQuestion, undefined);
+  assert.equal(f.w.remindRest('run-next', false).released, true);
+  assert.equal(f.w.remindAnswer('run-next', 'A1: yes').next.number, 2);
+  assert.equal(f.w.remindAsk('run-next', 'Third?').userQuestion.number, 3);
   assert.deepEqual([opened.carried.items, opened.carried.dependencyOnly, opened.carried.waiting.map(x => x.work)], [['W-002'], ['W-003'], ['W-001']]);
   assert.match(opened.carried.waiting[0].blockers[0], /執行代理 bingbu/);
   assert.equal(f.w.run('run-next').items['W-002'].plan.digest, second.digest);
@@ -1586,6 +1625,9 @@ test('a new Run takes the quiet items at once; a busy item waits in the old Run 
   const later = f.w.carry('run-test');
   assert.deepEqual([later.items, later.approved, later.waiting], [['W-001'], ['W-001'], []]);
   const next = f.w.run('run-next'), old = f.w.run('run-test');
+  assert.equal(next.resting, null);
+  assert.deepEqual([next.userQuestion.number, ...next.laterQuestions.map(q => q.number)], [2, 3]);
+  assert.deepEqual(next.userQuestion.blocks, ['W-001']);
   assert.deepEqual(next.items['W-001'].acceptance, ['Check actual output']);
   assert.equal(next.decisions.find(x => x.work === 'W-001').carriedFrom.run, 'run-test');
   assert.deepEqual([old.items['W-001'].movedTo, old.carryTo], ['run-next', null]);
@@ -2345,6 +2387,23 @@ test('a retry must cover the failed attempt writes, and an attempt cannot be rep
   assert.throws(() => f.launch('W-001', { replaces: old.operation.id }), /同世代的操作/);
 });
 
+test('the board detects a same-size rewrite with the original old modification time', t => {
+  const f = fixture(t), started = f.launch();
+  const file = path.join(f.project, 'src/shared.txt');
+  const write = value => { fs.writeFileSync(file, value); fs.utimesSync(file, 1000000000, 1000000000); };
+  write('first');
+  f.as(started.member);
+  f.w.result('run-test', started.operation.id, { files: [file] });
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test');
+  const status = () => f.w.show('run-test').items.find(x => x.id === 'W-001').status;
+  assert.equal(status(), 'Review');
+  write('other');
+  assert.equal(status(), 'Blocked');
+  write('first');
+  assert.equal(status(), 'Review');
+});
+
 test('a delivered file changed afterwards blocks acceptance and names the item that rewrote it', t => {
   const f = fixture(t), started = f.launch();
   const file = path.join(f.project, 'src/shared.txt'); fs.writeFileSync(file, 'first'); f.as(started.member);
@@ -2540,6 +2599,67 @@ test('taijian checks every interval and writes to the root only when the same ma
   assert.throws(() => f.w.checks('run-test'), /只有原對話 owner/);
 });
 
+test('taijian ignores updates in another Run when checking idle work', t => {
+  const f = fixture(t);
+  f.root();
+  f.runtime.rows.forEach(x => { x.state = 'succeeded'; });
+  f.w.sync('run-test');
+  f.runtime.open = () => 'run-other';
+  f.w.open('Independent work');
+  const check = () => f.w.remind('run-test', { interval: 0 });
+  assert.equal(check(), null);
+  f.w.remindAdd('run-other', 'Other change');
+  assert.equal(check().stuck[0].key, 'idle');
+  f.w.remindAdd('run-other', 'Another change');
+  assert.equal(check(), null);
+  assert.equal(f.w.checks('run-test', 1)[0].result, 'stuck');
+});
+
+test('taijian retries failed mail after restart and stops on success', t => {
+  const f = relayFixture(t), calls = [];
+  const check = () => new Workflow(f.w.session, f.runtime).remind('run-test', { interval: 0 });
+  f.runtime.remind = (...args) => {
+    calls.push(args);
+    if (calls.length === 1) throw new Error('temporary');
+    return { messageId: 'ok' };
+  };
+  assert.equal(check(), null);
+  assert.equal(check().delivery.delivered, false);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /未送達，若仍卡住/);
+  assert.equal(f.w.remind('run-test', { interval: 30 }), null);
+  assert.equal(check().delivery.delivered, true);
+  assert.equal(check(), null);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.equal(f.w.run('run-test').taijian.retry, undefined);
+});
+
+test('taijian drops failed mail when the matter is resolved before retry', t => {
+  const f = relayFixture(t), check = () => f.w.remind('run-test', { interval: 0 });
+  let calls = 0;
+  f.runtime.remind = () => { calls++; throw new Error('temporary'); };
+  assert.equal(check(), null);
+  assert.equal(check().delivery.delivered, false);
+  f.w.dismiss('run-test', f.first.messageId, 'resolved');
+  assert.equal(check(), null);
+  assert.equal(calls, 1);
+});
+
+test('taijian caps failed mail at three attempts', t => {
+  const f = relayFixture(t), check = () => f.w.remind('run-test', { interval: 0 });
+  let calls = 0;
+  f.runtime.remind = () => { calls++; throw new Error('offline'); };
+  assert.equal(check(), null);
+  for (let n = 0; n < 3; n++) assert.equal(check().delivery.delivered, false);
+  assert.equal(check(), null);
+  assert.equal(check(), null);
+  assert.equal(calls, 3);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /未送達，已達重試上限/);
+  f.w.dismiss('run-test', f.first.messageId, 'resolved');
+  assert.equal(check(), null);
+  assert.equal(f.w.checks('run-test', 1)[0].result, 'quiet');
+});
+
 test('open items with nothing in flight and no change since the last check count as stuck', t => {
   const f = fixture(t), check = () => f.w.remind('run-test', { interval: 0 });
   f.runtime.rows.forEach(x => { x.state = 'succeeded'; });
@@ -2575,37 +2695,44 @@ test('while the user rests taijian sends nothing; an open question holds back on
   assert.equal(check(), null); assert.equal(check(), null); assert.equal(check(), null);
   assert.deepEqual(f.w.checks('run-test', 2).map(x => x.result), ['quiet', 'quiet']);
   assert.equal(f.w.taijian('run-test').inFlight, 0);
-  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（剛剛提出）：A or B\?/);
-  const answered = f.w.remindAnswer('run-test', 'B');
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（Q1，請輸入 A1: 答案，待答 1 題，剛剛提出）：A or B\?/);
+  const before = f.w.run('run-test');
+  for (const invalid of ['好', '為什麼？', 'A2: B', 'A01: B', 'A1: ', 'A1: 甲\nA2: 乙', 'A1: 甲 A2: 乙',
+    'A1: 甲，A2: 乙', 'A1: 甲。a2：乙', 'A1: 甲、A2: 乙', 'A1: 甲;A2: 乙']) {
+    assert.throws(() => f.w.remindAnswer('run-test', invalid), /目前等待 Q1/);
+  }
+  assert.deepEqual(f.w.run('run-test'), before);
+  const answered = f.w.remindAnswer('run-test', 'a1： B');
   assert.equal(answered.answer, 'B');
   assert.equal(f.w.run('run-test').userQuestion, null);
-  assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer').userQuote, 'B');
+  assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer').userQuote, 'a1： B');
   assert.throws(() => f.w.remindAnswer('run-test', 'B'), /沒有等待使用者回答的問題/);
   // A question that blocks nothing does not quiet the 太監: idle work is still chased while the user decides.
   f.w.remindAsk('run-test', '要不要改標題？');
   assert.equal(check(), null);
   assert.match(check().body, /沒有執行中的工作也沒有待處理事項，但仍有未完成項目/);
-  f.w.remindAnswer('run-test', '不用');
+  f.w.remindAnswer('run-test', 'A2: 不用');
   // One question at a time: questions queue in order, and each answer brings up the next.
   assert.equal(f.w.remindAsk('run-test', '採用哪個：1) 續修 master 2) 退回 ed317ed').total, 1, 'options in one question are one question');
-  f.w.remindAnswer('run-test', '續修');
+  f.w.remindAnswer('run-test', 'A3: 續修');
   assert.equal(f.w.remindAsk('run-test', '甲或乙？').total, 1);
   assert.deepEqual([f.w.remindAsk('run-test', '丙或丁？').position, f.w.remindAsk('run-test', '戊或己？').total], [2, 3]);
-  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（1\/3，剛剛提出）：甲或乙？/);
-  const first = f.w.remindAnswer('run-test', '甲');
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（Q4，請輸入 A4: 答案，待答 3 題，剛剛提出）：甲或乙？/);
+  const first = f.w.remindAnswer('run-test', 'A4: 甲');
   assert.deepEqual([first.question, first.next.question, first.left], ['甲或乙？', '丙或丁？', 2]);
-  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（2\/3，剛剛提出）：丙或丁？/);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（Q5，請輸入 A5: 答案，待答 2 題，剛剛提出）：丙或丁？/);
   assert.equal(f.w.remindAsk('run-test', '庚或辛？').total, 4, 'a question asked while others wait joins the same set');
   // A message recorded as an answer that was not one: reopen puts the question back in front with its number.
-  f.w.remindAnswer('run-test', '等一下，先看圖');
+  f.w.remindAnswer('run-test', 'A5: 等一下，先看圖');
   assert.deepEqual(f.w.remindReopen('run-test').voided, '等一下，先看圖');
-  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（2\/4，剛剛提出）：丙或丁？/);
-  assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer-void').userQuote, '等一下，先看圖');
-  for (const answer of ['丙', '戊', '庚']) f.w.remindAnswer('run-test', answer);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（Q5，請輸入 A5: 答案，待答 3 題，剛剛提出）：丙或丁？/);
+  assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer-void').userQuote, 'A5: 等一下，先看圖');
+  for (const answer of ['A5: 丙', 'A6: 戊', 'A7: 庚']) f.w.remindAnswer('run-test', answer);
   assert.equal(f.w.run('run-test').userQuestion, null);
   assert.equal(f.w.remindAsk('run-test', '新的一題？').position, 1, 'a new set starts at 1');
   assert.throws(() => f.w.remindReopen('run-test'), /沒有可撤回的回答/, 'a new set does not reopen the last set');
-  f.w.remindAnswer('run-test', '好');
+  assert.throws(() => f.w.remindAnswer('run-test', 'A1: 好'), /目前等待 Q8/);
+  f.w.remindAnswer('run-test', 'A8: 好');
   f.as(f.zhongshu);
   assert.throws(() => f.w.remindRest('run-test', true), /只有目前協調此 Run 的對話/);
   assert.throws(() => f.w.remindAsk('run-test', 'x'), /只有目前協調此 Run 的對話/);

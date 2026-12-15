@@ -19,7 +19,10 @@ export function table(headers, rows) {
 export function checkText(check) {
   if (check.result === 'muted') return `不提醒（${check.reason}）`;
   if (check.result === 'quiet') return '沒有卡住的事';
-  return `卡住 ${check.stuck.map(x => `${x.key} ${x.minutes} 分鐘`).join('、')}${check.sent ? '，已提醒太子' : '，同一批已提醒過'}`;
+  const status = check.delivered === false
+    ? (check.exhausted ? '未送達，已達重試上限' : '未送達，若仍卡住將於下次檢查重試')
+    : check.sent ? '已提醒太子' : '同一批已提醒過';
+  return `卡住 ${check.stuck.map(x => `${x.key} ${x.minutes} 分鐘`).join('、')}，${status}`;
 }
 function age(at, now) {
   const elapsed = now - Date.parse(at);
@@ -86,12 +89,15 @@ function memberRows(run, now, all) {
 }
 
 // Which question of the open set the user sees now, as 2/3; a lone question has no count.
-const questionCount = run => { const q = run.userQuestion, total = (q?.number || 1) + (run.laterQuestions?.length || 0); return q && total > 1 ? `${q.number || 1}/${total}，` : ''; };
+function questionLabel(run) {
+  const n = run.userQuestion.number || 1;
+  return `Q${n}，請輸入 A${n}: 答案，待答 ${1 + (run.laterQuestions?.length || 0)} 題`;
+}
 // One short line for a status bar: whether the user must act, else what the root waits on, and the open work count.
 export function briefLine(run, now = Date.now()) {
   const open = unfinished(run.items).length;
   const state = controlState(run);
-  const main = run.userQuestion ? `等你回答（${questionCount(run)}${age(run.userQuestion.at, now)}提出）`
+  const main = run.userQuestion ? `等你回答（${questionLabel(run)}，${age(run.userQuestion.at, now)}提出）`
     : run.resting ? '你休息中，太監暫停提醒'
     : run.pending.ownerRequired.length || run.pending.unknown.length ? '太子有待處理的轉送或未知結果'
     : run.items.some(item => item.status === 'Review') ? '有工作待核可或驗收'
@@ -105,7 +111,8 @@ export function briefLine(run, now = Date.now()) {
 export function briefOf(run, now = Date.now()) {
   return { runId: run.runId, line: briefLine(run, now), state: controlState(run), root: rootActivity(run),
     eunuch: run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查',
-    question: run.userQuestion?.question || null, questionAge: run.userQuestion ? `${questionCount(run)}${age(run.userQuestion.at, now)}` : null,
+    question: run.userQuestion?.question || null, questionAge: run.userQuestion ? age(run.userQuestion.at, now) : null,
+    questionLabel: run.userQuestion ? questionLabel(run) : null,
     questionFile: run.userQuestion?.file || null,
     open: unfinished(run.items).map(({ id, title, status }) => ({ id, title, status })) };
 }
@@ -136,7 +143,7 @@ export function renderBoard(runs, { now = Date.now(), all = false } = {}) {
       `太子：${rootActivity(run)}${action ? `｜最後動作 ${action.action}${action.work ? ` ${action.work}` : ''}（${age(action.at, now)}）` : ''}`,
       `太監：${run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查'}｜上次寄信 ${run.taijian ? `${age(run.taijian.at, now)}${run.taijian.delivered ? '' : '（未送達）'}` : '無'}｜額外提醒 ${run.reminders} 則`,
       ...(run.resting ? [`使用者休息中（${age(run.resting.at, now)}開始）：使用者傳任何訊息時先執行 remind back，並告知已解除休息模式`] : []),
-      ...(run.userQuestion ? [`待使用者回答（${questionCount(run)}${age(run.userQuestion.at, now)}提出）：${run.userQuestion.question}`] : []),
+      ...(run.userQuestion ? [`待使用者回答（${questionLabel(run)}，${age(run.userQuestion.at, now)}提出）：${run.userQuestion.question}`] : []),
       '',
       table(['官員', '工作', '目前任務', '狀態', '最後觀測', '成員'], rows),
       ...(hidden ? ['', `另有 ${hidden} 位已結束或已停用的成員未列出（--all 顯示全部）`] : []),

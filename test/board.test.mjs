@@ -50,7 +50,7 @@ test('board lists heads and in-flight executors, counts finished members, and sh
     node({ memberId: 'cccccccc-2222', role: 'bingbu', position: 'executor', title: '兵部郎中', assignment: '已完成的子工作', work: 'W-001' }),
   ] }), node({ memberId: 'dddddddd-3333', title: '侍中', retired: true })];
   const text = renderBoard([tree], { now });
-  assert.match(text, /^Edict 狀態｜Run run-test｜進行中\n主軸：完成測試目標\n太子：待處理：1 則訊息待轉送｜最後動作 pause W-001（剛剛）\n太監：2 分鐘前檢查：卡住 owner:m1 32 分鐘，同一批已提醒過｜上次寄信 5 分鐘前｜額外提醒 2 則\n待使用者回答（6 分鐘前提出）：要用 A 還是 B？\n/);
+  assert.match(text, /^Edict 狀態｜Run run-test｜進行中\n主軸：完成測試目標\n太子：待處理：1 則訊息待轉送｜最後動作 pause W-001（剛剛）\n太監：2 分鐘前檢查：卡住 owner:m1 32 分鐘，同一批已提醒過｜上次寄信 5 分鐘前｜額外提醒 2 則\n待使用者回答（Q1，請輸入 A1: 答案，待答 1 題，6 分鐘前提出）：要用 A 還是 B？\n/);
   // Column widths by hand: 11 (-- 兵部郎中), 5 (W-001), 22 (待處理：1 則訊息待轉送), 20 (待命（上一輪已結束）), 9 (10 分鐘前), 8.
   const lines = text.split('\n').filter(x => !x.startsWith('待使用者回答')), pad = count => ' '.repeat(count);
   assert.equal(lines[5], `| 官員${pad(7)} | 工作${pad(1)} | 目前任務${pad(14)} | 狀態${pad(16)} | 最後觀測${pad(1)} | 成員${pad(4)} |`);
@@ -92,8 +92,8 @@ test('board reports an unobserved member, an undelivered reminder and the empty 
 
 test('the brief line says first whether the user must act, then what the root waits on, and counts every unfinished item', () => {
   const items = [{ id: 'W-001', status: 'Blocked' }, { id: 'REL-1', status: 'Blocked' }, { id: 'W-002', status: 'Done' }];
-  assert.equal(briefLine(run({ items, userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲或乙' } }), now), 'Edict｜等你回答（5 分鐘前提出）｜未完成 2');
-  assert.equal(briefLine(run({ items, userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲或乙', number: 2 }, laterQuestions: [{ number: 3 }] }), now), 'Edict｜等你回答（2/3，5 分鐘前提出）｜未完成 2');
+  assert.equal(briefLine(run({ items, userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲或乙' } }), now), 'Edict｜等你回答（Q1，請輸入 A1: 答案，待答 1 題，5 分鐘前提出）｜未完成 2');
+  assert.equal(briefLine(run({ items, userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲或乙', number: 2 }, laterQuestions: [{ number: 3 }] }), now), 'Edict｜等你回答（Q2，請輸入 A2: 答案，待答 2 題，5 分鐘前提出）｜未完成 2');
   assert.equal(briefLine(run({ items, resting: { at: '2026-01-01T00:00:00.000Z' } }), now), 'Edict｜你休息中，太監暫停提醒｜未完成 2');
   assert.equal(briefLine(run({ items, pending: { ownerRequired: [], unknown: [], inFlight: [{}] } }), now), 'Edict｜下屬工作中（1 項）｜未完成 2');
   assert.equal(briefLine(run({ items, paused: true }), now), 'Edict（已暫停）｜太子待推進｜未完成 2');

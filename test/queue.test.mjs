@@ -9,6 +9,7 @@ import { Workflow, setExecutorLimit, capacityLimits, DEFAULT_EXECUTOR_LIMIT } fr
 import { activate } from '../src/session.mjs';
 import { defaults } from '../src/config.mjs';
 import { runRelay } from '../src/relay.mjs';
+import { measure, report } from '../src/performance.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-workflow-'));
@@ -129,6 +130,81 @@ test('reviews are offered a slot before implementation, and an expired offer yie
   assert.equal(f.w.run('run-test').queue.find(q => q.id === review.queueId).expiredOffers, 1);
   assert.equal(f.w.run('run-test').queue.find(q => q.id === review.queueId).state, 'queued');
 });
+
+test('perf links committed queue, execution and answer events without user content', async t => {
+  const f = fixture(t), run = 'run-test', work = 'W-001', home = process.env.EDICT_HOME;
+  setExecutorLimit(1);
+  await measure(home, 'relay', { run }, () => {
+    const first = f.launch(work, files(1)), next = f.launch(work, files(2));
+    settle(f, first.member.dispatchId);
+    f.w.control(run, 'pause', work);
+    f.w.control(run, 'resume', work);
+    f.w.offerSlots(run);
+    f.as(f.bingbu);
+    const started = f.w.startQueued(run, next.queueId);
+    settle(f, started.member.dispatchId);
+    f.w.remindAsk(run, 'private question', undefined, [work]);
+    assert.throws(() => f.w.remindAnswer(run, 'A2: invalid'));
+    f.w.remindAnswer(run, 'A1: private answer');
+    f.w.remindReopen(run);
+    f.w.remindAnswer(run, 'A1: replacement answer');
+    return 0;
+  });
+  const { timeline, works: [stats] } = report(home, run, work);
+  assert.deepEqual(timeline.filter(e => e.type.startsWith('queue-')).map(e => e.type),
+    ['queue-queued', 'queue-offered', 'queue-started']);
+  assert.equal(stats.counts.executorStarts, 2);
+  assert.equal(stats.counts.retries, 0);
+  assert.equal(stats.counts.answers, 2);
+  assert.equal(stats.counts.reopened, 1);
+  assert.equal(stats.unmatched, 0);
+  assert.ok(stats.phaseMs.implementation >= 0);
+  for (const reason of ['inQueue', 'slotOffered', 'answer', 'paused']) assert.ok(stats.waitByReasonMs[reason] >= 0);
+  assert.doesNotMatch(JSON.stringify(timeline), /private|replacement answer|W-001|run-test/);
+});
+
+test('paused work keeps its place without holding a slot or blocking fresh work', t => {
+  const f = fixture(t); setExecutorLimit(1);
+  f.root(); f.add('W-002'); f.as(f.zhongshu);
+  const plan = f.plan('W-002'); f.as(f.menxia); f.approve(plan.digest, 'W-002');
+  f.as(f.shangshu); f.head('bingbu', 'W-002'); f.as(f.bingbu);
+  const first = f.launch('W-001', files(1));
+  const waiting = f.launch('W-001', files(2));
+  f.root(); f.w.control('run-test', 'pause', 'W-001');
+  settle(f, first.member.dispatchId);
+  assert.deepEqual(f.w.offerSlots('run-test'), []);
+  f.as(f.bingbu);
+  const other = f.launch('W-002', files(3));
+  assert.equal(other.confirmed, true);
+  settle(f, other.member.dispatchId);
+  f.w.control('run-test', 'resume', 'W-001');
+  assert.equal(f.w.offerSlots('run-test')[0].id, waiting.queueId);
+  f.as(f.bingbu);
+  assert.equal(f.w.startQueued('run-test', waiting.queueId).confirmed, true);
+});
+
+for (const work of ['W-001', undefined]) {
+  test(`pausing ${work || 'the Run'} releases an offer without counting an expiry`, t => {
+    const f = fixture(t); setExecutorLimit(1);
+    const first = f.launch('W-001', files(1));
+    const waiting = f.launch('W-001', files(2));
+    settle(f, first.member.dispatchId);
+    assert.equal(f.w.offerSlots('run-test')[0].id, waiting.queueId);
+    f.w.control('run-test', 'pause', work);
+    const row = () => f.w.run('run-test').queue.find(q => q.id === waiting.queueId);
+    assert.equal(row().state, 'queued');
+    assert.equal(row().offeredAt, undefined);
+    // Simulate an old persisted offer from before the pause fix.
+    f.w.mutate('run-test', run => {
+      Object.assign(run.queue[0], { state: 'offered', offeredAt: new Date(0).toISOString(), expiredOffers: 2 });
+    }, { active: false });
+    assert.deepEqual(f.w.offerSlots('run-test'), []);
+    assert.equal(row().expiredOffers, 2);
+    assert.equal(row().state, 'queued');
+    f.w.control('run-test', 'resume', work);
+    assert.equal(f.w.offerSlots('run-test')[0].id, waiting.queueId);
+  });
+}
 
 test('queued delegations of a retired head are dropped instead of offered', t => {
   const f = fixture(t); setExecutorLimit(1);

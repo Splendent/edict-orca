@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { ROOT, defaults, validateConfig, dispatchArgs, orcaCommand, DOCTOR_INTERFACES } from '../src/cli.mjs';
-import { ROLES, workerSpec } from '../src/roles.mjs';
+import { ROLES, TAIZI_DUTY, workerSpec } from '../src/roles.mjs';
 
 // CLI children inherit this; a test that wants the background relay sets it back.
 process.env.EDICT_AUTO_RELAY = '0';
@@ -277,6 +277,25 @@ test('retired dispatch, task-create, batch and continuation entries cannot mutat
   assert.deepEqual(JSON.parse(run(dir,['status']).stdout),before);
 });
 
+test('role guidance reaches the root card and each worker prompt without changing reporting lines', () => {
+  const focus = {
+    taizi: '使用者要求與代理建議', zhongshu: '具體失敗情境', menxia: '驗證成本與風險',
+    shangshu: '避免重派', hubu: '既有資料', libu: '保留無關內容', bingbu: '受測版本',
+    xingbu: '獨立核對實際成果', gongbu: '重用建置成果', libu_hr: '保留其他配置',
+    qintianjian: '不追加量測', zaochao: '停止蒐集', hanlin: '回報交辦者',
+  };
+  assert.match(TAIZI_DUTY, /必要驗證與回報後即停止.*使用者要求與代理建議/);
+  for (const role of Object.keys(ROLES)) {
+    for (const position of [undefined, 'head', 'executor']) {
+      const spec = workerSpec(role, 'Scope', '/tmp/project', { position });
+      assert.equal(spec.split('必要驗證與回報後即停止').length, 2);
+      assert.ok(focus[role] && spec.includes(focus[role]), role);
+      assert.equal(spec.includes('避免重複委派'), position === 'head');
+      assert.equal(spec.includes('不自行略過'), position === 'executor');
+    }
+  }
+});
+
 test('all role specifications include destructive-action, secrecy and upstream-output safeguards', () => {
   for (const role of Object.keys(ROLES)) {
     for(const position of [undefined,'head','executor']) {
@@ -305,6 +324,8 @@ test('generated executor instructions select delivery and decision commands by r
     assert.doesNotMatch(instruction,/work result|work plan|review record|plan-approval|closure-confirmation/);
   }
   const inspection=spec('xingbu','verification');
+  assert.match(inspection,/獨立核對實際成果及原始輸出.*證據缺口與高風險處實測/);
+  assert.doesNotMatch(spec('xingbu','implementation'), /獨立核對實際成果/);
   assert.match(inspection,/review record.*artifact-acceptance/);assert.match(inspection,/digest.*generation.*evidence/);
   assert.doesNotMatch(inspection,/work result|plan-approval|closure-confirmation/);
   const unspecified=spec('bingbu',undefined);
@@ -320,6 +341,8 @@ test('head instructions reserve formal decisions for the appropriate role and li
   assert.match(head('menxia'),/review record.*plan-approval.*closure-confirmation/);
   assert.match(head('xingbu'),/review record.*artifact-acceptance/);assert.doesNotMatch(head('xingbu'),/plan-approval|closure-confirmation/);
   assert.doesNotMatch(head('shangshu'),/review record|work result|plan-approval|closure-confirmation/);
+  assert.match(head('shangshu'), /自行核對已有證據。只有涉及跨部門整合、證據互相矛盾，或需要尚未指派的獨立調查時，才透過 delegate 委派本省佐理/);
+  assert.match(head('shangshu'), /已由刑部負責的驗收項目，不另派佐理重複核對/);
   const schema=path.join(ROOT,'skills/edict/references/workflow.md');assert.ok(fs.existsSync(schema));
   for(const role of ['zhongshu','menxia','shangshu','bingbu','xingbu']){
     const instruction=head(role);assert.ok(instruction.includes(schema));assert.match(instruction,/沒有已啟用設定不重新 init/);

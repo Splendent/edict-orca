@@ -114,6 +114,10 @@ function compactView(view, { files }) {
   const messages = view.messages.map(({ rawReceipt, receipt, ...message }) => ({ ...message, ...(receipt !== undefined ? { receipt: receiptIds(receipt) } : {}) }));
   return { ...view, operations, messages };
 }
+function markSettled(op) {
+  if (op.state !== 'settled' && op.dispatchId) stageEvent('settled', op);
+  op.state = 'settled';
+}
 function executionSettled(row) {
   const state = row.workerState || row.state || row.status;
   if (['completed', 'succeeded', 'stopped'].includes(state)) return true;
@@ -318,7 +322,7 @@ function applyNativeReceipt(db, event) {
       if (!event.receipt || typeof event.receipt !== 'object') op.stopAttempt.state = 'unconfirmed';
       else {
         const state = event.receipt.worker?.state || event.receipt.state;
-        if (executionSettled({ ...event.receipt, ...event.receipt.worker, state })) { op.state = 'settled'; op.native = { ...op.native, state }; op.stopRequested = false; }
+        if (executionSettled({ ...event.receipt, ...event.receipt.worker, state })) { markSettled(op); op.native = { ...op.native, state }; op.stopRequested = false; }
       }
     }
     return true;
@@ -362,7 +366,12 @@ function lockSnapshot(file) {
     const stat = fs.lstatSync(file);
     if (!stat.isFile()) return null;
     return { stat, text: fs.readFileSync(file, 'utf8') };
-  } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  } catch (error) {
+    // Windows may deny the read while the holder is removing the lock.
+    // An unreadable snapshot never authorizes recovery. Retry under the existing deadline.
+    if (error.code === 'ENOENT' || (process.platform === 'win32' && error.code === 'EPERM')) return null;
+    throw error;
+  }
 }
 function sameLock(a, b) { return a && b && a.stat.dev === b.stat.dev && a.stat.ino === b.stat.ino && a.text === b.text; }
 function deadLock(snapshot) {
@@ -439,6 +448,11 @@ function transaction(fn) {
 // Edict worker spec header (roles.mjs workerSpec), or carries the start of one of the member's Edict specs.
 // Anything else may be a human's half-typed text.
 const squash = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
+function isWakeNotice(draft) {
+  const text = squash(draft);
+  const command = text.replace(/^You have \d+ (?:new )?orchestration messages?\b[.!]?\s*/i, '');
+  return !command || /^Run `?orca orchestration check(?: --run [\w-]+)?(?: --terminal [\w-]+)?`?\.?$/i.test(command);
+}
 function dispatchDraft(draft, specs) {
   const text = squash(draft);
   if (/^You are working inside Orca\b/i.test(text) || /^# Edict /u.test(text) || /^You have \d+ (new )?orchestration messages?\b/i.test(text)) return true;
@@ -678,7 +692,16 @@ function carryItems(db, from, to) {
   // Closed items a moved plan depends on come along as they are, so the dependency check still finds them.
   const dependencyOnly = [];
   for (const id of moved) for (const dep of to.items[id].plan?.dependencies || []) if (!to.items[dep]) { to.items[dep] = copy(from.items[dep], { dependencyOnly: true }); dependencyOnly.push(dep); }
-  if (!to.carriedFrom) { to.carriedFrom = from.id; to.reminders = structuredClone(from.reminders || []); }
+  if (!to.carriedFrom) {
+    to.carriedFrom = from.id;
+    to.reminders = structuredClone(from.reminders || []);
+    // Transfer the conversation once, even if some blocked work moves later.
+    to.lastQuestionNumber = questionSerial(from);
+    for (const key of ['resting', 'userQuestion', 'laterQuestions', 'answeredQuestions']) {
+      if (from[key] !== undefined) to[key] = from[key];
+      delete from[key];
+    }
+  }
   from.movedTo = to.id; from.carryTo = waiting.size ? to.id : null;
   if (moved.length) {
     from.history.push({ action: 'carried-out', to: to.id, items: moved, sequence: ++db.sequence, actor: 'root', at });
@@ -752,6 +775,18 @@ const executorLimit = db => db.limits?.executors ?? DEFAULT_EXECUTOR_LIMIT;
 // An offered delegation keeps its slot this long for its head to start it; after that it is offered again.
 export const OFFER_MS = 15 * 60 * 1000, MAX_EXPIRED = 3;
 const offerValid = (entry, now = Date.now()) => entry.state === 'offered' && now - Date.parse(entry.offeredAt) < OFFER_MS;
+const queuePaused = (run, entry) => run.paused || run.items[entry.work]?.paused;
+function queueEvent(entry) {
+  stageEvent('queue-' + entry.state, { work: entry.work, queueId: entry.id, role: entry.role, phase: entry.phase });
+}
+function releaseOffer(entry) {
+  entry.state = 'queued';
+  delete entry.offeredAt;
+}
+function reservedSlots(db, now, excludeId) {
+  return Object.values(db.runs).reduce((count, run) => count + (run.queue || [])
+    .filter(q => q.id !== excludeId && offerValid(q, now) && !queuePaused(run, q)).length, 0);
+}
 const capacityFull = message => { throw Object.assign(new Error(message), { code: 'EDICT_CAPACITY' }); };
 export function executorPhase(role, data = {}) {
   return data.phase || (role === 'zhongshu' ? 'planning' : role === 'menxia' ? 'plan-review' : role === 'shangshu' ? 'coordination' : role === 'xingbu' ? 'verification' : 'implementation');
@@ -778,9 +813,9 @@ function claim(db, candidate, ignoreMember, evidence) {
   const executors = new Set(active.filter(x => x.position === 'executor').map(x => x.memberId));
   const limit = executorLimit(db);
   // Slots offered to queued delegations stay held for them; a fresh delegation also waits behind this Run's queue.
-  const queue = Object.values(db.runs).flatMap(run => (run.queue || []).filter(q => q.id !== candidate.queueId));
-  const reserved = queue.filter(q => offerValid(q)).length;
-  const behind = candidate.fresh && (db.runs[candidate.runId]?.queue || []).some(q => q.state === 'queued');
+  const reserved = reservedSlots(db, Date.now(), candidate.queueId);
+  const run = db.runs[candidate.runId];
+  const behind = candidate.fresh && run.queue?.some(q => q.state === 'queued' && !queuePaused(run, q));
   const executorFull = candidate.position === 'executor' && (executors.size + reserved >= limit || behind);
   // Only the owner's sync or relay settles this Run's natively ended operations, so name that step in the refusal.
   const full = executorFull ? active.filter(x => x.position === 'executor') : new Set(active.map(x => x.memberId)).size >= MEMBER_LIMIT ? active : null;
@@ -872,18 +907,26 @@ function deliveryComplete(run, item) {
   // Current content is bound by item.result (one digest per file); an integrator may legitimately rewrite an earlier author's file.
   return required.length > 0 && required.every(delivered);
 }
-// Why an item holding a result cannot pass acceptance as it stands (review() rechecks every digest itself).
-// shortcut: a file whose mtime is not newer than its delivery is taken as unchanged, so 1000+ files are not hashed on
-// every view; a rewrite that keeps an older mtime (cp -p) is missed here but still refused by review().
+// Only repeated views may reuse a digest. Review always reads the actual bytes.
+const viewDigests = new Map();
+function viewDigest(file) {
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile()) return null;
+  // Restoring mtime does not restore the file identity or change time.
+  const key = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  const cached = viewDigests.get(file);
+  if (cached?.key === key) return cached.digest;
+  const digest = fileDigest(file);
+  if (viewDigests.size >= 4096) viewDigests.delete(viewDigests.keys().next().value);
+  viewDigests.set(file, { key, digest });
+  return digest;
+}
+
 function acceptanceBlockers(run, item) {
   if (item.done || item.cancelled || !item.result || !item.plan || item.result.generation !== item.generation) return [];
   const required = requiredOperations(run, item), blockers = [];
   const deliveredAt = new Map(required.filter(x => x.result).flatMap(x => x.result.files.map(f => [f.file, Date.parse(x.result.at)])));
-  const changed = item.result.files.filter(x => {
-    if (!fs.existsSync(x.file)) return true;
-    if (fs.statSync(x.file).mtimeMs <= (deliveredAt.get(x.file) ?? 0)) return false;
-    return fileDigest(x.file) !== x.digest;
-  }).map(x => x.file);
+  const changed = item.result.files.filter(x => viewDigest(x.file) !== x.digest).map(x => x.file);
   if (changed.length) {
     const since = Math.min(...changed.map(file => deliveredAt.get(file) ?? 0));
     const by = [...new Set(Object.values(run.operations).filter(x => x.work !== item.id && x.result && Date.parse(x.result.at) > since && x.result.files?.some(f => changed.includes(f.file))).map(x => x.work))];
@@ -1039,7 +1082,7 @@ function finalizeReceipt(run, operationId, receipt) {
   // Orca opened the Dispatch but failed it before any input reached the agent (terminal_create, agent_readiness):
   // nothing was sent and nothing runs, so the operation ends here as interrupted and revive wakes or replaces it.
   if (outcome === 'not-sent' && op.state !== 'settled') {
-    op.state = 'settled'; op.interrupted ??= { state: 'failed', stage: receipt.failedStage || receipt.stage || null, at: new Date().toISOString() };
+    markSettled(op); op.interrupted ??= { state: 'failed', stage: receipt.failedStage || receipt.stage || null, at: new Date().toISOString() };
   }
   if (message) applyDelivery(run, message, outcome, receipt);
   if (op.replaces && run.operations[op.replaces] && !run.operations[op.replaces].supersededBy) {
@@ -1055,6 +1098,11 @@ function finalizeReceipt(run, operationId, receipt) {
 
 // Items an open question to the user holds up (remind ask --blocks): the 太監 does not chase them while the user decides.
 const waitingOnUser = run => new Set([run.userQuestion, ...(run.laterQuestions || [])].flatMap(q => q?.blocks || []));
+function questionSerial(run) {
+  const last = run.laterQuestions?.at(-1) || run.userQuestion || run.answeredQuestions?.at(-1);
+  return run.lastQuestionNumber ?? Math.max(last ? last.number || 1 : 0, run.history.filter(x => x.action === 'user-question').length);
+}
+const maxReminderAttempts = 3;
 export class Workflow {
   constructor(session, runtime = new NativeRuntime()) { this.session = session; this.runtime = runtime; }
   run(runId) { return getRun(readDb(), this.session, runId); }
@@ -1408,7 +1456,7 @@ export class Workflow {
       const entry = data.queueId ? (run.queue || []).find(q => q.id === data.queueId) : null;
       if (data.queueId && (!entry || !['queued', 'offered'].includes(entry.state) || currentHolder(run, entry.actorId)?.id !== actor.id)) fail('佇列中沒有可由你啟動的此委派');
       claim(db, { runId, position, phase, reads, extraReads, writes, resources, ...shape, fresh: !data.queueId, queueId: data.queueId }, undefined, evidence);
-      if (entry) { entry.state = 'started'; entry.startedAt = new Date().toISOString(); }
+      if (entry) { entry.state = 'started'; entry.startedAt = new Date().toISOString(); queueEvent(entry); }
       const member = { id: randomUUID(), role, position, title: position === 'head' ? ROLES[role].head : ROLES[role].executor,
         supervisor: actor.id, scopes: THREE_HEADS.includes(role) && position === 'head' ? ['*'] : work ? [work] : [], dispatches: [], dispatchId: null, generation: 1 };
       const session = requireActive(this.session), settings = resolveSettings(session.config, role, position);
@@ -1605,7 +1653,12 @@ export class Workflow {
     const result = this.mutate(runId, (run, actor, db) => {
       roleIs(actor, 'taizi'); const item = work ? itemFor(run, work) : null, target = item || run;
       if (target.done && action === 'cancel') fail('工作已結案；取消沒有套用');
-      if (action === 'pause') target.paused = true;
+      if (action === 'pause') {
+        target.paused = true;
+        for (const q of run.queue || []) {
+          if (q.state === 'offered' && queuePaused(run, q)) { releaseOffer(q); queueEvent(q); }
+        }
+      }
       else if (action === 'resume') { if (target.cancelled) fail('取消世代不能恢復；需明確重新授權'); target.paused = false; }
       else if (action === 'cancel') target.cancelled = true;
       else if (action === 'restart') {
@@ -1615,6 +1668,7 @@ export class Workflow {
         item.generation++; item.cancelled = false; item.paused = false; item.plan = null; item.result = null; item.done = false; item.authors = [];
       } else fail('未知控制操作');
       run.history.push({ action, work, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
+      stageEvent('control-' + action, { work });
       if (action === 'cancel') for (const op of outstanding(run, item)) if (op.position === 'executor') op.stopRequested = true;
       // Control only closes admission: list every operation still in flight (heads included) so the caller can see
       // what keeps running.
@@ -2013,7 +2067,7 @@ export class Workflow {
             if (outcome === 'not-sent') {
               applyDelivery(run, stale, 'not-sent', stale.receipt);
               settled.push({ operationId: op.id, dispatchId: id, memberId: op.memberId, role: op.role, position: op.position, previousState: op.state, nativeState: 'failed' });
-              op.state = 'settled'; op.interrupted ??= { state: 'failed', stage: stale.notSent.stage, at: new Date().toISOString() };
+              markSettled(op); op.interrupted ??= { state: 'failed', stage: stale.notSent.stage, at: new Date().toISOString() };
               continue;
             }
             stale.state = 'awaiting-start';
@@ -2023,7 +2077,7 @@ export class Workflow {
           if (resolved === 'not-sent') {
             applyDelivery(run, waiting, 'not-sent', { ...waiting.receipt, state: row.workerState || row.state || row.status, stage: row.stage || row.projection?.stage?.detail || null, lastError: row.lastError || null });
             if (op.state !== 'settled') settled.push({ operationId: op.id, dispatchId: id, memberId: op.memberId, role: op.role, position: op.position, previousState: op.state, nativeState: 'failed' });
-            op.state = 'settled'; op.interrupted ??= { state: 'failed', stage: waiting.notSent.stage, at: new Date().toISOString() };
+            markSettled(op); op.interrupted ??= { state: 'failed', stage: waiting.notSent.stage, at: new Date().toISOString() };
             continue;
           }
           if (resolved === 'delivered') applyDelivery(run, waiting, 'delivered', waiting.receipt);
@@ -2033,8 +2087,7 @@ export class Workflow {
             // Ended without finishing (not a parent Orca failed in favour of its follow-up): revive wakes or replaces the member.
             if (op.state !== 'settled' && !followUps.has(id) && ['failed', 'abandoned'].includes(nativeState))
               op.interrupted ??= { state: nativeState, stage: row.stage || row.projection?.stage?.detail || null, at: new Date().toISOString() };
-            if (op.state !== 'settled') stageEvent('settled', op);
-            op.state = 'settled'; op.stopRequested = false;
+            markSettled(op); op.stopRequested = false;
             if (followUps.has(id)) op.settlementEvidence = followUps.get(id);
           }
         }
@@ -2048,7 +2101,7 @@ export class Workflow {
   // Orca wake-up notice, or the operation spec), with no prompt on screen, at most once per Dispatch and draft (Run-scoped mark).
   // `idle`: a live agent Orca reports idle with no terminal output for idleMinutes and no in-flight work it launched
   // (for example it waits on a command whose process already ended). Reported only; nothing is sent.
-  stalls(runId, { unstick = false, idleMinutes = 10, now = Date.now() } = {}) {
+  stalls(runId, { unstick = false, idleMinutes = 10, now = Date.now(), deferNotice } = {}) {
     const snapshot = this.run(runId);
     if (!this.runtime.identity(runId).owner) fail('只有原對話 owner 可以檢查或解除卡住的派工');
     const targets = new Map();
@@ -2073,6 +2126,10 @@ export class Workflow {
       const findings = [...(held ? ['draft'] : []), ...(evidence.updatePrompt || wait.reason === 'agent-update-prompt' ? ['update-prompt'] : []),
         ...(hooksReview ? ['hooks-review'] : []), ...(approval ? ['approval'] : []), ...(menu ? ['menu-prompt'] : []),
         ...(['failed', 'abandoned'].includes(evidence.state) ? ['native-failed'] : [])];
+      // Give Orca one poll to submit its own notification before reporting or pressing Enter.
+      if (deferNotice && held && findings.length === 1 && isWakeNotice(held) && deferNotice(target.dispatchId, evidence)) {
+        return { ...target, findings: [] };
+      }
       const waitingOnOwn = Object.values(snapshot.operations).some(op => op.actorId === target.memberId && ['submitted', 'accepted', 'unknown'].includes(op.state));
       const idleSince = !findings.length && !waitingOnOwn && evidence.liveness === 'live' && evidence.activity === 'idle'
         && Number.isFinite(evidence.lastOutputAt) && now - evidence.lastOutputAt >= idleMinutes * 60000 ? new Date(evidence.lastOutputAt).toISOString() : null;
@@ -2127,7 +2184,7 @@ export class Workflow {
     });
   }
   // A question the root put to the user. The user answers one question at a time: userQuestion is the one shown now,
-  // laterQuestions wait their turn, and each carries its number in the current set (number / number + laterQuestions.length).
+  // laterQuestions wait their turn. Numbers identify questions across sets within this Run.
   // blocks names the items the answer holds up; the 太監 leaves those alone and keeps chasing the rest.
   remindAsk(runId, question, file, blocks = []) {
     return this.mutate(runId, (run, actor, db) => {
@@ -2139,10 +2196,15 @@ export class Workflow {
       const later = run.laterQuestions || [];
       const last = later.at(-1) || run.userQuestion;
       if (!last) run.answeredQuestions = [];
-      const entry = { at, question: body, file: file ? path.resolve(file) : null, number: last ? (last.number || 1) + 1 : 1, blocks };
+      // Older Runs reset numbers per set but recorded each registration in history.
+      run.lastQuestionNumber ??= questionSerial(run);
+      const number = ++run.lastQuestionNumber;
+      const position = (run.answeredQuestions?.length || 0) + later.length + (last ? 2 : 1);
+      const entry = { at, question: body, file: file ? path.resolve(file) : null, number, blocks };
       if (run.userQuestion) run.laterQuestions = [...later, entry]; else run.userQuestion = entry;
-      run.history.push({ action: 'user-question', sequence: ++db.sequence, actor: actor.id, at });
-      return { userQuestion: entry, position: entry.number, total: (run.userQuestion.number || 1) + (run.laterQuestions?.length || 0) };
+      run.history.push({ action: 'user-question', number, sequence: ++db.sequence, actor: actor.id, at });
+      stageEvent('question-asked', { questionId: String(number), blocks });
+      return { userQuestion: entry, position, total: position };
     });
   }
   // Records the answer to the question shown now and brings the next one up.
@@ -2150,27 +2212,36 @@ export class Workflow {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以記錄使用者的回答');
       if (!run.userQuestion) fail('沒有等待使用者回答的問題');
-      const answeredAt = new Date().toISOString(), answer = text(quote, 'user-quote'), question = run.userQuestion;
-      run.history.push({ action: 'user-answer', question: question.question, userQuote: answer, sequence: ++db.sequence, actor: actor.id, at: answeredAt });
-      run.answeredQuestions = [...(run.answeredQuestions || []), { ...question, answer, answeredAt }];
+      const question = run.userQuestion, number = question.number || 1;
+      const userQuote = text(quote, 'user-quote').trim();
+      const match = /^[Aa]([1-9]\d*)[:：]([^\r\n\u2028\u2029]+)$/u.exec(userQuote);
+      const answer = match?.[2].trim();
+      if (!answer || match[1] !== String(number) || /(?:^|[\s\p{P}])[Aa]\d+[:：]/u.test(answer)) {
+        fail(`目前等待 Q${number}，請單獨輸入一行「A${number}: 答案」`);
+      }
+      const answeredAt = new Date().toISOString();
+      question.number = number;
+      run.history.push({ action: 'user-answer', number, question: question.question, userQuote, sequence: ++db.sequence, actor: actor.id, at: answeredAt });
+      run.answeredQuestions = [...(run.answeredQuestions || []), { ...question, answer, userQuote, answeredAt }];
+      stageEvent('question-answered', { questionId: String(number), blocks: question.blocks });
       const rest = run.laterQuestions || [];
       run.userQuestion = rest[0] || null;
       run.laterQuestions = rest.slice(1);
       return { ...question, answer, answeredAt, next: run.userQuestion, left: rest.length };
     });
   }
-  // The message recorded as the last answer did not answer it (the user said something else): the question goes back in
-  // front with its number, and the history marks that answer void.
+  // Reopen the latest answer in this set, keeping its original question number.
   remindReopen(runId) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以撤回回答');
       const answered = run.answeredQuestions || [];
       if (!answered.length) fail('這一組問題沒有可撤回的回答');
-      const { answer, answeredAt, ...question } = answered.at(-1);
+      const { answer, userQuote, answeredAt, ...question } = answered.at(-1);
       run.answeredQuestions = answered.slice(0, -1);
       run.laterQuestions = [...(run.userQuestion ? [run.userQuestion] : []), ...(run.laterQuestions || [])];
       run.userQuestion = question;
-      run.history.push({ action: 'user-answer-void', question: question.question, userQuote: answer, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
+      stageEvent('question-reopened', { questionId: String(question.number || 1), blocks: question.blocks });
+      run.history.push({ action: 'user-answer-void', number: question.number || 1, question: question.question, userQuote: userQuote ?? answer, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
       return { userQuestion: question, voided: answer };
     });
   }
@@ -2197,7 +2268,9 @@ export class Workflow {
     const findings = [];
     if (attention.length) findings.push(`有 ${attention.length} 項等待太子處理`);
     if (stale.length) findings.push(`其中 ${stale.length} 項自上次提醒（${previous.at}）至今未處理`);
-    if (previous && previous.sequence === db.sequence && (running.length || attention.length)) findings.push('自上次提醒以來狀態沒有任何變化；確認是否仍在檢查進度');
+    // Ignore other Runs and the relay's own bookkeeping when comparing progress.
+    const progress = hash({ ...run, taijian: undefined, relayMarks: undefined });
+    if (previous?.progress === progress && (running.length || attention.length)) findings.push('自上次提醒以來狀態沒有任何變化；確認是否仍在檢查進度');
     if (!running.length && !attention.length && items.some(x => !['Done', 'Cancelled'].includes(x.status))) findings.push('沒有執行中的工作也沒有待處理事項，但仍有未完成項目；確認是否該推進下一步');
     const source = run.carriedFrom && db.runs[run.carriedFrom], held = source ? Object.values(source.items).filter(x => x.carryPending === runId).map(x => x.id) : [];
     if (held.length) findings.push(`舊 Run ${source.id} 仍有項目等待在途工作結束後搬入：${held.join('、')}`);
@@ -2208,11 +2281,11 @@ export class Workflow {
       `進度檢查：${findings.length ? '' : '沒有待太子處理的事項'}`, ...findings.map(x => `- ${x}`),
       ...(attention.length ? ['太子須處理：', ...attention.map(x => `- ${x.text}`)] : []),
       ...(reminders.length ? ['額外提醒：', ...reminders.map(x => `- ${x.text}`)] : [])].join('\n');
-    return { at, objective, items, attention, findings, reminders, keys: attention.map(x => x.key), inFlight: pending.inFlight.length, sequence: db.sequence, previous, body };
+    return { at, objective, items, attention, findings, reminders, keys: attention.map(x => x.key), inFlight: pending.inFlight.length, sequence: db.sequence, progress, previous, body };
   }
   // Run-scoped once-only marks for relay side effects, so --once loops and restarts do not repeat a CR or an alert.
   claimMark(runId, key) {
-    // Read first: a write bumps the state sequence, which the taijian reads as progress.
+    // Avoid a transaction for a mark already claimed.
     if (this.run(runId).relayMarks?.[key]) return false;
     return this.mutate(runId, run => {
       run.relayMarks ??= {};
@@ -2238,7 +2311,7 @@ export class Workflow {
   // only when something is stuck: Orca wakes the root for every message, so routine status would make it answer again.
   // Stuck: a matter awaiting the root that was already there at the previous check and nobody is working on, or open
   // items with nothing in flight and no state change since the previous check. The same stuck set is sent once.
-  // Delivery failures are reported, never retried.
+  // Retry failed deliveries at the regular interval with the same Orca request and body.
   remind(runId, { interval = 30, force = false } = {}) {
     const run = this.run(runId), items = Object.values(run.items), last = taijianChecks(runId, 1)[0] || null, now = Date.now();
     // Checked before taijian(), which inspects result files, so a relay round between checks stays cheap.
@@ -2251,22 +2324,36 @@ export class Workflow {
     const since = Object.fromEntries(reminder.attention.map(x => [x.key, last?.since?.[x.key] || reminder.at]));
     const stale = reminder.attention.filter(x => seen.has(x.key) && !x.busy);
     const waiting = waitingOnUser(run);
-    const idle = !!last && !reminder.inFlight && !reminder.attention.length && last.sequence === reminder.sequence && items.some(x => !x.done && !x.cancelled && !waiting.has(x.id));
+    const idle = !reminder.inFlight && !reminder.attention.length && last?.progress === reminder.progress && items.some(x => !x.done && !x.cancelled && !waiting.has(x.id));
     const minutes = at => Math.round((Date.parse(reminder.at) - Date.parse(at)) / 60_000);
     const stuck = [...stale.map(x => ({ key: x.key, text: x.text, since: since[x.key] })),
       ...(idle ? [{ key: 'idle', text: '沒有執行中的工作也沒有待處理事項，但仍有未完成項目，狀態自上次檢查後沒有變化', since: last.idleSince || last.at }] : [])];
     const digest = hash(stuck.map(x => x.key));
     const entry = { at: reminder.at, result: stuck.length ? 'stuck' : 'quiet', stuck: stuck.map(x => ({ ...x, minutes: minutes(x.since) })), keys: reminder.keys, since, sequence: reminder.sequence, digest, sent: false,
       ...(idle ? { idleSince: last.idleSince || last.at } : {}) };
-    if (!force && (!stuck.length || last?.result === 'stuck' && last.digest === digest)) { log(entry); return null; }
-    const body = [reminder.body, ...(stuck.length ? ['卡住（上次檢查至今沒有進展）：', ...stuck.map(x => `- ${x.text}（已 ${minutes(x.since)} 分鐘）`)] : [])].join('\n');
+    entry.progress = reminder.progress;
+    const repeated = !force && last?.result === 'stuck' && last.digest === digest;
+    const failed = repeated && last.delivered === false;
+    const attempts = failed ? last.attempts ?? 1 : 0;
+    if (!force && (!stuck.length || repeated && (!failed || attempts >= maxReminderAttempts))) {
+      log(failed ? { ...entry, attempts, delivered: false, exhausted: true } : entry);
+      return null;
+    }
+    const retry = failed && reminder.previous?.digest === digest && reminder.previous.retry;
+    const requestId = retry?.requestId ?? randomUUID();
+    const body = retry?.body ?? [reminder.body, ...(stuck.length ? ['卡住（上次檢查至今沒有進展）：', ...stuck.map(x => `- ${x.text}（已 ${minutes(x.since)} 分鐘）`)] : [])].join('\n');
     let delivery;
-    try { delivery = { delivered: true, ...this.runtime.remind(runId, body, randomUUID()) }; }
+    try { delivery = { delivered: true, ...this.runtime.remind(runId, body, requestId) }; }
     catch (error) { delivery = { delivered: false, error: error.message, code: error.code ?? null }; }
     // transaction() increments db.sequence after this callback, so the stored sequence is the value at rest.
     let sequence;
-    this.mutate(runId, (run, actor, db) => { sequence = db.sequence + 1; run.taijian = { at: reminder.at, keys: reminder.keys, sequence, digest, delivered: delivery.delivered }; }, { active: false });
-    log({ ...entry, sequence, sent: true, delivered: delivery.delivered });
+    const exhausted = !delivery.delivered && attempts + 1 >= maxReminderAttempts;
+    this.mutate(runId, (run, actor, db) => {
+      sequence = db.sequence + 1;
+      run.taijian = { at: reminder.at, keys: reminder.keys, sequence, progress: reminder.progress, digest, delivered: delivery.delivered,
+        ...(!delivery.delivered && !exhausted ? { retry: { requestId, body } } : {}) };
+    }, { active: false });
+    log({ ...entry, sequence, sent: true, delivered: delivery.delivered, attempts: attempts + 1, exhausted });
     const { previous, ...rest } = reminder;
     return { ...rest, body, stuck: entry.stuck, delivery };
   }
@@ -2356,7 +2443,7 @@ export class Workflow {
     // Orca refusing to stop a Dispatch it already failed because it is not active means nothing runs there: settle it
     // so the member counts as interrupted, instead of leaving it "running" with no way on.
     const inactive = stops.filter(x => !x.executionSettled && x.stop?.code === 'dispatch_inactive').map(x => x.operationId);
-    if (inactive.length) this.mutate(runId, run => { for (const id of inactive) { run.operations[id].state = 'settled'; run.operations[id].stopRequested = false; } }, { active: false });
+    if (inactive.length) this.mutate(runId, run => { for (const id of inactive) { markSettled(run.operations[id]); run.operations[id].stopRequested = false; } }, { active: false });
     return { dispatchId, operations: marked, stops, settled: stops.length > 0 && stops.every(x => x.executionSettled || inactive.includes(x.operationId)) };
   }
   // Messages whose recipient Orca still reports as starting after the readyBy it promised: nobody else looks again.
@@ -2427,9 +2514,11 @@ export class Workflow {
       const entry = { id: randomUUID(), actorId: actor.id, role, work: work || null, phase: executorPhase(role, data), data, state: 'queued',
         queuedAt: new Date().toISOString(), sequence: ++db.sequence, reason };
       run.queue.push(entry);
+      queueEvent(entry);
       return entry;
     });
-    const ahead = (this.run(runId).queue || []).filter(q => q.state === 'queued' && q.sequence < entry.sequence).length;
+    const run = this.run(runId);
+    const ahead = (run.queue || []).filter(q => q.state === 'queued' && !queuePaused(run, q) && q.sequence < entry.sequence).length;
     return { queued: true, queueId: entry.id, ahead, reason,
       next: `執行者名額已滿，此委派已排入佇列（前面 ${ahead} 筆）。名額保留給你時會收到通知，屆時執行 edict queue start ${entry.id} --run ${runId} --session <ID>；不要重送同一委派。` };
   }
@@ -2443,7 +2532,10 @@ export class Workflow {
       const op = Object.values(this.run(runId).operations).findLast(x => x.queueId === queueId);
       if (op?.state === 'refused' && op.effectsApplied === false) this.mutate(runId, run => {
         const saved = run.queue.find(q => q.id === queueId);
-        if (saved.state === 'started') Object.assign(saved, { state: 'offered', offeredAt: new Date().toISOString() });
+        if (saved.state === 'started') {
+          Object.assign(saved, { state: 'offered', offeredAt: new Date().toISOString() });
+          queueEvent(saved);
+        }
       }, { active: false });
       throw error;
     }
@@ -2455,6 +2547,7 @@ export class Workflow {
       if (!entry || !['queued', 'offered'].includes(entry.state)) fail('佇列中沒有等待中的此委派');
       if (actor.id !== 'root' && currentHolder(run, entry.actorId)?.id !== actor.id) fail('只有送出此委派的頭領或原對話可以取消');
       Object.assign(entry, { state: 'cancelled', cancelledAt: new Date().toISOString(), cancelledBy: actor.id });
+      queueEvent(entry);
       return entry;
     }, { active: false });
   }
@@ -2473,28 +2566,34 @@ export class Workflow {
       const dropped = [];
       for (const q of queue) {
         // A start whose result was unknown and later turned out refused gave its entry nothing: it waits again.
-        if (q.state === 'started' && Object.values(run.operations).findLast(x => x.queueId === q.id)?.state === 'refused') { Object.assign(q, { state: 'queued', order: ++db.sequence }); changed = true; }
+        if (q.state === 'started' && Object.values(run.operations).findLast(x => x.queueId === q.id)?.state === 'refused') { Object.assign(q, { state: 'queued', order: ++db.sequence }); changed = true; queueEvent(q); }
         if (!['queued', 'offered'].includes(q.state)) continue;
         const head = currentHolder(run, q.actorId), item = q.work ? run.items[q.work] : null;
+        const before = q.state;
         if (head && head.id !== q.actorId && !head.retired) { q.actorId = head.id; changed = true; }
         if (!head || head.retired || run.cancelled || item && (item.done || item.cancelled)) { Object.assign(q, { state: 'dropped', droppedAt: new Date(now).toISOString(), droppedReason: '頭領已停用、Run 已取消或工作已結案' }); changed = true; }
-        else if (q.state === 'offered' && !offerValid(q, now)) {
+        else if (q.state === 'offered' && queuePaused(run, q)) {
+          releaseOffer(q);
+          changed = true;
+        } else if (q.state === 'offered' && !offerValid(q, now)) {
           q.expiredOffers = (q.expiredOffers || 0) + 1; changed = true;
           if (q.expiredOffers >= MAX_EXPIRED) { Object.assign(q, { state: 'dropped', droppedAt: new Date(now).toISOString(), droppedReason: `連續 ${MAX_EXPIRED} 次保留名額未啟動` }); dropped.push({ id: q.id, actorId: q.actorId, role: q.role, work: q.work, phase: q.phase, dropped: q.droppedReason }); }
           else Object.assign(q, { state: 'queued', order: ++db.sequence });
         }
+        if (q.state !== before) queueEvent(q);
       }
       const active = capacityOperations(db, runId, evidence).active;
       const executors = new Set(active.filter(x => x.position === 'executor').map(x => x.memberId));
-      const reserved = Object.values(db.runs).flatMap(r => r.queue || []).filter(q => offerValid(q, now)).length;
+      const reserved = reservedSlots(db, now);
       let free = executorLimit(db) - executors.size - reserved;
       const working = work => active.filter(x => x.position === 'executor' && x.runId === runId && x.work === work).length;
       const rank = q => [q.expiredOffers ? 1 : 0, ['plan-review', 'verification'].includes(q.phase) ? 0 : q.phase === 'planning' ? 1 : 2, working(q.work), q.order ?? q.sequence];
       const order = (a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3]; };
       const chosen = [];
-      for (const q of queue.filter(q => q.state === 'queued' && !(run.members[q.actorId]?.swap && !run.members[q.actorId].swap.finishedAt)).sort(order)) {
+      for (const q of queue.filter(q => q.state === 'queued' && !queuePaused(run, q) && !(run.members[q.actorId]?.swap && !run.members[q.actorId].swap.finishedAt)).sort(order)) {
         if (free <= 0) break;
         q.state = 'offered'; q.offeredAt = new Date(now).toISOString(); free--; changed = true;
+        queueEvent(q);
         chosen.push({ id: q.id, actorId: q.actorId, role: q.role, work: q.work, phase: q.phase });
       }
       return { changed, chosen, dropped };
@@ -2641,7 +2740,7 @@ export class Workflow {
         else {
           op.stopAttempt.receipt = receipt;
           const state = receipt.worker?.state || receipt.state;
-          if (executionSettled({ ...receipt, ...receipt.worker, state })) { op.state = 'settled'; op.native = { ...op.native, state }; op.stopRequested = false; }
+          if (executionSettled({ ...receipt, ...receipt.worker, state })) { markSettled(op); op.native = { ...op.native, state }; op.stopRequested = false; }
         }
         return { operationId: op.id, stop: op.stopAttempt, executionSettled: op.state === 'settled' };
       });

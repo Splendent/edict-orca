@@ -36,8 +36,12 @@ export function bindRun(id) {
 export function stageEvent(type, op, message) {
   const row = profile(), pending = row?.pending;
   if (!pending || (op.runId && key(op.runId) !== row.run)) return;
-  pending.push({ at: Date.now(), type, role: Object.hasOwn(ROLES, op.role) ? op.role : undefined,
+  pending.push({ v: 2, at: Date.now(), type, role: Object.hasOwn(ROLES, op.role) ? op.role : undefined,
     position: ['head', 'executor'].includes(op.position) ? op.position : undefined,
+    phase: ['planning', 'plan-review', 'coordination', 'implementation', 'verification'].includes(op.phase) ? op.phase : undefined,
+    attempt: op.replaces ? 'retry' : ['replacement', 'continuation', 'start'].includes(op.operationKind) ? op.operationKind : undefined,
+    queue: key(op.queueId), question: key(op.questionId),
+    blocks: op.questionId && Array.isArray(op.blocks) ? [...new Set(op.blocks.map(key).filter(Boolean))] : undefined,
     work: key(op.work), operation: key(op.id), dispatch: key(op.dispatchId),
     message: key(message?.forwardOf || message?.id) });
 }
@@ -94,8 +98,109 @@ export function finishRound(ok) {
   }
 }
 
-export function report(home, run) {
-  const groups = new Map(), timeline = [], filter = key(run);
+// Merge overlapping wall-clock spans, including those belonging to different executors.
+function duration(spans) {
+  let end = -Infinity, total = 0;
+  for (const [a, b] of spans.slice().sort((x, y) => x[0] - y[0])) {
+    total += Math.max(0, b - Math.max(a, end));
+    end = Math.max(end, b);
+  }
+  return total;
+}
+
+function summarize(events, window) {
+  const legacy = events.filter(e => e.v !== 2).length;
+  const coverage = !events.length ? 'empty' : !legacy ? 'current' : legacy === events.length ? 'legacy' : 'mixed';
+  const active = [], waiting = [], phases = new Map(), reasons = new Map(), pending = new Map();
+  const executing = new Set();
+  const counts = { executorStarts: 0, retries: 0, continuations: 0, replacements: 0,
+    planReturns: 0, acceptanceReturns: 0, closureReturns: 0, queueDrops: 0, answers: 0, reopened: 0 };
+  let unmatched = 0;
+  function record(groups, all, label, a, b) {
+    const span = [a, b];
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(span);
+    all.push(span);
+  }
+  function close(id, at) {
+    const start = pending.get(id);
+    if (!start) { unmatched++; return; }
+    record(reasons, waiting, start.reason, start.at, at);
+    pending.delete(id);
+  }
+  for (const e of events) {
+    if (e.position === 'executor' && e.type === 'dispatch') {
+      executing.add(e.operation);
+      counts.executorStarts++;
+      if (e.attempt === 'retry') counts.retries++;
+      if (e.attempt === 'continuation') counts.continuations++;
+      if (e.attempt === 'replacement') counts.replacements++;
+    }
+    if (e.position === 'executor' && e.type === 'settled') {
+      executing.delete(e.operation);
+      if (e.observedMs === undefined) unmatched++;
+      else record(phases, active, e.phase || 'unknown', e.at - e.observedMs, e.at);
+    }
+    if (e.type === 'plan-approval-rejected') counts.planReturns++;
+    if (e.type === 'artifact-acceptance-rejected') counts.acceptanceReturns++;
+    if (e.type === 'closure-confirmation-rejected') counts.closureReturns++;
+    if (e.type === 'queue-dropped') counts.queueDrops++;
+    if (e.queue && ['queue-queued', 'queue-offered', 'queue-started', 'queue-cancelled', 'queue-dropped'].includes(e.type)) {
+      const id = 'queue:' + e.queue;
+      if (pending.has(id) || e.type !== 'queue-queued') close(id, e.at);
+      if (e.type === 'queue-queued') pending.set(id, { reason: 'inQueue', at: e.at });
+      if (e.type === 'queue-offered') pending.set(id, { reason: 'slotOffered', at: e.at });
+    }
+    if (e.type === 'question-asked' || e.type === 'question-reopened') {
+      if (e.type === 'question-reopened') counts.reopened++;
+      pending.set('question:' + e.question, { reason: 'answer', at: e.at });
+    }
+    if (e.type === 'question-answered') {
+      counts.answers++;
+      close('question:' + e.question, e.at);
+    }
+    const pause = 'pause:' + (e.work || 'run');
+    if (e.type === 'control-pause' && !pending.has(pause)) pending.set(pause, { reason: 'paused', at: e.at });
+    if (e.type === 'control-resume' || (e.type === 'control-cancel' && pending.has(pause))) close(pause, e.at);
+    if (e.type === 'forwarding' && e.queueMs !== undefined) record(reasons, waiting, 'forward', e.at - e.queueMs, e.at);
+  }
+  const totals = groups => Object.fromEntries([...groups].map(([name, spans]) => [name, duration(spans)]));
+  // A missing counter in an older capture is not evidence that nothing happened.
+  if (coverage !== 'current') {
+    for (const name of ['retries', 'continuations', 'replacements', 'queueDrops', 'answers', 'reopened']) {
+      if (!counts[name]) counts[name] = null;
+    }
+  }
+  const spans = [...active, ...waiting];
+  const executorMs = duration(active), coveredMs = duration(spans);
+  const unclassified = window && window[1] >= window[0] ? window[1] - window[0] -
+    duration(spans.map(([a, b]) => [Math.max(a, window[0]), Math.min(b, window[1])])) : null;
+  return { coverage, executorMs, phaseMs: totals(phases), waitMs: duration(waiting), waitByReasonMs: totals(reasons),
+    waitOutsideExecutorMs: coveredMs - executorMs, ...(window ? { unclassifiedMs: unclassified } : {}),
+    counts, unmatched: unmatched + pending.size + executing.size };
+}
+
+function workSummary(timeline) {
+  const groups = new Map();
+  for (const e of timeline) {
+    for (const work of e.work ? [e.work] : Array.isArray(e.blocks) ? e.blocks : []) {
+      if (!groups.has(work)) groups.set(work, []);
+      groups.get(work).push(e);
+    }
+  }
+  return [...groups].map(([work, events]) => {
+    const start = events.find(e => e.type === 'work-added')?.at;
+    const end = events.findLast(e => e.type === 'closure-confirmation-approved')?.at;
+    const plan = events.find(e => e.type === 'planned')?.at;
+    const approved = events.find(e => e.type === 'plan-approval-approved')?.at;
+    const between = (a, b) => b >= a ? b - a : null;
+    return { work, elapsedMs: between(start, end), toFirstPlanMs: between(start, plan),
+      toFirstApprovalMs: between(plan, approved), ...summarize(events, [start, end]) };
+  });
+}
+
+export function report(home, run, work) {
+  const groups = new Map(), timeline = [], filter = key(run), target = key(work);
   let skipped = 0;
   for (const file of files(path.join(home, 'performance'))) {
     for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
@@ -106,9 +211,11 @@ export function report(home, run) {
           !Array.isArray(row.events) || !row.events.every(e => Number.isFinite(e?.at)) ||
           !Array.isArray(row.orca) || !row.orca.every(c => Number.isFinite(c?.ms))) { skipped++; continue; }
       if (filter && row.run !== filter) continue;
+      const events = target ? row.events.filter(e => e.work === target || (Array.isArray(e.blocks) && e.blocks.includes(target))) : row.events;
+      if (target && !events.length) continue;
       if (!groups.has(row.command)) groups.set(row.command, []);
       groups.get(row.command).push(row);
-      if (filter) timeline.push(...row.events);
+      if (filter) timeline.push(...events);
     }
   }
   const commands = Array.from(groups, ([command, rows]) => {
@@ -136,5 +243,6 @@ export function report(home, run) {
     if (['dispatch', 'delivered'].includes(e.type) && sent.has(e.operation)) e.confirmationMs = e.at - sent.get(e.operation);
     if (e.type === 'settled' && dispatched.has(e.operation)) e.observedMs = e.at - dispatched.get(e.operation);
   }
-  return { commands, skipped, timeline };
+  const works = workSummary(timeline).filter(x => !target || x.work === target);
+  return { commands, skipped, summary: summarize(timeline), works, timeline };
 }
