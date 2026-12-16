@@ -19,7 +19,7 @@
 1. 下載 [已發布版本](https://github.com/Splendent/edict-orca/releases)，檢查原始碼並預覽安裝位置。
 
    ```sh
-   git clone --branch v0.4.0-beta.31 https://github.com/Splendent/edict-orca.git
+   git clone --branch v0.4.0-beta.32 https://github.com/Splendent/edict-orca.git
    cd edict-orca
    node scripts/install-local.mjs --dry-run
    ```
@@ -31,7 +31,7 @@
    node bin/edict.mjs --version
    ```
 
-   預期顯示 `edict-orca 0.4.0-beta.31`。請保留安裝目錄，技能連結會指向這裡。
+   預期顯示 `edict-orca 0.4.0-beta.32`。請保留安裝目錄，技能連結會指向這裡。
 
 3. 在 Orca 的 **Settings → Orchestration → Nested worker depth** 將代理層數設為至少 **3**。
 4. 在工作對話執行 `/edict init`（Codex 用 `$edict init`），依提示選擇代理與模型。
@@ -82,7 +82,7 @@ A4: 採用甲案
 | 停止新增派工，保留現有工作 | `/edict off` |
 | 更新共用安裝 | `/edict update` |
 
-看板顯示上次同步的狀態。太監（relay）定期檢查工作，遇到阻塞時提醒原對話。用終端機指令 `edict remind log` 查看檢查紀錄。
+狀態列（`board --brief`）顯示已登記的進度。若要確認交付後檔案是否又被修改，請用完整看板 `edict board`。太監（relay）定期檢查工作，遇到阻塞時提醒原對話。用終端機指令 `edict remind log` 查看檢查紀錄。
 
 ### 查看本機效能紀錄
 
