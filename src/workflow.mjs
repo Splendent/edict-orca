@@ -922,12 +922,13 @@ function viewDigest(file) {
   return digest;
 }
 
-function acceptanceBlockers(run, item) {
+function acceptanceBlockers(run, item, checkFiles) {
   if (item.done || item.cancelled || !item.result || !item.plan || item.result.generation !== item.generation) return [];
   const required = requiredOperations(run, item), blockers = [];
-  const deliveredAt = new Map(required.filter(x => x.result).flatMap(x => x.result.files.map(f => [f.file, Date.parse(x.result.at)])));
-  const changed = item.result.files.filter(x => viewDigest(x.file) !== x.digest).map(x => x.file);
+  // The polling status bar reports recorded progress without rehashing deliveries.
+  const changed = checkFiles ? item.result.files.filter(x => viewDigest(x.file) !== x.digest).map(x => x.file) : [];
   if (changed.length) {
+    const deliveredAt = new Map(required.filter(x => x.result).flatMap(x => x.result.files.map(f => [f.file, Date.parse(x.result.at)])));
     const since = Math.min(...changed.map(file => deliveredAt.get(file) ?? 0));
     const by = [...new Set(Object.values(run.operations).filter(x => x.work !== item.id && x.result && Date.parse(x.result.at) > since && x.result.files?.some(f => changed.includes(f.file))).map(x => x.work))];
     blockers.push({ kind: 'changed-files', files: changed, by });
@@ -2746,8 +2747,8 @@ export class Workflow {
       });
     });
   }
-  view(run) {
-    const items = Object.values(run.items).map(item => { const blockers = acceptanceBlockers(run, item); return { ...item,
+  view(run, { checkFiles = true } = {}) {
+    const items = Object.values(run.items).map(item => { const blockers = acceptanceBlockers(run, item, checkFiles); return { ...item,
       // A result that can never pass acceptance as it stands is Blocked, with the reason, rather than awaiting review.
       // A cancelled generation is closed like Done: nothing waits on it, so it is not shown as Blocked.
       status: item.done ? 'Done' : item.cancelled ? 'Cancelled' : item.paused || run.paused || run.cancelled || blockers.length ? 'Blocked' : item.plan && !approval(run, item) ? 'Review' : implementing(run, item).length ? 'WIP' : item.result ? 'Review' : outstanding(run, item).length ? 'WIP' : 'Todo',
@@ -2789,12 +2790,12 @@ export class Workflow {
 }
 
 // Read-only data for the text status board. Like status, it reads stored state and makes no native call.
-export function workflowBoard(session, runId) {
+export function workflowBoard(session, runId, { brief = false } = {}) {
   const db = readDb(), views = new Workflow(session, null);
   const runs = Object.values(db.runs).filter(x => x.session === session && (runId ? x.id === runId : !x.archived));
   if (runId && !runs.length) fail('Run 不屬於本對話');
   return runs.map(run => {
-    const view = views.view(run);
+    const view = views.view(run, { checkFiles: !brief });
     // hierarchy reports the operation bound to a member's current Dispatch; a later continuation that is still
     // submitted or unknown has none, so carry every outstanding state for the board to keep that member visible.
     const open = outstanding(run);

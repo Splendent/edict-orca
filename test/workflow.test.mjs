@@ -2399,6 +2399,9 @@ test('the board detects a same-size rewrite with the original old modification t
   const status = () => f.w.show('run-test').items.find(x => x.id === 'W-001').status;
   assert.equal(status(), 'Review');
   write('other');
+  const boardStatus = options => workflowBoard(f.w.session, 'run-test', options)[0].items.find(x => x.id === 'W-001').status;
+  assert.equal(boardStatus({ brief: true }), 'Review');
+  assert.equal(boardStatus(), 'Blocked');
   assert.equal(status(), 'Blocked');
   write('first');
   assert.equal(status(), 'Review');
