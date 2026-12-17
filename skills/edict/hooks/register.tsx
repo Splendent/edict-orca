@@ -230,7 +230,16 @@ export const register: Register = (on, options) => {
                 {page < pages && <Button key="next" plain hotkey="n" label="下一頁" onPress={async () => { await refresh($, page + 1) }}><Text>下一頁</Text></Button>}
               </Box>
             )}
-            {questionLines(now).map(line => <Text wrap="wrap">{line}</Text>)}
+            {questionLines(now).map((line, index) => {
+              if (line.startsWith('方案檔：')) return <Text dimColor wrap="wrap">{line}</Text>
+              const [title, ...body] = line.split(/\r?\n/)
+              return (
+                <Box flexDirection="column" marginTop={index ? 1 : 0}>
+                  <Text bold color="cyan" wrap="wrap">{title}</Text>
+                  {body.length > 0 && <Text wrap="wrap">{body.join('\n')}</Text>}
+                </Box>
+              )
+            })}
           </Box>
         )}
         {open === 'open' && now.open.map(item => (
