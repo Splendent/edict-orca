@@ -14,7 +14,9 @@ const orcaUnavailable = error => error?.nativeFailure === true || UNREACHABLE_CO
 // Each round: settle natively ended operations, forward owner-required messages, check in-flight Dispatches for
 // stalls, then let the 太監 remind the root when its interval has elapsed. A round in which Orca cannot be reached (for example spawnSync orca ENOENT after an Orca restart) is logged
 // and polling continues; a forward already attempted is never resent.
-export async function runRelay(workflow, runId, { once = false, interval = 30, remindInterval = 30, log, unstick = true, output = row => console.log(JSON.stringify(row)), signal, stamp, restart } = {}) {
+import { startReviewServer } from './review-server.mjs';
+export async function runRelay(workflow, runId, { review = false, once = false, interval = 30, remindInterval = 30, log, unstick = true, output = row => console.log(JSON.stringify(row)), signal, stamp, restart } = {}) {
+  let closeReview;
   interval = Number(interval); remindInterval = Number(remindInterval);
   if (!Number.isFinite(interval) || interval <= 0 || interval * 1000 > 2147483647) throw new Error('--interval 必須是正數秒，且不超過 2147483.647');
   if (!Number.isFinite(remindInterval) || remindInterval < 0) throw new Error('--remind-interval 必須是 0（停用）或正數分鐘');
@@ -83,6 +85,10 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
     if (workflow.run(runId).archived) throw new Error('此 Run 已封存，不能執行 relay');
     if (!workflow.runtime.identity(runId).owner) throw new Error('只有原對話 owner 可以執行 relay');
     const epoch = coordinatorEpoch(workflow.run(runId));
+    if (review && !once) {
+      try { closeReview = await startReviewServer(workflow, runId, epoch); }
+      catch (error) { emit({ type: 'review-error', error: message(error) }); }
+    }
     // A polling relay outlives `edict update`; when the installed code changes it hands over to a fresh process.
     const loaded = !once && stamp && restart ? stamp() : null;
     if (log) fd = fs.openSync(log, 'a', 0o600);
@@ -91,7 +97,12 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       failedThisRound = roundBroken = false;
       if (controller.signal.aborted) break;
       try {
-        if (workflow.run(runId).archived || !workflow.runtime.identity(runId).owner) { emit({ type: 'stopped', note: 'Run 已封存或本對話不再是 owner；relay 結束' }); break; }
+        const snapshot = workflow.run(runId);
+        if (snapshot.archived || !workflow.runtime.identity(runId).owner) { emit({ type: 'stopped', note: 'Run 已封存或本對話不再是 owner；relay 結束' }); break; }
+        if (snapshot.feedback?.some(event => !event.sentAt)) {
+          try { workflow.notifyFeedback(runId, epoch); }
+          catch (error) { roundError('review-notify', error); }
+        }
       } catch (error) { if (lostRun(error)) break; if (!orcaUnavailable(error)) throw error; }
       try {
         const settled = workflow.settle(runId, { onlyChanges: true });
@@ -260,6 +271,7 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
     } while (!controller.signal.aborted);
     return manualRequired || roundFailed ? 1 : 0;
   } finally {
+    closeReview?.();
     if (fd !== undefined) fs.closeSync(fd);
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);

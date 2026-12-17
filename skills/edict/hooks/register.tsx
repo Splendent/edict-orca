@@ -35,9 +35,11 @@ async function coordinator($: EngineInterface, session: string, request?: string
   return ran.stdout.trim()
 }
 
-async function edict($: EngineInterface, args: string[]) {
+async function edict($: EngineInterface, args: string[], incoming?: string) {
   const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT ?? ''
-  const ran = await $.process.run(['node', `${root}/scripts/edict.mjs`, ...args], { env: edictHome ? { EDICT_HOME: edictHome } : {} })
+  const env: Record<string, string> = edictHome ? { EDICT_HOME: edictHome } : {}
+  if (incoming) env.EDICT_INCOMING_TEXT = incoming.length > 8000 ? incoming.slice(0, 8000) + '…（已截短）' : incoming
+  const ran = await $.process.run(['node', `${root}/scripts/edict.mjs`, ...args], { env })
   if (ran.exitCode !== 0) throw new Error((ran.stderr || ran.stdout).trim() || `exit ${ran.exitCode}`)
   return ran.stdout
 }
@@ -103,12 +105,16 @@ async function userSpoke($: EngineInterface, text: string): Promise<{ toasts: st
   if (!state?.owner) return said
   startPolling($)
   const run = ['--session', session, '--run', state.runId]
-  const now = JSON.parse(await edict($, ['remind', 'list', ...run]))
+  const answer = /^[Aa]\d+[:：]/.test(text.trim())
+  const now = answer || !text.trim()
+    ? JSON.parse(await edict($, ['remind', 'list', ...run]))
+    : JSON.parse(await edict($, ['remind', 'receive', ...run], text))
+  if (now?.id) said.notes.push(`[edict] 已收件 ${now.id}，共 ${now.pending} 則待核對。部分處理用 remind link，整則都有去向才用 remind resolve。以 remind requests 查漏。`)
   if (now.resting && JSON.parse(await edict($, ['remind', 'back', ...run])).released) {
     said.toasts.push('已解除 Edict 休息模式')
     said.notes.push(`[edict] 使用者傳了訊息，已自動執行 edict remind back（Run ${state.runId}）：休息模式已解除，不必再執行。回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理這則訊息。`)
   }
-  if (/^[Aa]\d+[:：]/.test(text.trim())) {
+  if (answer) {
     try {
       const answered = JSON.parse(await edict($, ['remind', 'answer', ...run, '--user-quote', text.trim()]))
       const next = answered.next
@@ -131,7 +137,7 @@ export const register: Register = (on, options) => {
     let said = { toasts: [] as string[], notes: [] as string[] }
     try { said = await userSpoke($, e.text) } catch (err) { $.ui.toast(`edict：${(err as Error).message}`) }
     if (!said.notes.length) return next(e)
-    $.ui.toast(said.toasts.join('；'))
+    if (said.toasts.length) $.ui.toast(said.toasts.join('；'))
     void refresh($)
     return next({ ...e, context: [...(e.context ?? []), ...said.notes] })
   })
@@ -211,6 +217,7 @@ export const register: Register = (on, options) => {
           ? <Text color="yellow" bold wrap="truncate-end">等你回答（{now.questionLabel && `${now.questionLabel}，`}{now.questionAge}提出）</Text>
           : <Text wrap="truncate-end">太子：{now.root}</Text>}
         {now.error && <Text color="red" wrap="truncate-end">{now.error}</Text>}
+        {!!now.requestCount && <Text dimColor>待太子核對 {now.requestCount} 則訊息</Text>}
         <Box flexDirection="row" gap={3}>
           {now.question && (
             <Button key="question" plain hotkey="q" label="問題" onPress={() => toggle('question')}>

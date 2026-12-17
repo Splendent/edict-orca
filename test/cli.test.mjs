@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { ROOT, defaults, validateConfig, dispatchArgs, orcaCommand, DOCTOR_INTERFACES } from '../src/cli.mjs';
 import { ROLES, TAIZI_DUTY, workerSpec } from '../src/roles.mjs';
@@ -55,7 +56,7 @@ function workspace(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-test-'));
   const dir = path.join(root, 'project'); fs.mkdirSync(dir);
   homes.set(dir, path.join(root, 'state'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   return dir;
 }
 function run(dir, args, extra = {}) {
@@ -128,6 +129,7 @@ if(args.includes('--help')) {
 }
 else if(args[0]==='status') console.log(JSON.stringify({ok:true,result:{runtime:{state:'ready',reachable:${ready},appVersion:'test'}}}));
 else if(args[1]==='run-create'||args[1]==='run-current') console.log(JSON.stringify({ok:true,result:{run:{id:'fake-run',coordinator_handle:'fake-root'}}}));
+else if(args[1]==='send' && args.includes('Edict 審查回覆')) console.log(JSON.stringify({ok:true,result:{messageId:'review-test'}}));
 else {
  if(process.env.LOCK_SESSION) {
   const {createHash}=await import('node:crypto'),os=await import('node:os');
@@ -140,17 +142,36 @@ else {
 `);
   fs.chmodSync(file, 0o755);
   const log = path.join(dir, 'calls.jsonl');
-  return { env: { ORCA_CLI_COMMAND: file, CALL_LOG: log, ORCA_TEST_IDENTITY: 'original-pane' }, log };
+  // Windows cannot execute a shebang script. Preload the fixture only in the fake Orca child.
+  const env = { ORCA_CLI_COMMAND: file, CALL_LOG: log, ORCA_TEST_IDENTITY: 'original-pane' };
+  if (process.platform === 'win32') {
+    const bootstrap = `import path from 'node:path';
+      if (['agent','worktree','orchestration','status'].includes(path.basename(process.argv[1] || ''))) {
+        process.argv[1] = path.basename(process.argv[1]);
+        process.argv.splice(1,0,'fake-orca');
+        await import(${JSON.stringify(pathToFileURL(file).href)});
+        process.exit(process.exitCode || 0);
+      }`;
+    env.ORCA_CLI_COMMAND = process.execPath;
+    env.NODE_OPTIONS = '--import=data:text/javascript;base64,' + Buffer.from(bootstrap).toString('base64');
+  }
+  return { env, log };
+}
+
+function relayWorkspace(t) {
+  let pid;
+  t.after(() => { if (pid) try { process.kill(pid); } catch {} });
+  return { dir:setup(t), track: relay => { if (relay.started) pid = relay.pid; } };
 }
 
 test('run open starts one background relay for the owner, and later commands or a manual relay do not start a second', t => {
-  const dir = setup(t);
+  const {dir,track} = relayWorkspace(t);
   const runtime = fakeOrca(t, dir);
   const env = { ...runtime.env, EDICT_AUTO_RELAY: '' };
   const opened = run(dir, ['run', 'open', '--objective', 'Relay task'], { env });
   assert.equal(opened.status, 0, opened.stderr);
   const relay = JSON.parse(opened.stdout).relay;
-  t.after(() => { try { process.kill(relay.pid); } catch {} });
+  track(relay);
   assert.equal(relay.started, true);
   const heartbeat = path.join(homes.get(dir), 'relay', 'fake-run.json');
   assert.equal(JSON.parse(fs.readFileSync(heartbeat, 'utf8')).pid, relay.pid);
@@ -161,7 +182,39 @@ test('run open starts one background relay for the owner, and later commands or 
   assert.match(manual.stderr, /relay 已在執行/);
 });
 
-test('authorized team creation delivers literal stdin, argv, identity and cwd', t => {
+test('review web CLI links the owner board and accepts a revised item over stdin', async t => {
+  const {dir,track} = relayWorkspace(t), runtime = fakeOrca(t, dir);
+  const env = { ...runtime.env, EDICT_AUTO_RELAY: '' };
+  const opened = run(dir,['run','open','--objective','Review'],{env});
+  assert.equal(opened.status,0,opened.stderr);
+  const relay = JSON.parse(opened.stdout).relay;
+  track(relay);
+  const invoke = (args,spec) => {
+    const result = run(dir,[...args,'--run','fake-run',...(spec?['--spec-file','-']:[])],{env,input:JSON.stringify(spec)});
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  invoke(['remind','ask','--text','Review'],{kind:'report',items:[{title:'Check'}]});
+  const url = new URL(invoke(['remind','web']).url);
+  assert.ok(invoke(['board','--brief'])[0].questionLines.some(line=>line.includes(url.href)));
+  const headers = {authorization:'Bearer '+url.hash.slice(1)};
+  const read = async () => (await (await fetch(url.origin+'/state',{headers})).json()).questions[0];
+  assert.equal((await read()).kind,'report');
+  invoke(['remind','reply','--id','Q1','--text','Reply'],{item:1,content:'revised'});
+  const revised = await read();
+  assert.equal(revised.items[0].content,'revised');
+  const result = await fetch(url.origin+'/feedback',{method:'POST',
+    headers:{...headers,origin:url.origin,'content-type':'application/json'},
+    body:JSON.stringify({number:1, revision:revised.revision, changes:[{index:0,action:'提問',text:'Why?'}]})});
+  assert.deepEqual(await result.json(),{saved:true,notified:true});
+  assert.equal(invoke(['remind','list']).userQuestion.parts[0].waiting,'回覆');
+  const calls = fs.readFileSync(runtime.log,'utf8').trim().split('\n').map(JSON.parse);
+  const notice = calls.find(call=>call.args.includes('Edict 審查回覆')).args;
+  assert.equal(notice[notice.indexOf('--to')+1],'run:fake-run');
+  assert.match(notice[notice.indexOf('--body')+1],/Q1.*\n.*Why\?/);
+});
+
+test('head bootstrap keeps arbitrary tasks out of stdin and preserves argv, identity and cwd', t => {
   const dir = setup(t);
   const runtime = fakeOrca(t, dir);
   run(dir, ['config', 'set', 'zhongshu', '--agent', 'claude', '--model', 'model with spaces']);
@@ -173,23 +226,26 @@ test('authorized team creation delivers literal stdin, argv, identity and cwd', 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].identity, 'original-pane');
   assert.equal(fs.realpathSync(calls[0].cwd), fs.realpathSync(dir));
-  assert.ok(calls[0].body.includes(task));
+  assert.match(calls[0].body,/空頭領待命，等待正式交接/);
+  assert.ok(!calls[0].body.includes(task));
   assert.match(calls[0].body,/下屬仍在工作時頭領不能宣告整項完成/);
   assert.equal(calls[0].args[calls[0].args.indexOf('--model') + 1], 'model with spaces');
   assert.equal(fs.existsSync(path.join(dir, 'MUST_NOT_EXIST')), false);
 });
 
 test('native adapter preserves child-worktree selectors and names as literal argv', t => {
+  const task = 'Quote " \' `touch MUST_NOT_EXIST` $(touch MUST_NOT_EXIST)\nSecond line';
   const dir = setup(t);
   const runtime = fakeOrca(t, dir);
   for (const name of [undefined, 'child-bingbu']) {
-    const script = `import {NativeRuntime} from ${JSON.stringify(new URL('../src/native.mjs',import.meta.url).href)};new NativeRuntime().start('fake-run',{agent:'codex',model:null,effort:null},'Literal task',{worktree:'new-child',title:'child',name:${JSON.stringify(name)}},'request-child');`;
+    const script = `import {NativeRuntime} from ${JSON.stringify(new URL('../src/native.mjs',import.meta.url).href)};new NativeRuntime().start('fake-run',{agent:'codex',model:null,effort:null},${JSON.stringify(task)},{worktree:'new-child',title:'child',name:${JSON.stringify(name)}},'request-child');`;
     const result = spawnSync(process.execPath,['--input-type=module','-e',script],{cwd:dir,encoding:'utf8',env:{...process.env,...runtime.env}});
     assert.equal(result.status, 0, result.stderr);
   }
   const calls = fs.readFileSync(runtime.log, 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(calls.length, 2);
   for (const call of calls) {
+    assert.equal(call.body, task);
     assert.equal(call.args[call.args.indexOf('--worktree') + 1], 'new-child');
     assert.equal(call.args.includes('--repo'), false);
     assert.equal(call.args.includes('new-top-level'), false);

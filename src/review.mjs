@@ -1,0 +1,110 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const types = { '.md':'text/plain', '.txt':'text/plain', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.png':'image/png', '.webp':'image/webp', '.gif':'image/gif', '.mp4':'video/mp4', '.webm':'video/webm', '.pdf':'application/pdf' };
+export const pendingQuestions = run => [run.userQuestion, ...(run.laterQuestions || [])].filter(Boolean);
+export const version = q => q.revision || q.at;
+const required = (ok, msg) => { if (!ok) throw new Error(msg); };
+const nonempty = x => typeof x === 'string' && x.trim();
+export const actions = {
+  question: ['回答','提問','要求修改','不採用','暫緩'],
+  report: ['提問','要求補充','結束研究','暫緩'],
+  proposal: ['採用','提問','要求修改','不採用','暫緩'],
+  artifact: ['驗收通過','提問','退回重做','不採用','暫緩'],
+  git: ['甲','乙','提問','暫緩']
+};
+const open = new Set(['提問','要求修改','要求補充','退回重做','暫緩']);
+function attachment(file) {
+  const type = types[path.extname(file).toLowerCase()];
+  if (!type) return null;
+  const real = fs.realpathSync(file), stat = fs.statSync(real);
+  if (!stat.isFile()) return null;
+  return { file:real, name:path.basename(file), type, size:stat.size, modified:stat.mtimeMs };
+}
+export function currentFile(a) {
+  const now = attachment(a.file);
+  return now?.file === a.file && now.size === a.size && now.modified === a.modified;
+}
+function files(paths) {
+  required(Array.isArray(paths) && paths.length <= 20 && paths.every(nonempty), '附件需為最多 20 個檔案路徑');
+  return paths.map(file => {
+    const a = attachment(file);
+    required(a, '附件只支援文字、Markdown、PDF、圖片、GIF、MP4 或 WebM');
+    return a;
+  });
+}
+export function setupReview(q, spec = {}) {
+  const kind = spec.kind ?? 'question';
+  required(Object.hasOwn(actions, kind) && kind !== 'git', '不支援此審查類型');
+  const rows = spec.items ?? [{ title:q.question }];
+  required(Array.isArray(rows) && rows.length && rows.length <= 500, '審查需有 1 至 500 項');
+  q.kind = kind;
+  q.revision = randomUUID();
+  q.parts = rows.map((row,i) => {
+    required(nonempty(row?.title) && typeof (row.content ?? '') === 'string', '每項需有標題，內容需為文字');
+    return { title:row.title, content:row.content ?? '', files:files(row.files ?? []), version:1, log:[] };
+  });
+  if (q.file) {
+    const file = attachment(q.file);
+    if (file) q.attachment = file;
+  }
+}
+export function parts(q) {
+  return q.parts ?? [{ title:q.question, content:'', files:[], version:1, log:[] }];
+}
+export function applyFeedback(run, q, request) {
+  const { changes, revision } = request;
+  required(revision === version(q), '題目已更新，請重新載入');
+  required(Array.isArray(changes) && changes.length > 0 && changes.length <= parts(q).length, '請選擇要送出的項目');
+  q.parts ??= parts(q);
+  const seen = new Set(), kind = q.gitJob ? 'git' : q.kind || 'question';
+  const at = new Date().toISOString(), lines = [];
+  for (const { index, action, text = '' } of changes) {
+    const row = q.parts[index];
+    required(Number.isInteger(index) && row && !row.decision && !seen.has(index), '項目不存在、已決定或重複');
+    seen.add(index);
+    required(actions[kind].includes(action) && typeof text === 'string' && text.length <= 16000, '無效的動作或內容過長');
+    if (['回答','提問','要求修改','要求補充','退回重做'].includes(action)) required(nonempty(text), '請填寫回覆內容');
+    if (!open.has(action)) {
+      required(!q.gitJob || !text.trim(), 'Git 決定只能選甲或乙，有疑問請選提問');
+      required(!row.waiting, '尚待回覆或修訂，不能直接放行');
+      required([...(q.attachment ? [q.attachment] : []), ...row.files].every(currentFile), '附件已變更，請先更新送審版本');
+      row.decision = action === '回答' ? text.trim() : action + (text.trim() ? '：' + text.trim() : '');
+    } else if (action !== '暫緩') {
+      if (row.waiting !== '修訂') row.waiting = action === '提問' ? '回覆' : '修訂';
+    }
+    row.log.push({ action, text:text.trim(), version:row.version, at });
+    lines.push('第 ' + (index+1) + ' 項 v' + row.version + ' ' + action + (text.trim() ? '：' + text.trim() : ''));
+  }
+  q.revision = randomUUID();
+  const complete = q.parts.every(row => row.decision);
+  const entry = { id:randomUUID(), number:q.number || 1, at, lines, complete };
+  (run.feedback ??= []).push(entry);
+  if (!complete) return {entry};
+  const answer = q.gitJob ? changes[0].action : q.parts.length === 1 ? q.parts[0].decision :
+    q.parts.map((r,i) => (i+1) + '. ' + r.title + '：' + r.decision).join('\n');
+  return { entry, answer };
+}
+export function replyReview(q, body, spec = {}) {
+  q.parts ??= parts(q);
+  const item = spec.item ?? (q.parts.length === 1 ? 1 : null);
+  const row = q.parts[item-1];
+  required(Number.isInteger(item) && row && nonempty(body), '請指定項次 item（從 1 開始）及回覆');
+  required(!q.gitJob || spec.content === undefined && spec.files === undefined, 'Git 清單不可由回覆改寫');
+  if (spec.content !== undefined || spec.files !== undefined) {
+    required(spec.content === undefined || typeof spec.content === 'string', '內容需為文字');
+    row.log.push({ action:'舊版', text:row.content, version:row.version, at:new Date().toISOString() });
+    if (spec.content !== undefined) row.content = spec.content;
+    if (spec.files !== undefined) row.files = files(spec.files);
+    if (q.attachment && !currentFile(q.attachment)) {
+      required(q.parts.length === 1, '共用附件變更請另開新版審查');
+      q.attachment = files([q.file])[0];
+    }
+    row.version++;
+    delete row.decision;
+    delete row.waiting;
+  } else if (row.waiting === '回覆') delete row.waiting;
+  row.log.push({ action:'代理回覆', text:body, version:row.version, at:new Date().toISOString() });
+  q.revision = randomUUID();
+}

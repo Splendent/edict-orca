@@ -20,11 +20,18 @@ Codex 需要兩項設定。MCP 讓 Codex 呼叫協調工具，PreToolUse 在工�
    env_vars = ["EDICT_HOME", "CODEX_HOME", "ORCA_CLI_COMMAND", "ORCA_TERMINAL_HANDLE", "ORCA_WORKSPACE_ID", "ORCA_WORKTREE_ID", "ORCA_PANE_KEY", "ORCA_TAB_ID", "ORCA_USER_DATA_PATH", "ORCA_RUNTIME_SOURCE_ID", "ORCA_RUNTIME_SOURCE_INCARNATION", "ORCA_RUNTIME_SOURCE_PROFILE_PATH"]
    ```
 
-3. 將下列項目併入同目錄的 `hooks.json`。已有 `PreToolUse` 時只追加陣列中的項目。
+3. 將下列項目併入同目錄的 `hooks.json`。已有同名事件時只追加陣列中的項目。`UserPromptSubmit` 負責收件，`PreToolUse` 負責檢查工具權限。
 
    ```json
    {
      "hooks": {
+       "UserPromptSubmit": [
+         {
+           "hooks": [
+             { "type": "command", "command": "node \"C:/Edict/scripts/codex-coordinator.mjs\" receive" }
+           ]
+         }
+       ],
        "PreToolUse": [
          {
            "matcher": ".*",

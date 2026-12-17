@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+import { setupReview, pendingQuestions, applyFeedback, replyReview } from './review.mjs';
 import path from 'node:path';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { home, readSession, requireActive, atomicJSON, writeSession, readJSON } from './session.mjs';
 import { ROLES, HANLIN_WRITE_LIMIT, HANLIN_HEAD_LIMIT, workerSpec } from './roles.mjs';
@@ -333,7 +335,7 @@ function applyNativeReceipt(db, event) {
         op.receiptHistory?.some(x => x.digest === hash(event.receipt))) return true;
     if (event.root) { op.root = event.root; op.physicalReads = event.physicalReads; op.physicalWrites = event.physicalWrites; }
     if (event.rootError) op.rootError = event.rootError;
-    finalizeReceipt(run, op.id, event.receipt);
+    finalizeReceipt(db, run, op.id, event.receipt);
   } else if (['submitted', 'unknown', 'owner-required', 'refused'].includes(op.state)) {
     const error = event.error, record = run.messages.find(x => x.id === op.id);
     const ownerRequired = event.kind === 'message' && !record?.forwardOf && ownerRelayRequired(error);
@@ -560,6 +562,146 @@ function reviewStep(run, item) {
 const ACCEPTERS = ['xingbu', 'menxia'];
 const acceptedByXingbu = item => (item.plan?.acceptanceBy || 'xingbu') === 'xingbu';
 function designOnly(item) { return !item.writes.length && !item.result; }
+
+function enqueueQuestion(run, db, actorId, body, file, blocks) {
+  const at = new Date().toISOString();
+  const later = run.laterQuestions || [];
+  const last = later.at(-1) || run.userQuestion;
+  if (!last && run.answeredQuestions?.length) {
+    (run.reviewArchive ??= []).push(...run.answeredQuestions);
+    run.answeredQuestions = [];
+  } else if (!last) run.answeredQuestions = [];
+  // Older Runs reset numbers per set but recorded each registration in history.
+  run.lastQuestionNumber ??= questionSerial(run);
+  const number = ++run.lastQuestionNumber;
+  const position = (run.answeredQuestions?.length || 0) + later.length + (last ? 2 : 1);
+  const entry = { at, question: body, file: file ? path.resolve(file) : null, number, blocks };
+  if (run.userQuestion) run.laterQuestions = [...later, entry]; else run.userQuestion = entry;
+  run.history.push({ action: 'user-question', number, sequence: ++db.sequence, actor: actorId, at });
+  stageEvent('question-asked', { questionId: String(number), blocks });
+  return { userQuestion: entry, position, total: position };
+}
+
+class GitReadError extends Error {}
+function readGit(root, args, input) {
+  const result = spawnSync('git', ['--no-optional-locks', '-C', root, ...args], {
+    input, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 10000
+  });
+  if (result.status === 1 && args[0] === 'check-ignore') return '';
+  if (result.error || result.status !== 0) {
+    throw new GitReadError('無法查證交付的 Git 版本：' + (result.error?.message || result.stderr.trim() || args[0]));
+  }
+  return result.stdout;
+}
+
+function nextWorkId(run) {
+  let n = Object.keys(run.items).length + 1;
+  while (run.items['W-' + String(n).padStart(3, '0')]) n++;
+  return 'W-' + String(n).padStart(3, '0');
+}
+
+function queueCommit(run, db, job) {
+  const id = nextWorkId(run);
+  const title = '工部提交 ' + job.source + ' 的核准檔案';
+  const requirement = '只在 gitJob.root 提交 gitJob.files 列出的版本。不可夾帶其他變更、推送或合併。工部以 work result 回報 commit 完整雜湊及操作成果目錄內的證據。';
+  run.items[id] = { id, title, requirement, createdBy: 'root', generation: 1, revision: 0,
+    reads: ['*'], extraReads: [], writes: [], resources: [job.resource], gitJob: job,
+    acceptance: ['Git commit 僅包含核准的交付檔案，版本相符'], paused: false, cancelled: false,
+    done: false, plan: null, result: null, authors: [] };
+  run.history.push({ action: 'git-queued', work: id, source: job.source, sequence: ++db.sequence, at: new Date().toISOString() });
+  stageEvent('work-added', { work: id, role: 'gongbu' });
+  return id;
+}
+
+function verifyCommit(job, commit) {
+  if (typeof commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) fail('工部須提供完整 commit 雜湊');
+  const git = (...args) => readGit(job.root, args);
+  git('merge-base', '--is-ancestor', commit, 'HEAD');
+  const paths = job.files.map(row => path.relative(job.root, row.file).split(path.sep).join('/'));
+  const changed = new Set(git('diff-tree', '--root', '--no-commit-id', '--no-renames', '-r', '-z', '--name-only', commit).split('\0').filter(Boolean));
+  if (changed.size !== paths.length || paths.some(name => !changed.has(name))) fail('commit 的檔案與核准清單不符');
+  const different = new Set(git('diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', commit, '--').split('\0'));
+  if (paths.some(name => different.has(name)) || !validEvidence(job.files)) fail('commit 與核准版本不符');
+  return commit;
+}
+
+function trackDelivery(run, db, actor, item, exclusions = []) {
+  try {
+    const git = deliveryGit(run, db, actor, item, exclusions);
+    if (git.links.length) item.gitLinks = git.links;
+    delete item.gitRetry;
+    return git;
+  } catch (error) {
+    if (!(error instanceof GitReadError)) throw error;
+    // Keep the accepted version even if Git is temporarily unavailable.
+    item.gitRetry = { exclusions, files: item.result?.files || item.gitRetry.files, after: item.gitRetry ? Date.now() + 60000 : 0 };
+    return { pending: true, error: error.message };
+  }
+}
+
+function deliveryGit(run, db, actor, item, exclusions) {
+  const files = item.result?.files || item.gitRetry.files, jobs = [], links = [];
+  const byPath = new Map(files.map(row => [row.file, row]));
+  const roots = new Map(), groups = new Map(), snapshots = [];
+  function repository(dir) {
+    if (!roots.has(dir)) {
+      const parent = path.dirname(dir);
+      roots.set(dir, fs.existsSync(path.join(dir, '.git')) ? dir : parent === dir ? null : repository(parent));
+    }
+    return roots.get(dir);
+  }
+  const artifacts = path.join(home(), 'artifacts') + path.sep;
+  for (const { file } of files) {
+    if (file.startsWith(artifacts)) continue;
+    const root = repository(path.dirname(file));
+    if (!root) continue;
+    if (!groups.has(root)) groups.set(root, new Map());
+    groups.get(root).set(path.relative(root, file).split(path.sep).join('/'), file);
+  }
+  if (!Array.isArray(exclusions)) fail('gitExclusions 必須是陣列');
+  const exempt = new Map(), authorizedFiles = new Set(item.commitFiles || []);
+  for (const row of exclusions) {
+    if (!['rejected-research', 'temporary-evidence'].includes(row?.kind) || !row.reason?.trim() || exempt.has(row.file)) fail('Git 例外需逐檔說明未採用研究或暫存證據的原因');
+    if (authorizedFiles.has(path.relative(run.project, row.file).split(path.sep).join('/'))) fail('已授權提交的檔案不可列為 Git 例外');
+    exempt.set(row.file, row);
+  }
+  for (const [root, paths] of groups) {
+    const git = (args, input) => readGit(root, args, input);
+    const tracked = new Set(git(['ls-files', '-z']).split('\0'));
+    const dirty = new Set(git(['status', '--porcelain=v1', '--no-renames', '-z', '-uno']).split('\0').map(row => row.slice(3)));
+    // Query ignore rules only for delivered paths, without walking unrelated output directories.
+    const unknown = [...paths.keys()].filter(name => !tracked.has(name) && !dirty.has(name));
+    const ignored = new Set(unknown.length ? git(['check-ignore', '-z', '--stdin'], unknown.join('\0') + '\0').split('\0') : []);
+    const pending = [];
+    for (const [name, file] of paths) {
+      if (!dirty.has(name) && (tracked.has(name) || ignored.has(name) || exempt.delete(file))) continue;
+      pending.push(name);
+    }
+    if (!pending.length) {
+      if ([...paths.keys()].some(name => tracked.has(name))) snapshots.push({ root, head: git(['rev-parse', '--verify', 'HEAD']).trim() });
+      continue;
+    }
+    const resource = resourceList(['git:' + git(['rev-parse', '--path-format=absolute', '--git-common-dir']).trim()], 'resources')[0];
+    for (const authorized of [true, false]) {
+      const rows = pending.map(name => byPath.get(paths.get(name))).filter(row =>
+        authorizedFiles.has(path.relative(run.project, row.file).split(path.sep).join('/')) === authorized);
+      if (rows.length) jobs.push({ authorized, job: { source: item.id, generation: item.generation, root, resource, files: rows } });
+    }
+  }
+  if (exempt.size) fail('Git 例外只適用於本次交付的未追蹤檔案');
+  for (const { authorized, job } of jobs) {
+    if (authorized) links.push({ work: queueCommit(run, db, job) });
+    else {
+      const names = job.files.map(row => path.relative(job.root, row.file));
+      const body = item.id + '「' + item.title + '」已結案。要把這 ' + names.length + ' 個檔案提交至 Git 嗎？\n' +
+        job.root + '\n' + names.join('\n') + '\n甲：交工部 commit。乙：留在本機，不提交。';
+      const { userQuestion } = enqueueQuestion(run, db, actor.id, body, null, []);
+      userQuestion.gitJob = job;
+      links.push({ question: userQuestion.number });
+    }
+  }
+  return { snapshots, exclusions, links };
+}
 // Members whose latest Dispatch ended without finishing (Orca failed or abandoned it, for example on an Orca restart)
 // while their duty is still open. Nobody else wakes them, so the Run stops there until the root revives them.
 // The member Edict wrote into a worker spec: the last "Run：<id>\n成員：<id>" line, since delegations it quotes come first.
@@ -650,6 +792,7 @@ function outstanding(run, item) {
 // Orca's run-use keeps only the Run it names, so a handoff can move one open Run; every other Run of the session
 // must already be finished and quiet, and is archived when the handoff completes.
 function runSettled(run) {
+  if (run.userQuestion?.gitJob || run.laterQuestions?.some(q => q.gitJob) || Object.values(run.items).some(item => item.gitRetry)) return false;
   return !outstanding(run).length && !run.messages.some(x => ['submitted', 'unknown', 'forwarding', 'owner-required', 'awaiting-start'].includes(x.state)) &&
     Object.values(run.items).every(item => item.done || item.cancelled);
 }
@@ -692,12 +835,25 @@ function carryItems(db, from, to) {
   // Closed items a moved plan depends on come along as they are, so the dependency check still finds them.
   const dependencyOnly = [];
   for (const id of moved) for (const dep of to.items[id].plan?.dependencies || []) if (!to.items[dep]) { to.items[dep] = copy(from.items[dep], { dependencyOnly: true }); dependencyOnly.push(dep); }
+  for (const source of Object.values(from.items)) {
+    if (!source.gitLinks && !source.gitRetry) continue;
+    if (!to.items[source.id]) to.items[source.id] = copy(source, { dependencyOnly: true });
+    if (source.gitRetry) delete source.gitRetry;
+    for (const link of source.gitLinks || []) {
+      const task = from.items[link.work];
+      if (task && !to.items[task.id] && (task.done || task.cancelled) && !task.movedTo) to.items[task.id] = copy(task, { dependencyOnly: true });
+    }
+  }
   if (!to.carriedFrom) {
     to.carriedFrom = from.id;
     to.reminders = structuredClone(from.reminders || []);
     // Transfer the conversation once, even if some blocked work moves later.
     to.lastQuestionNumber = questionSerial(from);
-    for (const key of ['resting', 'userQuestion', 'laterQuestions', 'answeredQuestions']) {
+    if (db.intake?.[from.id]) {
+      db.intake[to.id] = db.intake[from.id];
+      delete db.intake[from.id];
+    }
+    for (const key of ['resting', 'userQuestion', 'laterQuestions', 'answeredQuestions', 'reviewArchive', 'feedback']) {
       if (from[key] !== undefined) to[key] = from[key];
       delete from[key];
     }
@@ -981,7 +1137,7 @@ export function inputOutcome(receipt) {
 // Records what happened to a message: delivered, not sent (a forward goes back to the relay queue for the member's
 // revived self or replacement; a direct message is carried in that member's revive notice), or waiting for its
 // recipient to start (settle resolves it from the Dispatch's later state).
-function applyDelivery(run, message, outcome, receipt) {
+function applyDelivery(db, run, message, outcome, receipt) {
   if (message.state !== outcome) stageEvent(outcome, run.operations[message.id] || message, message);
   message.receipt = receipt;
   const original = message.forwardOf && run.messages.find(x => x.id === message.forwardOf);
@@ -997,13 +1153,18 @@ function applyDelivery(run, message, outcome, receipt) {
     }
     return;
   }
+  // A mailbox-only delivery has no new Dispatch to settle. Track both kinds at delivery.
+  if (message.state !== 'delivered' && message.from === 'root' && message.kind === 'handoff'
+    && !message.work && run.members[message.to]?.role === 'hanlin' && run.members[message.to]?.position === 'head') {
+    recordIntake(db, run.id, message.body, { viaHanlin: message.id });
+  }
   message.state = 'delivered'; delete message.notSent;
   if (original) {
     original.state = 'delivered'; original.forwardedBy = message.id;
     if (run.operations[original.id]) { run.operations[original.id].state = 'forwarded'; run.operations[original.id].supersededBy = message.id; }
   }
 }
-function finalizeReceipt(run, operationId, receipt) {
+function finalizeReceipt(db, run, operationId, receipt) {
   const op = run.operations[operationId];
   if (!op) fail('未知操作');
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
@@ -1085,7 +1246,7 @@ function finalizeReceipt(run, operationId, receipt) {
   if (outcome === 'not-sent' && op.state !== 'settled') {
     markSettled(op); op.interrupted ??= { state: 'failed', stage: receipt.failedStage || receipt.stage || null, at: new Date().toISOString() };
   }
-  if (message) applyDelivery(run, message, outcome, receipt);
+  if (message) applyDelivery(db, run, message, outcome, receipt);
   if (op.replaces && run.operations[op.replaces] && !run.operations[op.replaces].supersededBy) {
     const replaced = run.operations[op.replaces], item = run.items[op.work];
     replaced.supersededBy = op.id;
@@ -1099,11 +1260,45 @@ function finalizeReceipt(run, operationId, receipt) {
 
 // Items an open question to the user holds up (remind ask --blocks): the 太監 does not chase them while the user decides.
 const waitingOnUser = run => new Set([run.userQuestion, ...(run.laterQuestions || [])].flatMap(q => q?.blocks || []));
+function finishQuestion(run, db, actor, rest, index, userQuote, answer) {
+  const runId = run.id;
+  const [question] = rest.splice(index, 1);
+  const number = question.number || 1;
+  const answeredAt = new Date().toISOString();
+  if (question.gitJob) {
+    if (!['甲', '乙'].includes(answer)) fail('請明確選擇甲（commit）或乙（留在本機）');
+    const link = itemFor(run, question.gitJob.source).gitLinks.find(x => x.question === number);
+    if (answer === '甲') link.work = queueCommit(run, db, question.gitJob);
+    else link.local = true;
+  }
+  // Codex captures a prompt before the coordinator validates the numbered answer.
+  const entries = db.intake?.[runId];
+  const matched = entries?.findLastIndex(x => !x.viaHanlin && !x.links.length && x.text === userQuote);
+  if (matched >= 0) entries.splice(matched, 1);
+  question.number = number;
+  run.history.push({ action: 'user-answer', number, question: question.question, userQuote, sequence: ++db.sequence, actor: actor.id, at: answeredAt });
+  run.answeredQuestions = [...(run.answeredQuestions || []), { ...question, answer, userQuote, answeredAt }];
+  stageEvent('question-answered', { questionId: String(number), blocks: question.blocks });
+  run.userQuestion = rest[0] || null;
+  run.laterQuestions = rest.slice(1);
+  return { ...question, answer, answeredAt, next: run.userQuestion, left: rest.length };
+}
+
 function questionSerial(run) {
   const last = run.laterQuestions?.at(-1) || run.userQuestion || run.answeredQuestions?.at(-1);
   return run.lastQuestionNumber ?? Math.max(last ? last.number || 1 : 0, run.history.filter(x => x.action === 'user-question').length);
 }
 const maxReminderAttempts = 3;
+function recordIntake(db, runId, prompt, source = {}) {
+  const entries = (db.intake ??= {})[runId] ??= [];
+  const id = 'R' + (++db.sequence);
+  const body = prompt.trim().replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+  const sensitive = /-----BEGIN [^\n]*PRIVATE KEY|(?:password|passwd|token|api[_-]?key|secret|密碼|金鑰|authorization)["']?\s*[:=：]|\b(?:sk-|ghp_|github_pat_|Bearer\s+)\S{8,}|\w{1,20}:\/\/[^/\s]+:[^/\s]+@/i.test(body);
+  const excerpt = sensitive ? '<REDACTED>' : body.length > 8000 ? body.slice(0, 8000) + '…（已截短）' : body;
+  entries.push({ id, at: new Date().toISOString(), text: excerpt, links: [], ...source });
+  return { id, pending: entries.length };
+}
+
 export class Workflow {
   constructor(session, runtime = new NativeRuntime()) { this.session = session; this.runtime = runtime; }
   run(runId) { return getRun(readDb(), this.session, runId); }
@@ -1270,11 +1465,11 @@ export class Workflow {
   // habit: its own one-sentence reason, the root's earlier send to 翰林學士 that came back (viaHanlin, its messageId), or
   // the user's own words asking for it.
   add(runId, data, { requireRoute = false } = {}) {
-    return this.mutate(runId, (run, actor) => {
+    return this.mutate(runId, (run, actor, db) => {
       // Only the root sets requirements and their acceptance; 中書 splits work inside a plan's 分工表, never into new items.
       if (actor.role !== 'taizi') fail('只有原對話（太子）可以建立工作項目；中書在方案的分工表內拆分子工作，需要獨立項目時以原生 ask 請 root 建立');
       isHead(actor); controlAllowed(run);
-      const id = data.id || `W-${String(Object.keys(run.items).length + 1).padStart(3, '0')}`;
+      const id = data.id || nextWorkId(run);
       if (run.items[id]) fail('工作項目已存在，不重建');
       let route = null;
       if (data.viaHanlin !== undefined) {
@@ -1290,7 +1485,18 @@ export class Workflow {
         reads: safeRanges(data.reads || ['*'], 'reads'), extraReads: extraReadList(data.extraReads), writes: safeRanges(data.writes || [], 'writes'), resources: resourceList(data.resources || [], 'resources'),
         acceptance: list(data.acceptance, 'acceptance'), paused: false, cancelled: false, done: false, plan: null, result: null, authors: [], ...(route ? { route } : {}) };
       if (!item.acceptance.length) fail('工作必須有驗收條件');
+      if (data.commitFiles !== undefined) {
+        item.commitFiles = safeRanges(data.commitFiles, 'commitFiles');
+        if (item.commitFiles.includes('*') || !subset(item.commitFiles, item.writes)) fail('commitFiles 須逐檔列出寫入範圍內的已授權路徑');
+      }
       stageEvent('work-added', { work: id, role: actor.role });
+      const entries = db.intake?.[runId];
+      const source = route?.viaHanlin ? entries?.find(x => x.viaHanlin === route.viaHanlin)
+        : route?.userQuote && entries?.findLast(x => !x.viaHanlin && x.text === route.userQuote && x.text !== '<REDACTED>');
+      if (source) {
+        if (source.viaHanlin && !source.links.length) entries.splice(entries.indexOf(source), 1);
+        else source.links.push(id);
+      }
       run.items[id] = item; return item;
     });
   }
@@ -1341,13 +1547,15 @@ export class Workflow {
     return this.mutate(runId, (run, actor) => {
       roleIs(actor, 'zhongshu'); isHead(actor); const item = itemFor(run, work); controlAllowed(run, item);
       generationFor(item, data.generation);
+      if (item.gitJob && data.acceptanceBy && data.acceptanceBy !== 'menxia') fail('提交方案需指定門下驗收');
       const plan = { description: text(data.description, 'description'), reads: safeRanges(data.reads || item.reads, 'reads'),
         extraReads: data.extraReads === undefined ? item.extraReads || [] : extraReadList(data.extraReads), writes: safeRanges(data.writes || [], 'writes'),
-        resources: resourceList(data.resources || [], 'resources'), acceptance: list(data.acceptance || item.acceptance, 'acceptance'), dependencies: list(data.dependencies || [], 'dependencies'),
-        acceptanceBy: data.acceptanceBy ?? 'xingbu', author: actor.id };
+        resources: resourceList(data.resources || (item.gitJob ? item.resources : []), 'resources'), acceptance: list(data.acceptance || item.acceptance, 'acceptance'), dependencies: list(data.dependencies || [], 'dependencies'),
+        acceptanceBy: data.acceptanceBy ?? (item.gitJob ? 'menxia' : 'xingbu'), author: actor.id };
       if (!ACCEPTERS.includes(plan.acceptanceBy)) fail('acceptanceBy 必須為 xingbu（刑部驗收程式、素材或會被執行的設定）或 menxia（研究、方案、文件、commit、登記決定，由門下結案時核對）');
       // reads and extraReads are declarations, never passed to Orca or the agent; only writes and resources are bounded.
       if (!subset(plan.writes, item.writes) || !resourceSubset(plan.resources, item.resources)) fail('方案超出需求授權範圍（writes 或 resources）');
+      if (item.gitJob && !plan.resources.includes(item.gitJob.resource)) fail('提交方案需指定原 git: 資源');
       // The requirement's acceptance is fixed: a plan may add conditions but never drop or reword one; only root's
       // amend, carrying the user's words, changes it.
       const dropped = item.acceptance.filter(x => !plan.acceptance.includes(x));
@@ -1372,8 +1580,9 @@ export class Workflow {
   }
   review(runId, work, data) {
     const proof = evidence(data.evidence);
-    return this.mutate(runId, (run, actor) => {
+    return this.mutate(runId, (run, actor, db) => {
       const item = itemFor(run, work); controlAllowed(run, item); const kind = data.kind;
+      let git;
       generationFor(item, data.generation);
       if (!actor.scopes.includes('*') && !actor.scopes.includes(work)) fail('沒有此工作項目的審查委派');
       if (!['approved', 'rejected'].includes(data.verdict)) fail('verdict 必須為 approved 或 rejected');
@@ -1396,9 +1605,20 @@ export class Workflow {
           const accepted = run.decisions.findLast(x => x.kind === 'artifact-acceptance' && x.work === work && x.generation === item.generation && x.digest === item.result.digest);
           if (acceptedByXingbu(item) && accepted?.verdict !== 'approved' || outstanding(run, item).some(x => x.writes.length || x.position === 'executor')) fail('獨立驗收或在途工作尚未收斂');
         }
-        if (data.verdict === 'approved') item.done = true;
+        if (data.verdict === 'approved') {
+          if (item.gitJob) {
+            const ops = requiredOperations(run, item);
+            if (ops.length !== 1 || ops[0].role !== 'gongbu' || !deliveryComplete(run, item)) fail('缺少工部提交紀錄');
+            item.commit = verifyCommit(item.gitJob, ops[0].result.commit);
+            git = { commit: item.commit, source: item.gitJob.source };
+          } else if (item.result) {
+            git = trackDelivery(run, db, actor, item, data.gitExclusions);
+          }
+          item.done = true;
+        }
       } else fail('未知審查種類');
       const record = { id: randomUUID(), kind, work, generation: item.generation, digest: data.digest, verdict: data.verdict, actor: actor.id, evidence: proof, reason: data.reason || '', at: new Date().toISOString() };
+      if (git) record.git = git;
       stageEvent(kind + '-' + data.verdict, { work, role: actor.role });
       run.decisions.push(record); return record;
     });
@@ -1453,6 +1673,11 @@ export class Workflow {
       const worktree = data.worktree || 'current';
       if (!['current', 'new-child'].includes(worktree) && !worktree.startsWith('path:')) fail('工作樹必須為 current、new-child 或既有 path');
       const root = worktree === 'current' ? run.project : worktree.startsWith('path:') ? worktree.slice(5) : null;
+      if (item?.gitJob && phase === 'implementation') {
+        if (role !== 'gongbu' || !resources.includes(item.gitJob.resource) || !root || path.resolve(root) !== item.gitJob.root) fail('提交工作限工部在指定工作樹持有 git: 資源執行');
+        if (requiredOperations(run, item).some(op => op.id !== data.replaces)) fail('已有工部提交委派');
+        if (!validEvidence(item.gitJob.files)) fail('交付版本已變更，禁止提交');
+      }
       const shape = operationShape({ root, reads, extraReads, writes });
       const entry = data.queueId ? (run.queue || []).find(q => q.id === data.queueId) : null;
       if (data.queueId && (!entry || !['queued', 'offered'].includes(entry.state) || currentHolder(run, entry.actorId)?.id !== actor.id)) fail('佇列中沒有可由你啟動的此委派');
@@ -1463,7 +1688,7 @@ export class Workflow {
       const session = requireActive(this.session), settings = resolveSettings(session.config, role, position);
       const op = { id: randomUUID(), requestId: randomUUID(), memberId: member.id, actorId: actor.id, role, position, runId, work: work || null, generation: item?.generation || 0,
         revision: item?.revision || 0, writes, reads, extraReads, resources, worktree, root, ...shape, settings, state: 'submitted', sequence: ++db.sequence,
-        spec: text(data.spec, 'spec'), title: data.title === undefined ? null : displayText(text(data.title, 'title')),
+        spec: bootstrap ? '空頭領待命，等待正式交接。' : text(data.spec, 'spec'), title: data.title === undefined ? null : displayText(text(data.title, 'title')),
         phase, operationKind: 'start', replaces: replaces?.id || null, planDigest: item?.plan?.digest || null, tagged: true, submittedAt: new Date().toISOString() };
       if (entry) op.queueId = entry.id;
       stageEvent('requested', op);
@@ -1584,7 +1809,7 @@ export class Workflow {
       const run = getRun(db, this.session, runId), op = run.operations[operationId];
       if (op && shape) Object.assign(op, shape);
       if (op && rootError) op.rootError = rootError;
-      return finalizeReceipt(run, operationId, receipt);
+      return finalizeReceipt(db, run, operationId, receipt);
     });
     if (result.cancelPending) result.stops = this.drainStops(runId);
     if (result.confirmed && result.member) result.presentation = this.present(runId, result.member.id);
@@ -1643,6 +1868,7 @@ export class Workflow {
         if (!(inProject && subset([relative], op.writes)) && (path.isAbsolute(reportRelative) || reportRelative.startsWith('..'))) fail('成果檔案不在委派寫入範圍或本操作的成果目錄');
       }
       const result = { files, author: actor.id, generation: op.generation, planDigest: op.planDigest, operationId, at: new Date().toISOString() };
+      if (item.gitJob) result.commit = verifyCommit(item.gitJob, data.commit);
       result.digest = hash(result); op.result = result;
       stageEvent('result', op);
       const archivedOnly = !!item.cancelled || item.generation !== op.generation || op.revision !== item.revision;
@@ -1665,6 +1891,7 @@ export class Workflow {
       else if (action === 'restart') {
         if (!item || !item.cancelled) fail('重新授權必須指定已取消項目');
         if (item.movedTo) fail(`此工作已移到 ${item.movedTo}；在新 Run 處理`);
+        if (item.gitRevoked) fail('回答已撤回，請重新回答原問題');
         if (outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding', 'awaiting-start'].includes(x.state))) fail('原世代仍有在途工作或未知副作用');
         item.generation++; item.cancelled = false; item.paused = false; item.plan = null; item.result = null; item.done = false; item.authors = [];
       } else fail('未知控制操作');
@@ -1681,7 +1908,7 @@ export class Workflow {
     if (action === 'cancel') result.stops = this.drainStops(runId);
     return result;
   }
-  message(runId, targetId, work, body, forwardId, expectedGeneration, kind = 'handoff', relay = false, interrupt = false) {
+  message(runId, targetId, work, body, forwardId, expectedGeneration, kind = 'handoff', relay = false, interrupt = false, initialGit = false) {
     if (!['handoff', 'report', 'revive', 'swap', 'slot', 'lost'].includes(kind)) fail('訊息種類必須為 handoff 或 report');
     const revive = kind === 'revive', swap = kind === 'swap', slot = kind === 'slot', lost = kind === 'lost';
     const prepared = this.mutate(runId, (run, actor, db, evidence) => {
@@ -1698,6 +1925,7 @@ export class Workflow {
       if (slot && (actor.id !== 'root' || !(run.queue || []).some(q => currentHolder(run, q.actorId)?.id === to && q.state === 'offered'))) fail('只有原對話可以通知已保留名額的頭領');
       const item = work ? itemFor(run, work) : null;
       if (kind !== 'report') controlAllowed(run, item);
+      if (initialGit && (!item.gitJob || item.plan || run.messages.some(m => m.work === work && m.generation === item.generation && m.from === 'root'))) fail('提交工作已送交中書');
       if (kind === 'report' && target.position !== 'head') fail('只讀回報只能送既有頭領，不能啟動執行工作');
       if (item) generationFor(item, expectedGeneration);
       let source = actor;
@@ -1709,6 +1937,10 @@ export class Workflow {
         source = run.members[original.from];
         if (!source || source.retired) fail('交接來源已失效');
         original.state = 'forwarding';
+      }
+      if (target.role === 'hanlin' && ['handoff', 'report'].includes(kind) &&
+          (work || text(body, 'body').normalize('NFKC').match(/[\w-]+/g)?.some(id => Object.hasOwn(run.items, id) || Object.hasOwn(run.items, id.toUpperCase())))) {
+        fail('翰林不承接既有工作項目。請交中書，依方案由門下或刑部驗收。');
       }
       const route = source.position === 'head' && target.position === 'executor' && target.supervisor === source.id ||
         target.position === 'head' && ({ taizi: ['zhongshu', 'hanlin'], zhongshu: ['menxia', 'shangshu', 'taizi'], menxia: ['zhongshu', 'shangshu'], shangshu: ['zhongshu', 'menxia', ...departments] }[source.role] || departmentRoutes(source.role)).includes(target.role);
@@ -1856,6 +2088,22 @@ export class Workflow {
     } catch (error) {
       if (attempted && error && typeof error === 'object') error.relayForwardAttempted = true;
       throw error;
+    }
+    // Start the normal planning route once. The persisted message also survives relay restarts.
+    if (snapshot.enabled && !snapshot.paused && !snapshot.cancelled && !snapshot.carryTo && !stopped()) {
+      const retry = Object.values(snapshot.items).find(item => item.gitRetry?.after <= Date.now());
+      if (retry) this.mutate(runId, (run, actor, db) => {
+        const item = run.items[retry.id];
+        if (item.gitRetry?.after <= Date.now() && !run.paused && !run.cancelled) {
+          const git = trackDelivery(run, db, actor, item, item.gitRetry.exclusions);
+          const record = run.decisions.findLast(row => row.work === item.id && row.git?.pending);
+          if (record) record.git = git;
+        }
+      });
+      const head = Object.values(snapshot.members).find(m => m.role === 'zhongshu' && m.position === 'head' && m.dispatchId && !m.retired);
+      const next = head && Object.values(snapshot.items).find(item => item.gitJob && !item.plan && !item.done && !item.cancelled && !item.paused &&
+        !item.carryPending && !snapshot.messages.some(m => m.work === item.id && m.generation === item.generation && m.from === 'root'));
+      if (next) this.message(runId, head.id, next.id, next.title + '。請讀 work show，依 gitJob 規劃工部提交，交門下審核。', undefined, next.generation, 'handoff', false, false, true);
     }
     return results;
   }
@@ -2051,7 +2299,7 @@ export class Workflow {
       const waiting = new Set(snapshot.messages.filter(x => x.state === 'awaiting-start' || misrecorded(x, snapshot.operations[x.id])).map(x => x.id));
       if (!rows.some(row => operations.some(op => op.dispatchId === (row.dispatchId || row.id) && (ends(row) && op.state !== 'settled' || waiting.has(op.id) && startResolved(row))))) return [];
     }
-    return this.mutate(runId, run => {
+    return this.mutate(runId, (run, actor, db) => {
       const settled = [];
       for (const row of rows) {
         const id = row.dispatchId || row.id;
@@ -2066,7 +2314,7 @@ export class Workflow {
           if (stale) {
             const outcome = inputOutcome(stale.receipt);
             if (outcome === 'not-sent') {
-              applyDelivery(run, stale, 'not-sent', stale.receipt);
+              applyDelivery(db, run, stale, 'not-sent', stale.receipt);
               settled.push({ operationId: op.id, dispatchId: id, memberId: op.memberId, role: op.role, position: op.position, previousState: op.state, nativeState: 'failed' });
               markSettled(op); op.interrupted ??= { state: 'failed', stage: stale.notSent.stage, at: new Date().toISOString() };
               continue;
@@ -2076,12 +2324,12 @@ export class Workflow {
           const waiting = run.messages.find(x => x.id === op.id && x.state === 'awaiting-start');
           const resolved = waiting && startResolved(row);
           if (resolved === 'not-sent') {
-            applyDelivery(run, waiting, 'not-sent', { ...waiting.receipt, state: row.workerState || row.state || row.status, stage: row.stage || row.projection?.stage?.detail || null, lastError: row.lastError || null });
+            applyDelivery(db, run, waiting, 'not-sent', { ...waiting.receipt, state: row.workerState || row.state || row.status, stage: row.stage || row.projection?.stage?.detail || null, lastError: row.lastError || null });
             if (op.state !== 'settled') settled.push({ operationId: op.id, dispatchId: id, memberId: op.memberId, role: op.role, position: op.position, previousState: op.state, nativeState: 'failed' });
             markSettled(op); op.interrupted ??= { state: 'failed', stage: waiting.notSent.stage, at: new Date().toISOString() };
             continue;
           }
-          if (resolved === 'delivered') applyDelivery(run, waiting, 'delivered', waiting.receipt);
+          if (resolved === 'delivered') applyDelivery(db, run, waiting, 'delivered', waiting.receipt);
           if (ends(row)) {
             const nativeState = row.workerState || row.state || row.status || null;
             if (op.state !== 'settled') settled.push({ operationId: op.id, dispatchId: id, memberId: op.memberId, role: op.role, position: op.position, previousState: op.state, nativeState });
@@ -2186,26 +2434,85 @@ export class Workflow {
   }
   // Keep the oldest pending question in userQuestion for existing readers. Any pending number can be answered.
   // blocks names the items the answer holds up; the 太監 leaves those alone and keeps chasing the rest.
-  remindAsk(runId, question, file, blocks = []) {
+  // Keep user text out of Run views, exports and agent handoffs. Only the owner can read it.
+  receive(runId, prompt) {
+    if (typeof prompt !== 'string' || !prompt.trim() || /^\s*You have \d+ orchestration messages?\b/.test(prompt)) return null;
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有太子可以收取使用者訊息');
+      return { ...recordIntake(db, runId, prompt), resting: run.resting || null };
+    });
+  }
+  requests(runId, id, page = 1) {
+    const db = readDb(), run = getRun(db, this.session, runId);
+    if (memberFor(run, this.runtime.identity(runId)).id !== 'root') fail('只有太子可以查看使用者訊息');
+    const entries = db.intake?.[runId] || [];
+    const rows = id ? entries.filter(x => x.id === id) : entries.slice((page - 1) * 10, page * 10);
+    if (id && !rows.length) fail('找不到待核對訊息');
+    return { total: entries.length, page, rows };
+  }
+  routeRequest(runId, id, links, reason, finish) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有太子可以核對使用者訊息');
+      const entries = db.intake?.[runId] || [];
+      const entry = entries.find(x => x.id === id);
+      if (!entry) fail('找不到待核對訊息');
+      if (!finish && !links.length) fail('請指定 --links 工作或問題編號');
+      if (finish && !reason?.trim()) fail('請用 --reason 說明整則訊息的處理結果');
+      const questions = [run.userQuestion, ...(run.laterQuestions || []), ...(run.answeredQuestions || [])];
+      for (const ref of links) {
+        if (!Object.hasOwn(run.items, ref) && !questions.some(q => q && 'Q' + q.number === ref)) fail('找不到工作或問題 ' + ref);
+      }
+      entry.links = [...new Set([...entry.links, ...links])];
+      if (finish) {
+        run.history.push({ action: 'request-resolved', id, links: entry.links, reason: reason.trim(), actor: actor.id,
+          sequence: ++db.sequence, at: new Date().toISOString() });
+        entries.splice(entries.indexOf(entry), 1);
+      }
+      return { id, links: entry.links, resolved: finish, pending: entries.length };
+    });
+  }
+  remindAsk(runId, question, file, blocks = [], spec) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以登記待答問題');
       if (file && !fs.existsSync(file)) fail(`找不到方案檔：${file}`);
       for (const id of blocks) if (!run.items[id]) fail(`找不到工作項目 ${id}`);
-      const body = text(question, 'text');
-      const at = new Date().toISOString();
-      const later = run.laterQuestions || [];
-      const last = later.at(-1) || run.userQuestion;
-      if (!last) run.answeredQuestions = [];
-      // Older Runs reset numbers per set but recorded each registration in history.
-      run.lastQuestionNumber ??= questionSerial(run);
-      const number = ++run.lastQuestionNumber;
-      const position = (run.answeredQuestions?.length || 0) + later.length + (last ? 2 : 1);
-      const entry = { at, question: body, file: file ? path.resolve(file) : null, number, blocks };
-      if (run.userQuestion) run.laterQuestions = [...later, entry]; else run.userQuestion = entry;
-      run.history.push({ action: 'user-question', number, sequence: ++db.sequence, actor: actor.id, at });
-      stageEvent('question-asked', { questionId: String(number), blocks });
-      return { userQuestion: entry, position, total: position };
+      const result = enqueueQuestion(run, db, actor.id, text(question, 'text'), file, blocks);
+      if (spec || file) setupReview(result.userQuestion, spec);
+      return result;
     });
+  }
+  reviewFeedback(runId, epoch, request) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root' || coordinatorEpoch(run) !== epoch || run.movedTo || run.cancelled || run.enabled === false) fail('此協調者已失效');
+      const rest = pendingQuestions(run), index = rest.findIndex(q => (q.number || 1) === request.number);
+      if (index < 0) fail('問題已結束，請重新載入');
+      const { entry, answer } = applyFeedback(run, rest[index], request);
+      if (answer) finishQuestion(run, db, actor, rest, index, 'A' + entry.number + ': ' + answer, answer);
+      return entry.id;
+    });
+  }
+  reviewReply(runId, id, body, spec) {
+    return this.mutate(runId, (run, actor) => {
+      if (actor.id !== 'root') fail('只有原協調者可回覆審查');
+      const q = pendingQuestions(run).find(x => 'Q' + (x.number || 1) === id);
+      if (!q) fail('找不到待答問題');
+      replyReview(q, body, spec);
+      return q;
+    });
+  }
+  notifyFeedback(runId, epoch, id) {
+    const run = this.run(runId);
+    const event = run.feedback?.find(e => !e.sentAt && (!id || e.id === id));
+    if (!event || run.archived || run.cancelled || run.movedTo || run.enabled === false || coordinatorEpoch(run) !== epoch || !this.runtime.identity(runId).owner) return false;
+    const body = 'Q' + event.number + ' 網頁回覆（' + (event.complete ? '本題已回答' : '尚有未決項目') + '）\n' +
+      event.lines.join('\n').slice(0, 900) + '\n請以 remind list 核對完整回覆。提問或修訂用 remind reply 回覆原題，不能當作同意。';
+    if (!this.runtime.remind(runId, body, event.id, 'Edict 審查回覆')?.messageId) return false;
+    this.mutate(runId, (current, actor) => {
+      if (actor.id !== 'root' || coordinatorEpoch(current) !== epoch) fail('協調者已變更');
+      const saved = current.feedback?.find(e => e.id === event.id);
+      if (saved) saved.sentAt = new Date().toISOString();
+    });
+    return true;
   }
   // Match the persistent number, never the row on a page.
   remindAnswer(runId, quote) {
@@ -2222,16 +2529,9 @@ export class Workflow {
         const hint = rest.length === 1 ? `目前等待 Q${first}` : '請指定一題尚未回答的題號';
         fail(`${hint}，請單獨輸入一行，例如「A${first}: 答案」`);
       }
-      const [question] = rest.splice(index, 1);
-      const number = question.number || 1;
-      const answeredAt = new Date().toISOString();
-      question.number = number;
-      run.history.push({ action: 'user-answer', number, question: question.question, userQuote, sequence: ++db.sequence, actor: actor.id, at: answeredAt });
-      run.answeredQuestions = [...(run.answeredQuestions || []), { ...question, answer, userQuote, answeredAt }];
-      stageEvent('question-answered', { questionId: String(number), blocks: question.blocks });
-      run.userQuestion = rest[0] || null;
-      run.laterQuestions = rest.slice(1);
-      return { ...question, answer, answeredAt, next: run.userQuestion, left: rest.length };
+      const q = rest[index];
+      if (q.parts?.some(row => row.waiting || row.decision)) fail('本題有待回覆、修訂或已決定的項目，請在審查頁逐項處理');
+      return finishQuestion(run, db, actor, rest, index, userQuote, answer);
     });
   }
   // Reopen the latest answer in this set, keeping its original question number.
@@ -2241,6 +2541,19 @@ export class Workflow {
       const answered = run.answeredQuestions || [];
       if (!answered.length) fail('這一組問題沒有可撤回的回答');
       const { answer, userQuote, answeredAt, ...question } = answered.at(-1);
+      question.revision = randomUUID();
+      for (const row of question.parts || []) delete row.decision;
+      if (question.gitJob) {
+        const link = itemFor(run, question.gitJob.source).gitLinks.find(x => x.question === question.number);
+        if (link.work) {
+          const task = itemFor(run, link.work);
+          if (task.done || task.plan || run.messages.some(m => m.work === link.work) || outstanding(run, task).length) fail('工部工作已交接，請先核對提交狀態，不能直接撤回');
+          task.cancelled = true;
+          task.gitRevoked = true;
+          delete link.work;
+        }
+        delete link.local;
+      }
       run.answeredQuestions = answered.slice(0, -1);
       const pending = [...(run.userQuestion ? [run.userQuestion] : []), ...(run.laterQuestions || []), question];
       pending.sort((a, b) => (a.number || 1) - (b.number || 1));
@@ -2754,6 +3067,12 @@ export class Workflow {
   }
   view(run, { checkFiles = true } = {}) {
     const items = Object.values(run.items).map(item => { const blockers = acceptanceBlockers(run, item, checkFiles); return { ...item,
+      ...(item.gitRetry && { gitStatus: '待重新查證 Git 版本', gitPending: true }),
+      ...(item.gitLinks && { gitStatus: item.gitLinks.map(link => {
+        if (!link.work) return link.local ? '僅留本機' : '待決定 Q' + link.question;
+        const job = run.items[link.work];
+        return job?.commit ? '已提交 ' + job.commit.slice(0, 10) : link.work + (job?.cancelled ? ' 已取消' : ' 等待工部提交');
+      }).join('、') }),
       // A result that can never pass acceptance as it stands is Blocked, with the reason, rather than awaiting review.
       // A cancelled generation is closed like Done: nothing waits on it, so it is not shown as Blocked.
       status: item.done ? 'Done' : item.cancelled ? 'Cancelled' : item.paused || run.paused || run.cancelled || blockers.length ? 'Blocked' : item.plan && !approval(run, item) ? 'Review' : implementing(run, item).length ? 'WIP' : item.result ? 'Review' : outstanding(run, item).length ? 'WIP' : 'Todo',
@@ -2810,8 +3129,9 @@ export function workflowBoard(session, runId, { brief = false } = {}) {
     };
     view.hierarchy.forEach(mark);
     return { runId: run.id, objective: objectiveOf(db, run.id),
+      requestCount: db.intake?.[run.id]?.length || 0,
       enabled: run.enabled, paused: run.paused, cancelled: run.cancelled, archived: run.archived || null,
-      hierarchy: view.hierarchy, items: view.items.map(x => ({ id: x.id, title: x.title, status: x.status, generation: x.generation })),
+      hierarchy: view.hierarchy, items: view.items.map(x => ({ id: x.id, title: x.gitStatus ? x.title + '（Git：' + x.gitStatus + '）' : x.title, ...(x.gitPending && { gitPending: true }), status: x.status, generation: x.generation })),
       pending: handoffPending(run), reminders: (run.reminders || []).length, taijian: run.taijian || null, check: taijianChecks(run.id, 1)[0] || null,
       resting: run.resting || null, userQuestion: run.userQuestion || null, laterQuestions: run.laterQuestions || [], answeredQuestions: run.answeredQuestions || [],
       lastRootAction: run.history.findLast(x => x.actor === 'root') || null };

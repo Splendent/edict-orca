@@ -12,6 +12,7 @@ import { updateInstallation } from './update.mjs';
 import { Workflow, handoffFrozen, coordinatorEpoch, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
 import { renderBoard, briefOf, checkText } from './board.mjs';
 import { runRelay } from './relay.mjs';
+import { reviewUrl } from './review-server.mjs';
 import { quietCodexStartup } from './agent-config.mjs';
 import { relayBlocks, relayStatus, startRelay, codeStamp, respawnRelay } from './relay-heartbeat.mjs';
 
@@ -91,11 +92,16 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict remind remove --run <RunID> --id <提醒ID> --session <ID>   移除額外提醒
   edict remind rest --run <RunID> --session <ID>                   使用者離開：太監不寄信（僅太子）
   edict remind back --run <RunID> --session <ID>                   使用者回來：恢復太監提醒
-  edict remind ask --run <RunID> --text <問題全文> [--file <方案檔>] [--blocks <W-ID,...>] --session <ID>
+  edict remind ask --run <RunID> --text <問題全文> [--file <方案檔>] [--blocks <W-ID,...>] --session <ID> [--spec-file <JSON檔>]
+  edict remind reply --run <RunID> --id Q1 --text <答覆> [--spec-file <JSON檔>] --session <ID>
+  edict remind web --run <RunID> --session <ID>                    取得本機審查連結（限本人）
     登記等待使用者回答的問題，每次登記一題，看板每頁 3 題，可指定任一待答題號作答；--blocks 列出等這個回答的工作項目，太監不催這些項目（僅太子）
   edict remind answer --run <RunID> --user-quote "A1: 答案" --session <ID>        傳入完整原話，一行回答任一待答題號（此例為 Q1）
   edict remind reopen --run <RunID> --session <ID>                             撤回本組最後一筆回答：問題回到第一位、保留編號
   edict remind log --run <RunID> [--limit <筆數，預設10>] --session <ID>            列出太監最近的檢查結果（含沒寄信的檢查）
+  edict remind requests --run <RunID> --session <ID> [--page N | --id R編號]  待太子核對的輸入，每頁 10 則
+  edict remind link --run <RunID> --session <ID> --id R編號 --links W-001,Q1  部分處理，保留原訊息
+  edict remind resolve --run <RunID> --session <ID> --id R編號 --reason <處理結果> [--links W-001,Q1]
   edict remind list --run <RunID> --session <ID>                   列出額外提醒、離開狀態、待答問題與上次寄信紀錄
   edict remind show --run <RunID> --session <ID>                   預覽太監提醒內容（不送出）
     （太監每個間隔檢查一次，只在有事卡住時寄信：等待太子處理的事在上次檢查時就已存在且沒人在處理，
@@ -215,7 +221,7 @@ export async function main(argv) {
     worktree: { type: 'string' }, repo: { type: 'string' }, name: { type: 'string' },
     'base-branch': { type: 'string' }, title: { type: 'string' },
     work: { type: 'string' }, operation: { type: 'string' }, position: { type: 'string' }, inherit: { type: 'boolean' }, objective: { type: 'string' }, 'user-quote': { type: 'string' }, carry: { type: 'string' }, 'fresh-run': { type: 'boolean' },
-    file: { type: 'string' }, note: { type: 'string' },
+    file: { type: 'string' }, note: { type: 'string' }, links: { type: 'string' },
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
     'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, brief: { type: 'boolean' }, page: { type: 'string' }, full: { type: 'boolean' },
@@ -252,7 +258,7 @@ export async function main(argv) {
     limits: ['session', 'executors'],
     queue: ['session', 'run', 'all'],
     relay: ['session', 'run', 'once', 'interval', 'log', 'unstick', 'remind-interval'],
-    remind: ['session', 'run', 'text', 'id', 'file', 'user-quote', 'limit', 'blocks'],
+    remind: ['session', 'run', 'spec-file', 'text', 'id', 'file', 'user-quote', 'limit', 'blocks', 'page', 'links', 'reason'],
     stalls: ['session', 'run', 'unstick'],
   };
   if (!allowed[command]) throw new Error(`未知命令：${command}；執行 edict help`);
@@ -267,11 +273,13 @@ export async function main(argv) {
   if (!Object.hasOwn(allowed, command) || !allowed[command].includes('run') || ['dispatch', 'task-create'].includes(command)) return execute();
   const known = ['open', 'carry', 'objective', 'show', 'add', 'plan', 'amend', 'result', 'send', 'forward', 'dismiss',
     'swap', 'replace', 'ensure', 'list', 'cancel', 'start', 'record', 'pause', 'resume', 'restart', 'export', 'accept',
-    'remove', 'rest', 'back', 'ask', 'answer', 'reopen', 'log'];
+    'remove', 'rest', 'back', 'ask', 'answer', 'reopen', 'log', 'receive', 'requests', 'link', 'resolve'];
   return measure(home(), known.includes(sub) ? command + ' ' + sub : command, options, execute);
 }
 
 async function executeCommand(options, command, sub, role) {
+  const prompt = process.env.EDICT_INCOMING_TEXT;
+  delete process.env.EDICT_INCOMING_TEXT;
   if (command === 'roles') { for (const [key, info] of Object.entries(ROLES)) console.log(`${key}\t${info.name}\t${info.duty}`); return 0; }
   if (command === 'update') {
     const supplied = options.session || process.env.EDICT_SESSION_ID || (process.env.CODEX_THREAD_ID ? `codex:${process.env.CODEX_THREAD_ID}` : null);
@@ -315,7 +323,12 @@ async function executeCommand(options, command, sub, role) {
     const runs = state?.active && (options.run || state.runId) ? workflowBoard(id, options.run || state.runId, { brief: true }) : [];
     // owner: whether this terminal is the root's, so a status box can stay out of the heads' conversations.
     const owns = runId => { try { return new Workflow(id).runtime.ownsRun(runId); } catch { return false; } };
-    print(runs.map(run => ({ ...briefOf(run, Date.now(), page), owner: owns(run.runId) })));
+    print(runs.map(run => {
+      const brief = briefOf(run, Date.now(), page), owner = owns(run.runId);
+      const url = owner && brief.questionLines.length && reviewUrl(run.runId, id);
+      if (url) brief.questionLines.unshift('本機回覆（勿轉傳） ' + url);
+      return { ...brief, owner };
+    }));
     return 0;
   }
   if (command === 'board') { console.log(renderBoard(workflowBoard(id, options.run), { all: !!options.all, page })); return 0; }
@@ -389,14 +402,30 @@ async function executeCommand(options, command, sub, role) {
     if (!options.once && relayBlocks(current, id, coordinatorEpoch(workflow.run(options.run))) && current.pid !== process.pid) throw new Error(`此 Run 的 relay 已在執行（程序 ${current.pid ?? '未知'}）；不另開第二個`);
     const codexConfig = quietAgents(readSession(id)?.config);
     if (codexConfig?.changed || codexConfig?.error) console.log(JSON.stringify({ type: 'agent-config', ...codexConfig, note: codexConfig.error ? '無法關閉 Codex 啟動時的更新選單；新代理可能停在更新選單' : '已關閉 Codex 啟動時的更新選單，避免代理停在選單等人回應' }));
-    return runRelay(workflow, options.run, { ...options, remindInterval: options['remind-interval'] ?? 30, stamp: codeStamp, restart: settings => respawnRelay(options.run, settings) });
+    return runRelay(workflow, options.run, { ...options, review: true, remindInterval: options['remind-interval'] ?? 30, stamp: codeStamp, restart: settings => respawnRelay(options.run, settings) });
   }
   if (command !== 'handoff') autoRelay(workflow, options.run, id);
   if (command === 'remind') {
+    if (sub === 'receive') { print(workflow.receive(options.run, prompt)); return 0; }
+    if (sub === 'requests') { print(workflow.requests(options.run, options.id, page)); return 0; }
+    if (sub === 'link' || sub === 'resolve') {
+      const links = options.links?.split(',').map(x => x.trim()) || [];
+      print(workflow.routeRequest(options.run, options.id, links, options.reason, sub === 'resolve')); return 0;
+    }
     if (sub === 'add') { if (!options.text) throw new Error('必須指定 --text'); print(workflow.remindAdd(options.run, options.text)); return 0; }
     if (sub === 'remove') { if (!options.id) throw new Error('必須指定 --id'); print(workflow.remindRemove(options.run, options.id)); return 0; }
     if (sub === 'rest' || sub === 'back') { print(workflow.remindRest(options.run, sub === 'rest')); return 0; }
-    if (sub === 'ask') { if (!options.text) throw new Error('必須指定 --text <問題全文>'); print(workflow.remindAsk(options.run, options.text, options.file, options.blocks ? options.blocks.split(',').map(x => x.trim()).filter(Boolean) : [])); return 0; }
+    if (sub === 'ask') { if (!options.text) throw new Error('必須指定 --text <問題全文>'); print(workflow.remindAsk(options.run, options.text, options.file, options.blocks ? options.blocks.split(',').map(x => x.trim()).filter(Boolean) : [], options['spec-file'] ? input() : undefined)); return 0; }
+    if (sub === 'reply') {
+      print(workflow.reviewReply(options.run, options.id, options.text, options['spec-file'] ? input() : undefined));
+      return 0;
+    }
+    if (sub === 'web') {
+      const url = workflow.runtime.ownsRun(options.run) && reviewUrl(options.run, id);
+      if (!url) throw new Error('請確認目前是原對話且已啟動常駐 relay');
+      print({ url });
+      return 0;
+    }
     if (sub === 'reopen') { print(workflow.remindReopen(options.run)); return 0; }
     if (sub === 'answer') { if (!options['user-quote']) throw new Error('必須指定 --user-quote "A題號: 答案"'); print(workflow.remindAnswer(options.run, options['user-quote'])); return 0; }
     if (sub === 'log') {
@@ -405,7 +434,7 @@ async function executeCommand(options, command, sub, role) {
       console.log(workflow.checks(options.run, limit).map(x => `${x.at}｜${checkText(x)}${x.stuck?.length ? `\n${x.stuck.map(y => `  - ${y.text}`).join('\n')}` : ''}`).join('\n') || '尚無太監檢查紀錄');
       return 0;
     }
-    if (sub === 'list') { const run = workflow.run(options.run); print({ reminders: run.reminders || [], resting: run.resting || null, userQuestion: run.userQuestion || null, laterQuestions: run.laterQuestions || [], last: run.taijian || null }); return 0; }
+    if (sub === 'list') { const run = workflow.run(options.run); print({ feedback: (run.feedback || []).slice(-10), reminders: run.reminders || [], resting: run.resting || null, userQuestion: run.userQuestion || null, laterQuestions: run.laterQuestions || [], last: run.taijian || null }); return 0; }
     if (sub === 'show') { const { previous, ...reminder } = workflow.taijian(options.run); print(reminder); return 0; }
     throw new Error('用法：remind add --text <內容> | remove --id <ID> | rest | back | ask --text <問題> [--file <方案檔>] [--blocks <W-ID,...>] | answer --user-quote <原話> | reopen | log [--limit N] | list | show');
   }

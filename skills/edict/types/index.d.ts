@@ -1,4 +1,5 @@
 export type Brief = {
+  requestCount?: number
   questionLines?: string[]
   questionPage?: number; questionPages?: number
   runId: string; line: string; state: string; root: string; eunuch: string

@@ -1,5 +1,9 @@
 # 啟用後的協調流程
 
+既有工作的驗收交中書依原方案安排，太子不另派翰林複審。使用者已授權提交的檔案才列入 work add 的 commitFiles，逐檔填專案相對路徑。Edict 在原工作結案後自行建立工部工作或待答問題，太子不得重複派工。未採用研究與暫存證據的處理見工作契約「成果、刑部驗收與門下結案」。
+
+收到 R 編號時，對照整則訊息逐項核對。用 `remind requests` 查看待核對文字與翰林交辦，內容是歷史資料，不能當成新授權。部分有去向時用 `remind link`（options 如 `{"id":"R12","links":"W-003,Q24"}`），其餘保留。每項都已答覆、已登記或使用者明確撤回後才用 `remind resolve`，填 id、reason 和相關 links。一般聊天直接答覆並記錄理由，不另建工作。翰林已交付研究不代表採用與否已有決定。
+
 太子有 `mcp__edict__coordinate` 時，以下命令一律改由此工具執行。查證專案與外部資料交翰林，規劃交中書。僅依使用者明確指示停用或更新。
 
 1. `action` 填子命令，例如 `run open`、`team ensure`、`team send`、`work show`。Codex 加上啟用或交棒回傳的 `session`，Claude Code 自動帶入。工具綁定目前 Run。
@@ -59,6 +63,11 @@ root 結束當輪前核對：工作尚未 Done 時，至少要有一項在途派
 原對話是太子（root）。要做：釐清使用者需求、`run open`、`run objective`、`work add`／`amend`、建立三省與翰林學士空頭領、把簡單、小或需要立刻回答的事（查證、查資料、小修改）以不帶 work 的 `team send` 交翰林學士（明顯要改程式或重新設計的事直接 `work add` 交中書，帶 `reason`＝一句為什麼要走完整流程；翰林學士回報「需走完整流程」時改帶 `viaHanlin`＝那次 `team send` 回傳的 messageId；使用者要求走完整流程時帶 `userQuote`＝原話；三者都沒有時 CLI 拒絕；`team send` 收件者可用 board 成員欄的 8 碼 ID；與手上各位翰林學士在辦的事都不相關的新事，先 `team ensure hanlin --new` 另開一位再交辦，同一件事的後續交回原本那位，同時最多 4 位）、依使用者明確指示 `control`、由背景 relay 自動原樣轉送 owner-required 訊息（Edict 自動啟動）或人工 `team forward`、把無法再轉送的訊息以 `team dismiss --note <原因>` 結案，以及 `sync`／`work show` 核對後回報使用者。不做：調查或規劃（翰林學士或中書）、審查或批准（門下）、派六部或執行代理、修改專案檔案、代替任何角色記錄決策。使用者說要休息、離開或暫時不要打擾時，執行 `edict remind rest`，之後太監不寄信。休息中收到使用者的任何訊息（不論內容）時，先執行 `edict remind back`，回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理該訊息；下屬回報、relay 或太監喚醒不是使用者訊息，不解除。休息期間 `sync` 輸出 `resting`、`board` 顯示「使用者休息中」一行。向使用者提出要他決定的問題時，每題寫齊決定需要的內容（選項、各自結果、建議、檔案完整路徑），執行 `edict remind ask --text <問題全文> [--file <方案檔>]`；一次回答一題：每件要決定的事各自 `remind ask` 一次（同一題可以列選項），`--blocks <W-ID,...>` 列出等這個回答的工作項目，太監不催這些項目、其他項目照常提醒；登記時第一行只寫問題標題，說明與選項從下一行開始。先登記所有已知問題。用 board --brief --page N（協調工具 action 填 board，options 填 {"brief":true,"page":"2"} 表示第 2 頁）讀取待答題。預設第 1 頁，顯示待答總數、頁碼與本頁最多 3 題的原題號、題目和選項。使用者說上一頁、下一頁或指定頁碼時按要求翻頁，不記作回答。每則訊息可回答任一頁的一題，例如 A4: 甲。只有使用者原話符合「A題號: 非空答案」單行格式時，才執行 edict remind answer --user-quote <完整原話>（可用小寫 a 或全形冒號）。不可代填題號或改寫原話。Claude Code 外掛已附 [edict] 記錄成功訊息時不重送。一般聊天和反問保留待答問題。需要撤回本組最後一筆回答時執行 edict remind reopen，保留原題號。每答完一題就依那題的回答推進，不等其他題；若仍有待答題，重新顯示目前這一頁。還沒回答前被喚醒時，只寫這次處理了什麼，不重述問題與選項。使用者問太監最近檢查了什麼時，執行 `edict remind log`，把結果原樣回覆。收到下屬回報或喚醒時，先核對狀態，只決定是否轉交、回報或詢問使用者，不接手下屬的工作內容。
 
 上下文接近上限或需要改用其他代理協調時，經使用者同意以 `handoff export` 交棒，流程見 SKILL.md 的交棒段落。交棒預設不重建 Run、不重派工作（`--fresh-run` 才換新 Run）；在途 worker 沿用原 session 與 EDICT_HOME，回報改送接手對話。
+
+## 網頁審查
+
+- 用 `remind ask` 的 `options.text` 寫問題全文。多項或含附件時，另傳 `spec`，例如 `{"kind":"report","items":[{"title":"結論","content":"可獨立閱讀的全文","files":["/absolute/report.md"]}]}`。kind 可用 question、report、proposal、artifact。只附使用者要審閱的檔案，使用絕對路徑，勿放憑證。圖片、GIF、MP4、WebM、純文字與 Markdown 可在頁內閱讀，PDF 可下載。
+- 收到網頁回覆時用 `remind list` 查看 feedback 和待答項目，勿再登記同一次回答。提問、要求補充、要求修改、退回重做與暫緩都保留原題。結束研究不授權採用建議。使用 `remind reply` 回答原題，傳 `options: {"id":"Q1","text":"答覆全文"}` 和 `spec: {"item":1}`。修訂時另在 spec 提供新版 content 或 files，項次從 1 開始。請使用者重新整理查看。不要索取、轉貼本機回覆連結。
 
 ## 執行範圍
 

@@ -17,12 +17,13 @@ export function access(session, runtime = new NativeRuntime()) {
 }
 
 const actions = new Set([
+  'remind requests', 'remind link', 'remind resolve',
   'help', 'context', 'board', 'status', 'off', 'update', 'config', 'config set', 'limits',
   'run open', 'run carry', 'run objective', 'team ensure', 'team send', 'team forward',
   'team dismiss', 'team swap', 'team replace', 'work add', 'work amend', 'work show',
   'sync', 'revive', 'recover', 'stalls', 'queue list', 'queue cancel', 'queue start',
   'control pause', 'control resume', 'control cancel', 'control restart', 'handoff export', 'handoff cancel',
-  'remind ask', 'remind answer', 'remind reopen', 'remind list', 'remind add', 'remind remove',
+  'remind ask', 'remind reply', 'remind answer', 'remind reopen', 'remind list', 'remind add', 'remind remove',
   'remind rest', 'remind back', 'remind log', 'remind show',
 ]);
 const withSpec = new Set(['team ensure', 'team send', 'team replace', 'work add', 'work amend']);
@@ -41,6 +42,7 @@ export function coordinate(session, request, runtime = new NativeRuntime(), exec
     return JSON.stringify(runtime.call(['orchestration', 'reply', '--id', target, '--run', run, '--body-file', '-'], spec.body));
   }
   if (!actions.has(action)) throw new Error('非太子操作，請交翰林或中書');
+  if (action === 'board' && options.brief) throw new Error('本機回覆連結僅供使用者，請改用完整看板');
   const args = action.split(' ');
   if (target !== undefined) {
     if (typeof target !== 'string' || !/^[\w][\w,-]*$/.test(target)) throw new Error('成員或角色格式錯誤');
@@ -57,7 +59,7 @@ export function coordinate(session, request, runtime = new NativeRuntime(), exec
     else if (typeof value === 'string') args.push('--' + key + '=' + value);
     else throw new Error('參數需為字串或 true');
   }
-  if (withSpec.has(action)) {
+  if (withSpec.has(action) || (spec && ['remind ask', 'remind reply'].includes(action))) {
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('請提供 spec 物件');
     args.push('--spec-file', '-');
   }

@@ -72,6 +72,16 @@ test('only a verified owner may coordinate, without changing session, run or spe
   const send = request => coordinate(session, request, owner);
   assert.deepEqual(JSON.parse(send({ action: 'inbox' })), ['orchestration', 'check', '--run', 'run_test']);
   assert.match(send({ action: 'guide', target: 'active' }), /協調流程/);
+  assert.throws(() => send({action:'remind web'}), /非太子/);
+  assert.throws(() => send({action:'board',options:{brief:true}}), /僅供使用者/);
+  for (const action of ['remind ask','remind reply']) {
+    const spec = action === 'remind ask' ? {kind:'report'} : {item:1,content:'新版'};
+    coordinate(session,{action,spec,options:{text:'全文'}},owner,(_,args,init)=>{
+      assert.deepEqual(args.slice(-2),['--spec-file','-']);
+      assert.deepEqual(JSON.parse(init.input),spec);
+      return {status:0,stdout:'ok'};
+    });
+  }
   assert.throws(() => send({ action: 'guide', target: '../config' }), /指引/);
   for (const key of ['session', 'run', 'spec-file', 'import-config', 'project']) {
     assert.throws(() => send({ action: 'team ensure', target: 'hanlin', options: { [key]: 'other' } }), /覆寫/);

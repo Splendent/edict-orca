@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Edict · 審查與回覆</title>
+<style>
+*{box-sizing:border-box}body{color-scheme:dark;margin:auto;max-width:1080px;padding:24px;background:#0d121a;color:#ebf1fa;font:17px/1.65 system-ui;overflow-wrap:anywhere}
+header,nav,footer,.buttons{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}
+b,h2,#status{color:#79decc}h1,h2{font-size:1.25rem;white-space:pre-wrap}article,dialog{background:#192331;border:1px solid #374961;border-radius:14px;padding:20px;margin-bottom:18px}
+button,textarea{font:inherit;background:#243346;color:inherit;border:1px solid #51667d;border-radius:9px;padding:8px 14px}
+button{cursor:pointer}button:hover,button:focus-visible{border-color:#76e8da}button:disabled{opacity:.5;cursor:default}
+button[aria-pressed=true],.primary{background:#086759;border-color:#69d4be;color:white}textarea{width:100%;background:#101822;margin-top:12px}
+pre,p{white-space:pre-wrap;font:inherit}small,summary{color:#afc3db}img,video{display:block;max-width:100%;max-height:70vh;margin:12px auto}a{color:#94cbff}
+footer{position:sticky;bottom:0;background:#0d121afa;padding:12px 0}dialog{margin:auto;width:min(92%,660px)}dialog::backdrop{background:#000a}
+</style>
+<header><strong>Edict　審查與回覆</strong><button id="refresh">重新整理</button></header>
+<p id="status" role="status">正在讀取…</p>
+<nav aria-label="問題"></nav><main></main>
+<footer hidden><button id="copy">複製回覆</button><button class="primary" id="preview">預覽並送出</button><small id="draft"></small></footer>
+<dialog aria-label="確認回覆"><h2>確認送給 Edict 的內容</h2><pre></pre>
+<button id="back">返回修改</button> <button class="primary" id="submit">確認送出</button></dialog>
+<script>
+const $ = selector => document.querySelector(selector)
+const token = location.hash.slice(1), urls = [], limit = 5
+let state, q, changes, page, key, payload
+const say = text => $('#status').textContent = text
+function add(parent, tag, text) {
+  const node = document.createElement(tag)
+  if (text !== undefined) node.textContent = text
+  parent.append(node)
+  return node
+}
+function button(parent, text, fn, selected) {
+  const el = add(parent,'button',text)
+  el.onclick = fn
+  if (selected !== undefined) el.setAttribute('aria-pressed',selected)
+  return el
+}
+async function api(path, data) {
+  const headers = {Authorization:'Bearer '+token}
+  if (data) headers['Content-Type']='application/json'
+  const res = await fetch(path,{headers,method:data?'POST':'GET',body:JSON.stringify(data)})
+  if (!res.ok) throw Error((await res.json()).error)
+  return path.startsWith('/file/') ? res.blob() : res.json()
+}
+async function media(parent,file,index,n) {
+  const box = add(parent,'div',file.name+' · 載入中')
+  try {
+    const blob = await api('/file/'+[q.number,q.revision,index,n].join('/'))
+    if (!box.isConnected) return
+    box.textContent = ''
+    if (file.type==='text/plain') { add(box,'pre',await blob.text()); return }
+    const url = URL.createObjectURL(blob)
+    urls.push(url)
+    if (file.type.startsWith('image/')) {
+      const img = add(box,'img'); img.alt=file.name; img.src=url
+    } else if (file.type.startsWith('video/')) {
+      const video = add(box,'video'); video.controls=true; video.src=url
+    }
+    const link=add(box,'a','下載 '+file.name); link.href=url; link.download=file.name
+  } catch(e) { box.textContent=file.name+' · '+e.message }
+}
+const pending = ['提問','要求修改','要求補充','退回重做','暫緩']
+const needsText = ['回答','提問','要求修改','要求補充','退回重做']
+function save() {
+  try {
+    localStorage.setItem(key,JSON.stringify(changes))
+    $('#draft').textContent='草稿已存於此瀏覽器，尚未送出'
+  } catch { $('#draft').textContent='無法儲存草稿，請複製備份' }
+}
+function show(question,offset=0) {
+  urls.splice(0).forEach(url=>URL.revokeObjectURL(url))
+  const main=$('main'), nav=$('nav')
+  main.replaceChildren(); nav.replaceChildren()
+  q=question
+  $('footer').style.display=q && !q.closed?'flex':'none'
+  if (!q) { say('目前沒有問題'); return }
+  history.replaceState(null,'','/Q'+q.number+location.hash)
+  const nextKey=['edict',state.runId,q.number,q.revision].join(':')
+  if(key!==nextKey) {
+    key=nextKey; changes={}
+    try { changes=JSON.parse(localStorage.getItem(key)||'{}') } catch {}
+  }
+  $('#draft').textContent=Object.keys(changes).length?'已載入草稿，尚未送出':'只送出已選動作的項目'
+  const questions=state.questions, pages=Math.ceil(questions.length/limit)
+  page=Math.floor(questions.indexOf(q)/limit)
+  add(nav,'small','待答 '+questions.filter(x=>!x.closed).length+' 題 · '+(page+1)+' / '+pages)
+  if(page) button(nav,'上一頁',()=>show(questions[(page-1)*limit]))
+  for(const x of questions.slice(page*limit,(page+1)*limit))
+    button(nav,'Q'+x.number+(x.closed?' 已回答':''),()=>show(x),q===x).title=x.title
+  if(page+1<pages) button(nav,'下一頁',()=>show(questions[(page+1)*limit]))
+  const sent=state.feedback.filter(x=>x.number===q.number)
+  say(sent.length ? '回覆已存入 Edict · '+(sent.some(x=>!x.sentAt)?'等待重試通知太子':'已通知太子') : '本機專用 · 請勿轉傳連結')
+  add(main,'h1','Q'+q.number+'　'+q.title)
+  if(q.closed) add(main,'p','已回答　'+q.answer)
+  if(q.kind==='report') add(main,'p','結束研究只代表讀完，不授權採用建議或修改專案。')
+  if(q.attachment) media(main,q.attachment,-1,0)
+  if(q.file) add(main,'p','無法預覽 '+q.file+'，請向太子索取內容。')
+  if(q.items.length>limit) {
+    const bar=add(main,'div')
+    if(offset) button(bar,'前 5 項',()=>show(q,offset-limit))
+    add(bar,'small',' 第 '+(offset+1)+'–'+Math.min(offset+limit,q.items.length)+' 項，共 '+q.items.length+' 項 ')
+    if(offset+limit<q.items.length) button(bar,'後 5 項',()=>show(q,offset+limit))
+  }
+  q.items.forEach((row,index)=>{
+    if(index<offset || index>=offset+limit) return
+    const el=add(main,'article')
+    add(el,'h2',(index+1)+' · '+(row.title===q.title?'回覆':row.title)+'　v'+row.version)
+    if(row.content) add(el,'p',row.content)
+    row.files.forEach((f,n)=>media(el,f,index,n))
+    for(const log of row.log) add(el,'p','v'+log.version+' '+log.action+'　'+log.text)
+    if(row.decision && !q.closed) add(el,'b','已記錄這項決定')
+    if(row.decision || q.closed) return
+    if(row.waiting) add(el,'b','等待太子'+row.waiting+'，請稍後重新整理。')
+    const bar=add(el,'div'); bar.className='buttons'
+    const change=changes[index] || {index,action:'',text:''}
+    const input=add(el,'textarea'); input.rows=3; input.maxLength=16000; input.value=change.text
+    input.setAttribute('aria-label','第 '+(index+1)+' 項回覆')
+    const hint=add(el,'small')
+    function sync() {
+      for(const b of bar.children) b.setAttribute('aria-pressed',b.dataset.action===change.action)
+      input.disabled=q.kind==='git' && ['甲','乙'].includes(change.action) && !input.value
+      input.placeholder=input.disabled?'Git 決定只記錄甲或乙':needsText.includes(change.action)?'請填寫內容':'補充說明（選填）'
+      hint.textContent=!change.action?'請選擇動作，再按一次可取消。':pending.includes(change.action)?
+        '這項仍待答。'+(change.action==='暫緩'?'先不決定。':change.action==='提問'?'請太子回答疑問。':'請太子交新版再審。'):'送出後記錄這項決定。'
+    }
+    for(const action of q.actions) {
+      if(row.waiting && !pending.includes(action)) continue
+      const b=button(bar,({甲:'甲 · 交工部 commit',乙:'乙 · 留在本機'})[action]||action,()=>{
+        if(q.kind==='git' && ['甲','乙'].includes(action) && input.value.trim()) {
+          hint.textContent='Git 決定只記錄甲或乙。請先清空文字，或選「提問」。'
+          return
+        }
+        change.action=change.action===action?'':action
+        changes[index]=change; sync(); save()
+      })
+      b.dataset.action=action
+    }
+    input.oninput=()=>{ change.text=input.value; changes[index]=change; save() }
+    sync()
+  })
+  window.scrollTo(0,0)
+}
+async function refresh() {
+  try {
+    state=await api('/state')
+    const n=Number(location.pathname.slice(2))
+    show(state.questions.find(x=>x.number===n)||state.questions[0])
+  } catch(e) { say('讀取失敗，請使用看板最新連結。'+e.message) }
+}
+function prepare() {
+  const rows=Object.values(changes).filter(c=>c.action||c.text.trim())
+  if (!rows.length || rows.some(c=>!c.action || needsText.includes(c.action)&&!c.text.trim())) {
+    say('請選擇動作並填妥必要內容，未決定的項目請留白。'); window.scrollTo(0,0); return
+  }
+  payload={number:q.number,revision:q.revision,changes:rows}
+  const lines=rows.map(c=>(c.index+1)+'. '+q.items[c.index].title+' · '+c.action+' '+c.text)
+  const simple=q.items.length===1 && ['回答','甲','乙'].includes(rows[0].action) && !rows[0].text.includes('\n') && (!rows[0].text || rows[0].action==='回答')
+  return simple?'A'+q.number+': '+(rows[0].action==='回答'?rows[0].text:rows[0].action):
+    'Q'+q.number+' 審查回覆\n'+lines.join('\n')
+}
+$('#copy').onclick=async()=>{
+  const text=prepare()
+  if(text) try { await navigator.clipboard.writeText(text); $('#draft').textContent='已複製，尚未送出' }
+  catch { window.prompt('請手動複製',text) }
+}
+$('#preview').onclick=()=>{
+  const text=prepare()
+  if(text) { $('dialog pre').textContent=text; $('dialog').showModal() }
+}
+$('#back').onclick=()=>$('dialog').close()
+$('#submit').onclick=async()=>{
+  $('#submit').disabled=true
+  try {
+    const result=await api('/feedback',payload)
+    try { localStorage.removeItem(key) } catch {}
+    changes={}
+    say(result.notified?'已存入 Edict 並通知太子':'已存入 Edict，等待重試通知太子')
+    await refresh()
+  } catch(e) { say('無法確認送出，請先重新整理核對。'+e.message); window.scrollTo(0,0) }
+  finally { $('dialog').close(); $('#submit').disabled=false }
+}
+$('#refresh').onclick=refresh
+refresh()
+</script></html>

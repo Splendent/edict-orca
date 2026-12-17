@@ -46,6 +46,7 @@ export function rootActivity(run) {
   if (run.cancelled) return '已取消整個 Run';
   if (run.enabled === false) return '已停用（off），不推進新工作';
   const waiting = [
+    ...(run.items.some(item => item.gitPending) ? ['等待 Git 重新查證'] : []),
     ...(run.pending.ownerRequired.length ? [`${run.pending.ownerRequired.length} 則訊息待轉送`] : []),
     ...(run.pending.unknown.length ? [`${run.pending.unknown.length} 個操作結果未知待 recover`] : []),
     ...(run.items.some(item => item.status === 'Review') ? [`${run.items.filter(item => item.status === 'Review').length} 項待核可或驗收`] : []),
@@ -115,9 +116,11 @@ export function briefLine(run, now = Date.now(), view = questionPage(run, 1)) {
     : run.pending.ownerRequired.length || run.pending.unknown.length ? '太子有待處理的轉送或未知結果'
     : run.items.some(item => item.status === 'Review') ? '有工作待核可或驗收'
     : run.pending.inFlight.length ? `下屬工作中（${run.pending.inFlight.length} 項）`
+    : run.items.some(item => item.gitPending) ? '等待 Git 重新查證'
     : open ? '太子待推進'
-    : run.items.length ? '全部完成' : '尚未建立工作';
-  return `Edict${state === '進行中' ? '' : `（${state}）`}｜${main}｜未完成 ${open}`;
+    : run.requestCount ? '太子待核對訊息' : run.items.length ? '全部完成' : '尚未建立工作';
+  return `Edict${state === '進行中' ? '' : `（${state}）`}｜${main}｜未完成 ${open}` +
+    (run.requestCount ? `｜待核對 ${run.requestCount}` : '');
 }
 
 // The fields a status box draws: the short line, the root's and the eunuch's state, the open question and the open work.
@@ -128,6 +131,7 @@ export function briefOf(run, now = Date.now(), page = 1) {
     question: view.first?.question || null, questionAge: view.first ? age(view.first.at, now) : null,
     questionLabel: view.label, questionFile: view.first?.file || null,
     questionLines: view.lines, questionPage: view.page, questionPages: view.pages,
+    requestCount: run.requestCount || 0,
     open: unfinished(run.items).map(({ id, title, status }) => ({ id, title, status })) };
 }
 
@@ -152,6 +156,7 @@ export function renderBoard(runs, { now = Date.now(), all = false, page = 1 } = 
       ? [`待使用者回答（${view.label}，${age(view.first.at, now)}提出）：${view.first.question}`, ...view.lines.slice(1)]
       : view.first ? [view.label, ...view.lines] : [];
     const pending = [
+      ...(run.requestCount ? [`尚有 ${run.requestCount} 則使用者訊息待核對（remind requests）`] : []),
       ...run.pending.ownerRequired.map(x => `訊息 ${x.messageId} 需要原對話轉送（edict relay 或 team forward；無法轉送時 team dismiss）`),
       ...run.pending.unknown.map(x => `操作 ${x.operationId}（${x.role}/${x.position}）結果未知，由原發起者 recover`),
     ];
