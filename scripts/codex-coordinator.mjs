@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createInterface } from 'node:readline';
 import { access, coordinate } from '../src/coordinator.mjs';
 import { codexSession } from '../src/session.mjs';
+import { Workflow } from '../src/workflow.mjs';
 
 const tool = {
   name: 'coordinate',
@@ -45,7 +46,24 @@ function rpc({ id, method, params }) {
   return response;
 }
 
-if (process.argv[2] === 'hook') {
+if (process.argv[2] === 'receive') {
+  try {
+    const event = JSON.parse(fs.readFileSync(0, 'utf8'));
+    if (event.hook_event_name === 'UserPromptSubmit' && event.session_id && event.prompt?.trim()
+      && !/^\s*(?:You have \d+ orchestration messages?\b|<hook_prompt\b|\/\w)/.test(event.prompt)) {
+      const session = codexSession(event.session_id);
+      const { role, run } = access(session);
+      if (role === 'unknown') throw new Error('無法確認太子身分');
+      if (role === 'owner' && run) {
+        const receipt = new Workflow(session).receive(run, event.prompt);
+        console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit',
+          additionalContext: `[edict] 已收件 ${receipt.id}，共 ${receipt.pending} 則待核對。部分處理用 remind link，整則都有去向才用 remind resolve。以 remind requests 查漏。` } }));
+      }
+    }
+  } catch (error) {
+    console.log(JSON.stringify({ systemMessage: 'Edict 未確認收件：' + error.message }));
+  }
+} else if (process.argv[2] === 'hook') {
   let reason;
   try { reason = denial(JSON.parse(fs.readFileSync(0, 'utf8'))); }
   catch (error) { reason = 'Edict 無法確認身分：' + error.message; }

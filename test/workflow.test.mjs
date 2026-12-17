@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, fileDigest, setExecutorLimit } from '../src/workflow.mjs';
@@ -51,7 +51,7 @@ function fixture(t) {
   const w = new Workflow('codex:workflow', runtime); w.open('Test independent work');
   const root = () => { runtime.actor = { owner: true }; };
   const as = member => { runtime.actor = { owner: false, dispatchId: member.dispatchId }; };
-  const add = (id = 'W-001') => w.add('run-test', { id, title: id, requirement: 'Implement in assigned scope', reads: ['src'], writes: ['src'], resources: [], acceptance: ['Check actual output'] });
+  const add = (id = 'W-001', options = {}) => w.add('run-test', { id, title: id, requirement: 'Implement in assigned scope', reads: ['src'], writes: ['src'], resources: [], acceptance: ['Check actual output'], ...options });
   add();
   const head = (role, work = 'W-001') => w.launch('run-test', role, 'head', role === 'zhongshu' ? undefined : work, { spec: 'Perform only assigned role', generation: 1 }).member;
   const zhongshu = head('zhongshu'); as(zhongshu);
@@ -69,6 +69,147 @@ function fixture(t) {
   as(bingbu);
   return { w, runtime, dir, project, proof, root, as, add, head, plan, approve, launch, zhongshu, menxia, shangshu, bingbu, xingbu, proposal };
 }
+
+import { startReviewServer, reviewUrl } from '../src/review-server.mjs';
+import { coordinatorEpoch } from '../src/workflow.mjs';
+
+test('review web saves decisions, retries notice, validates files, origin and revision', async t => {
+  const f = fixture(t), id = 'run-test';
+  f.root();
+  const epoch = coordinatorEpoch(f.w.run(id));
+  f.w.remindAsk(id, '審查', null, [], {kind:'report', items:[
+    {title:'第一項', content:'內容', files:[f.proof]}, {title:'第二項'}
+  ]});
+  const close = await startReviewServer(f.w, id, epoch);
+  try {
+    assert.equal(reviewUrl(id, 'other'), null);
+    const url = new URL(reviewUrl(id, f.w.session, 1));
+    const headers = {authorization:'Bearer '+url.hash.slice(1), origin:url.origin, 'content-type':'application/json'};
+    const read = async () => (await (await fetch(url.origin+'/state',{headers})).json()).questions[0];
+    assert.equal((await fetch(url)).status,200);
+    assert.equal((await fetch(url.origin+'/state')).status,403);
+    const send = (q, changes, h=headers) => fetch(url.origin+'/feedback',{method:'POST', headers:h,
+      body:JSON.stringify({number:1, revision:q.revision, changes})});
+    const q = await read(), done = {index:0, action:'結束研究'};
+    assert.equal(await (await fetch(url.origin+'/file/1/'+q.revision+'/0/0',{headers})).text(),'reviewed evidence');
+    assert.equal((await send(q,[done],{...headers,origin:'https://example.org'})).status,403);
+    assert.equal((await send(q,[done,{index:1,action:'採用'}])).status,409);
+    const remind = f.runtime.remind;
+    f.runtime.remind = () => { throw Error('offline'); };
+    const ask = {index:1,action:'要求補充',text:'補數字'};
+    assert.deepEqual(await (await send(q,[done,ask])).json(),{saved:true,notified:false});
+    assert.equal((await send(q,[done])).status,409);
+    const saved = new Workflow(f.w.session,f.runtime).run(id);
+    assert.equal(saved.userQuestion.parts[0].decision,'結束研究');
+    f.runtime.remind = remind;
+    assert.equal(f.w.notifyFeedback(id,epoch),true);
+    assert.equal(f.runtime.calls.at(-1).requestId,saved.feedback[0].id);
+    assert.equal(f.w.notifyFeedback(id,epoch),false);
+    const final = [{index:1,action:'結束研究'}];
+    assert.equal((await send(await read(),final)).status,409);
+    f.w.reviewReply(id,'Q1','已更新',{item:2,content:'數字'});
+    const updated = await read();
+    assert.equal(updated.items[1].version,2);
+    assert.equal((await (await send(updated,final)).json()).notified,true);
+    assert.equal((await read()).closed,true);
+    assert.equal(f.w.run(id).userQuestion,null);
+    f.w.remindReopen(id);
+    assert.equal((await send(updated,final)).status,409);
+    fs.writeFileSync(f.proof,'changed');
+    assert.equal((await send(await read(),[done])).status,409);
+  } finally { close(); }
+  assert.equal(reviewUrl(id,f.w.session),null);
+});
+
+test('review web relay opens a private link, retries saved feedback and removes link on shutdown', async t => {
+  const f = fixture(t), id = 'run-test', controller = new AbortController();
+  f.root();
+  const q = f.w.remindAsk(id, 'Approve?').userQuestion;
+  const epoch = coordinatorEpoch(f.w.run(id));
+  f.w.reviewFeedback(id, epoch, {number:1,revision:q.at,changes:[{index:0,action:'提問',text:'Why?'}]});
+  assert.throws(()=>f.w.remindAnswer(id,'A1: yes'), /待回覆/);
+  const polling = runRelay(f.w,id,{review:true,signal:controller.signal,interval:1,remindInterval:0,output:()=>{}});
+  try {
+    await new Promise(resolve=>setTimeout(resolve,100));
+    assert.ok(reviewUrl(id,f.w.session));
+    assert.ok(f.w.run(id).feedback[0].sentAt);
+    f.w.reviewReply(id,'Q1','Reason');
+    assert.equal(f.w.remindAnswer(id,'A1: yes').answer,'yes');
+  } finally { controller.abort(); await polling; }
+  assert.equal(reviewUrl(id,f.w.session),null);
+});
+
+test('intake survives restart and partial routing without exposing prompts to agents or the board', t => {
+  const f = fixture(t), run = 'run-test';
+  f.root();
+  assert.equal(f.w.receive(run, 'You have 1 orchestration message. Run orca orchestration check'), null);
+  const prompt = '查 Starglade，整理採用選項，再比較成本';
+  const { id } = f.w.receive(run, prompt);
+  const reopened = new Workflow('codex:workflow', f.runtime);
+  assert.equal(reopened.requests(run).rows[0].text, prompt);
+  assert.equal(briefOf(workflowBoard('codex:workflow', run)[0]).requestCount, 1);
+  assert.doesNotMatch(JSON.stringify(workflowBoard('codex:workflow', run)), /Starglade/);
+  f.as(f.bingbu);
+  assert.throws(() => reopened.requests(run), /太子/);
+  assert.throws(() => reopened.receive(run, 'test'), /太子/);
+  assert.throws(() => reopened.routeRequest(run, id, [], 'done', true), /太子/);
+  assert.doesNotMatch(JSON.stringify(reopened.show(run, undefined, { full: true })), /Starglade/);
+  f.root();
+  reopened.routeRequest(run, id, ['W-001']);
+  assert.throws(() => reopened.routeRequest(run, id, ['Q99'], 'done', true), /找不到/);
+  assert.throws(() => reopened.routeRequest(run, id, [], '', true), /處理結果/);
+  assert.deepEqual(reopened.requests(run, id).rows[0].links, ['W-001']);
+  reopened.remindAsk(run, '要採用哪些？');
+  assert.deepEqual(reopened.routeRequest(run, id, ['Q1'], '已交付比較，採用待決定', true).links, ['W-001', 'Q1']);
+  assert.equal(reopened.requests(run).total, 0);
+  assert.equal(reopened.run(run).userQuestion.number, 1);
+  reopened.receive(run, 'A1: 甲');
+  reopened.remindAnswer(run, 'A1: 甲');
+  assert.equal(reopened.requests(run).total, 0);
+  const next = reopened.receive(run, '檢查並修正');
+  reopened.add(run, { title: '檢查', requirement: '檢查', acceptance: ['報告'], userQuote: '檢查並修正' });
+  assert.deepEqual(reopened.requests(run, next.id).rows[0].links, ['W-002']);
+  assert.throws(() => reopened.routeRequest(run, id, [], 'again', true), /找不到/);
+});
+
+test('intake works through Codex stdin and Claude CLI with a simulated Orca owner', t => {
+  const f = fixture(t);
+  f.root();
+  const preload = path.join(f.dir, 'owner.cjs');
+  fs.writeFileSync(preload, `if (process.argv.includes('run-current')) {
+    if (process.env.EDICT_INCOMING_TEXT) process.exit(1);
+    console.log(JSON.stringify({ok:true,result:{run:{id:'run-test'}}})); process.exit(0);
+  }`);
+  const invoke = (args, input, env = {}) => {
+    const result = spawnSync(process.execPath, args, { input, encoding: 'utf8',
+      env: { ...process.env, EDICT_AUTO_RELAY: '0', ORCA_CLI_COMMAND: process.execPath,
+        NODE_OPTIONS: '--require ' + JSON.stringify(preload), ...env } });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim() ? JSON.parse(result.stdout) : null;
+  };
+  const send = prompt => invoke(['scripts/codex-coordinator.mjs', 'receive'],
+    JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'workflow', prompt }));
+  assert.equal(send('You have 1 orchestration message. Run orca orchestration check'), null);
+  assert.match(send('first').hookSpecificOutput.additionalContext, /已收件 R/);
+  const cli = ['skills/edict/scripts/edict.mjs', 'remind'];
+  const run = ['--session', 'codex:workflow', '--run', 'run-test'];
+  const received = invoke([...cli, 'receive', ...run], '', { EDICT_INCOMING_TEXT: 'second' });
+  assert.equal(received.pending, 2);
+  assert.deepEqual(invoke([...cli, 'requests', ...run]).rows.map(r => r.text), ['first', 'second']);
+  assert.equal(invoke([...cli, 'resolve', ...run, '--id', received.id, '--links', 'W-001', '--reason', 'registered']).pending, 1);
+});
+
+test('intake masks credentials and paginates without deduplicating repeated instructions', t => {
+  const f = fixture(t), run = 'run-test';
+  f.root();
+  f.w.receive(run, 'token=test-example-only');
+  for (let i = 0; i < 10; i++) f.w.receive(run, '繼續');
+  const { rows, total } = f.w.requests(run);
+  assert.equal(total, 11);
+  assert.equal(rows.length, 10);
+  assert.equal(rows[0].text, '<REDACTED>');
+  assert.equal(f.w.requests(run, undefined, 2).rows.length, 1);
+});
 
 function relayFixture(t, { work = 'W-001', kind = 'handoff' } = {}) {
   const f = fixture(t);
@@ -1352,6 +1493,110 @@ test('a plan whose acceptance is left to 門下 closes without 刑部; switching
   assert.equal(f.w.show('run-test').items[0].status, 'Done');
 });
 
+test('Git follow-up separates closure, question, dispatch and verified commit', t => {
+  const f = fixture(t);
+  const git = (...args) => execFileSync('git', ['-C', f.project, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  f.as(f.zhongshu);
+  const plan = f.w.plan('run-test', 'W-001', { generation: 1, description: 'Write src/result.txt', reads: ['src'], writes: ['src'], acceptance: ['Check actual output'], acceptanceBy: 'menxia' });
+  f.as(f.menxia); f.approve(plan.digest);
+  f.as(f.bingbu); const started = f.launch();
+  const file = path.join(f.project, 'src/result.txt'), draft = path.join(f.project, 'src/draft.md');
+  const ignored = path.join(f.project, 'src/畫面.png');
+  fs.writeFileSync(path.join(f.project, '.gitignore'), '*.png\n');
+  fs.writeFileSync(ignored, 'local preview');
+  fs.writeFileSync(file, 'deliver'); fs.writeFileSync(draft, 'declined');
+  fs.writeFileSync(path.join(f.project, 'unrelated.txt'), 'leave alone');
+  f.as(started.member);
+  const result = f.w.result('run-test', started.operation.id, { files: [file, draft, ignored] }).result;
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test'); f.as(f.menxia);
+  const exception = { file: draft, kind: 'rejected-research', reason: 'User declined the proposal' };
+  const close = gitExclusions => f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'approved', evidence: [f.proof], gitExclusions });
+  git('add', '--', 'src/result.txt');
+  assert.throws(() => close([exception, { ...exception, file }]), /Git 例外/);
+  const decision = close([exception]);
+  assert.deepEqual(decision.git.links, [{ question: 1 }]);
+  assert.equal(f.w.show('run-test').items[0].status, 'Done');
+  f.root();
+  const q = f.w.run('run-test').userQuestion;
+  assert.deepEqual(q.gitJob.files.map(x => x.file), [file]);
+  assert.throws(()=>f.w.reviewFeedback('run-test', null, {number:1,revision:q.at,changes:[{index:0,action:'甲',text:'先不要'}]}), /Git 決定/);
+  assert.throws(() => f.w.remindAnswer('run-test', 'A1: 好'), /明確選擇/);
+  f.w.remindAnswer('run-test', 'A1: 乙');
+  assert.equal(f.w.show('run-test').items.length, 1);
+  assert.equal(f.w.show('run-test').items[0].gitStatus, '僅留本機');
+  f.w.remindReopen('run-test');
+  f.w.remindAnswer('run-test', 'A1: 甲');
+  const job = f.w.run('run-test').items['W-002'];
+  assert.equal(job.gitJob.source, 'W-001');
+  f.w.relay('run-test'); f.w.relay('run-test');
+  assert.equal(f.w.run('run-test').messages.filter(m => m.work === job.id).length, 1);
+  assert.throws(() => f.w.remindReopen('run-test'), /已交接/);
+  f.as(f.zhongshu);
+  const p = f.w.plan('run-test', job.id, { generation: 1, description: 'Commit', resources: job.resources });
+  f.as(f.menxia); f.approve(p.digest, job.id);
+  const spec = { generation: 1, spec: 'Commit approved output', resources: job.resources };
+  f.as(f.shangshu);
+  assert.throws(() => f.launch(job.id, spec), /限工部/);
+  const worker = f.w.launch('run-test', 'gongbu', 'executor', job.id, spec);
+  f.as(worker.member);
+  const report = path.join(process.env.EDICT_HOME, 'artifacts', worker.operation.id, 'commit.txt');
+  fs.mkdirSync(path.dirname(report), { recursive: true });
+  fs.writeFileSync(report, 'fixture');
+  const submit = commit => f.w.result('run-test', worker.operation.id, { files: [report], commit });
+  assert.throws(() => submit('bad'), /完整 commit/);
+  const head = git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit-tree', git('write-tree'), '-m', 'fixture');
+  git('update-ref', 'HEAD', head);
+  git('add', '--', '.gitignore');
+  const extra = git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit-tree', git('write-tree'), '-p', head, '-m', 'other work');
+  git('update-ref', 'HEAD', extra);
+  assert.throws(() => submit(extra), /檔案與核准清單不符/);
+  const receipt = submit(head);
+  f.runtime.rows.find(x => x.dispatchId === worker.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test'); f.as(f.menxia);
+  f.w.review('run-test', job.id, { generation: 1, kind: 'closure-confirmation', digest: receipt.result.digest, verdict: 'approved', evidence: [f.proof] });
+  const view = f.w.show('run-test');
+  assert.equal(view.items.length, 2);
+  assert.equal(view.items[1].commit, head);
+  assert.ok(view.items[0].gitStatus.includes(head.slice(0, 10)));
+  assert.ok(renderBoard(workflowBoard(f.w.session, 'run-test')).includes(head.slice(0, 10)));
+  assert.match(git('status', '--short'), /\?\? unrelated.txt/);
+});
+
+test('Git follow-up schedules authorized paths without asking and refuses stale content', t => {
+  const f = fixture(t);
+  execFileSync('git', ['-C', f.project, 'init', '-q']);
+  f.root(); f.add('W-002', { commitFiles: ['src/file.txt'] });
+  f.as(f.zhongshu);
+  const plan = f.w.plan('run-test', 'W-002', { generation: 1, description: 'Write file', writes: ['src'], acceptanceBy: 'menxia' });
+  f.as(f.menxia); f.approve(plan.digest, 'W-002');
+  f.as(f.shangshu); const started = f.launch('W-002');
+  const file = path.join(f.project, 'src/file.txt');
+  fs.writeFileSync(file, 'one'); f.as(started.member);
+  const result = f.w.result('run-test', started.operation.id, { files: [file] }).result;
+  f.runtime.rows.find(x => x.dispatchId === started.member.dispatchId).state = 'succeeded';
+  f.root(); f.w.sync('run-test'); f.as(f.menxia);
+  const saved = process.env.GIT_INDEX_FILE;
+  process.env.GIT_INDEX_FILE = file;
+  try {
+    const decision = f.w.review('run-test', 'W-002', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'approved', evidence: [f.proof] });
+    assert.equal(decision.git.pending, true);
+    assert.equal(f.w.run('run-test').items['W-002'].done, true);
+  } finally {
+    if (saved === undefined) delete process.env.GIT_INDEX_FILE; else process.env.GIT_INDEX_FILE = saved;
+  }
+  f.root(); f.w.relay('run-test');
+  assert.deepEqual(f.w.run('run-test').items['W-002'].gitLinks, [{ work: 'W-003' }]);
+  const run = f.w.run('run-test'), job = run.items['W-003'];
+  assert.ok(!run.userQuestion);
+  f.as(f.zhongshu);
+  const p = f.w.plan('run-test', job.id, { generation: 1, description: 'Commit', resources: job.resources });
+  f.as(f.menxia); f.approve(p.digest, job.id);
+  fs.writeFileSync(file, 'two'); f.as(f.shangshu);
+  assert.throws(() => f.w.launch('run-test', 'gongbu', 'executor', job.id, { generation: 1, spec: 'Commit', resources: job.resources }), /版本已變更/);
+});
+
 test('a plan without acceptanceBy still needs 刑部 before closure', t => {
   const f = fixture(t), started = f.launch();
   const file = path.join(f.project, 'src/result.txt'); fs.writeFileSync(file, 'delivered');
@@ -1605,11 +1850,13 @@ test('a new Run takes the quiet items at once; a busy item waits in the old Run 
   f.root();
   f.w.remindAsk('run-test', 'First?', null, ['W-002']);
   f.w.remindAsk('run-test', 'Second?', null, ['W-001']);
+  const receipt = f.w.receive('run-test', 'Do not forget this');
   const { resting } = f.w.remindRest('run-test', true);
   const opened = f.w.open('Next goal', 'run-test');
   assert.deepEqual(opened.resting, resting);
   assert.deepEqual(opened.userQuestion.blocks, ['W-002']);
   assert.deepEqual(opened.laterQuestions[0].blocks, ['W-001']);
+  assert.equal(f.w.requests('run-next').rows[0].id, receipt.id);
   assert.equal(f.w.run('run-test').userQuestion, undefined);
   assert.equal(f.w.remindRest('run-next', false).released, true);
   assert.equal(f.w.remindAnswer('run-next', 'A1: yes').next.number, 2);
@@ -1661,8 +1908,13 @@ test('翰林學士 takes the root errands straight, edits at most three claimed 
   const f = fixture(t);
   fs.writeFileSync(path.join(f.project, 'src', 'a.txt'), 'a');
   f.root();
-  const hanlin = f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'Wait for errands from the root' }).member;
+  const opened = f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: '請複審 W-001' });
+  const hanlin = opened.member;
+  assert.doesNotMatch(opened.operation.spec, /W-001/);
   assert.equal(hanlin.title, '翰林學士');
+  for (const kind of ['handoff', 'report']) {
+    assert.throws(() => f.w.message('run-test', hanlin.id, undefined, '請驗收W-001的成果', undefined, undefined, kind), /翰林不承接/);
+  }
   // Without new, ensure keeps the one 翰林學士; with new, the root opens more for unrelated errands, up to the limit.
   assert.equal(f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'x' }).member.id, hanlin.id);
   const more = [1, 2, 3].map(() => f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'x', new: true }).member.id);
@@ -1670,19 +1922,22 @@ test('翰林學士 takes the root errands straight, edits at most three claimed 
   assert.throws(() => f.w.launch('run-test', 'hanlin', 'head', undefined, { spec: 'x', new: true }), /翰林學士已有 4 位（上限 4）/);
   const zhongshu = f.w.launch('run-test', 'zhongshu', 'head', undefined, { spec: 'x' }).member.id;
   assert.equal(f.w.launch('run-test', 'zhongshu', 'head', undefined, { spec: 'x', new: true }).member.id, zhongshu, 'only 翰林學士 opens another');
-  assert.equal(f.w.message('run-test', more[2].slice(0, 8), undefined, 'An unrelated question').state, 'delivered');
+  const unrelated = f.w.message('run-test', more[2].slice(0, 8), undefined, 'An unrelated question');
+  assert.equal(unrelated.state, 'delivered');
   assert.throws(() => f.w.launch('run-test', 'hanlin', 'head', 'W-001', { spec: 'x', generation: 1 }), /翰林學士不處理工作項目/);
   assert.throws(() => f.w.message('run-test', 'ffffffff', undefined, 'x'), /找不到成員 ffffffff/);
   assert.throws(() => f.w.message('run-test', hanlin.id.slice(0, 4), undefined, 'x'), /找不到成員/);
   // The board's member column shows 8 characters; that prefix reaches the member.
   const errand = f.w.message('run-test', hanlin.id.slice(0, 8), undefined, 'Check what src/a.txt says and fix its typo');
   assert.equal(errand.state, 'delivered');
+  assert.deepEqual(f.w.requests('run-test').rows.map(x => x.viaHanlin), [unrelated.id, errand.id]);
   // The root's CLI path: an item names the errand 翰林學士 sent back, or the user's words.
   const item = (id, extra) => f.w.add('run-test', { id, title: id, requirement: 'x', acceptance: ['x'], ...extra }, { requireRoute: true });
   assert.throws(() => item('W-R1'), /必須帶 reason、viaHanlin 或 userQuote/);
   assert.deepEqual(item('W-R0', { reason: '面板要重新設計' }).route, { reason: '面板要重新設計' });
   assert.throws(() => item('W-R1', { viaHanlin: f.started?.operation?.id ?? 'nope' }), /不是太子已送達翰林學士/);
   assert.deepEqual(item('W-R1', { viaHanlin: errand.id }).route, { viaHanlin: errand.id });
+  assert.deepEqual(f.w.requests('run-test').rows.map(x => x.viaHanlin), [unrelated.id]);
   assert.throws(() => item('W-R2', { viaHanlin: errand.id }), /已用於 W-R1/);
   assert.deepEqual(item('W-R2', { userQuote: '這個走完整流程' }).route, { userQuote: '這個走完整流程' });
   f.as(hanlin);

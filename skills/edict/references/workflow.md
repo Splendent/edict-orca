@@ -112,6 +112,8 @@ edict team ensure hanlin --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --s
 
 ### 翰林學士
 
+太子用 `team ensure` 建立空頭領時，系統固定送出待命指示。另用 `team send` 交辦獨立小事。既有工作要補查證據、可讀性或其他驗收條件，交中書修訂原方案，依 `acceptanceBy` 由門下或刑部核對。不得另派翰林或待詔重複驗收。需使用者同意的事項仍須取得本人決定。
+
 翰林學士處理太子直接交辦的簡單、小或需要立刻回答的事，不建立工作項目，不經中書方案、門下核可與刑部驗收。root 以不帶 work 的 `team send` 交辦，正文寫要查或要改什麼；翰林學士以原生 worker_done 直接回報 root。翰林學士可以同時有好幾位：與每位在辦的事都不相關的新事，root 以 `edict team ensure hanlin --new` 另開一位（spec 同空頭領）再 `team send` 給它；同一件事的後續交回已有前情的那位。同時最多 4 位，已滿時 `--new` 被拒絕並列出現有成員 ID，改交其中一位。不帶 `--new` 的 ensure 沿用既有的那位。中書、門下、尚書與六部都不能交辦給翰林學士，翰林學士也不能交接給它們。
 
 - 預設自己做：查證、讀程式碼或文件、回答問題。
@@ -291,6 +293,19 @@ edict team swap zhongshu,shangshu --session "$EDICT_SESSION_ID" --run "$EDICT_RU
 
 ## 成果、刑部驗收與門下結案
 
+門下核准後原工作即結案。Edict 只檢查交付清單中的專案變更。沒有變更、純方案、操作成果目錄、Git 忽略的未追蹤檔案、非 Git 專案及交付清單外的變更不派提交工作。
+
+1. 太子只在使用者已授權提交時於 `work add` 指定 `"commitFiles":["src/result.txt"]`。逐檔填專案相對路徑，限 writes 範圍。不能以寫入權、內部驗收或採用研究建議代替提交授權。
+2. Edict 按工作樹分組。已授權且仍有變更的檔案自動建立獨立工作。其餘變更登記成待答問題。回答「甲」建立提交工作，「乙」保留本機。兩者都不修改原工作狀態。Git 暫時無法讀取時由 relay 重試。
+3. relay 將提交工作交給中書。中書讀取 `gitJob`，方案使用 `acceptanceBy: "menxia"`、空 writes 和原 `resources`。門下放行後尚書派工部一名 implementation executor，指定 `gitJob.root` 所在工作樹和 `gitJob.resource`。若有其他工作樹，使用 `path:<絕對路徑>`。
+4. 工部核對原工作編號、版本和暫存區，只將 `gitJob.files` 指定的版本做成一筆 commit。版本不同或夾帶其他修改時停止並回報。不得推送、合併、刪除其他變更。以 `work result` 回報 `{"files":["<EDICT_HOME>/artifacts/<operationId>/receipt.txt"],"commit":"<完整雜湊>"}`。門下核准提交工作時，Edict 再核對 Git 歷史、檔案清單與版本，原工作透過 `gitLinks` 連回提交工作及其 commit。
+
+未採用的研究和暫存證據優先放在 `EDICT_HOME/artifacts/<operationId>`。已列為交付的未追蹤檔案可由門下在 `closure-confirmation` 逐檔附上理由。只允許 `rejected-research` 或 `temporary-evidence`，已追蹤或已暫存的檔案不能豁免。
+
+```json
+{"gitExclusions":[{"file":"/absolute/project/results/draft.md","kind":"rejected-research","reason":"使用者已否決此方案，草稿只保留在本機"}]}
+```
+
 只有六部的 implementation executor 能以自己的 operation 提交交付。`/tmp/edict-result.json`：
 
 ```json
@@ -341,7 +356,7 @@ edict review record --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W
 edict work show --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001
 ```
 
-設計型工作（需求 writes 為空、沒有任何 implementation 交付）以方案本體為交付物：門下核可方案後，closure-confirmation 的 digest 填目前方案 digest，不需 work result 與刑部 artifact-acceptance；仍須沒有在途 executor。只要需求授權了寫入，就必須有成果與刑部驗收。
+設計型工作（需求 writes 為空、沒有任何 implementation 交付）以方案本體為交付物：門下核可方案後，closure-confirmation 的 digest 填目前方案 digest，不需 work result 與刑部 artifact-acceptance；仍須沒有在途 executor。授權寫入的工作及工部提交工作都要交付成果，依 acceptanceBy 驗收。
 
 門下 closure-confirmation 記為 rejected 時，在 reason 列出缺口並以 team send 交回尚書；尚書修正後，成果有變更須重新經刑部驗收，只補證據時直接再交門下確認。太監提醒會把該項列為等待尚書修正。
 

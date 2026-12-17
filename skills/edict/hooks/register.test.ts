@@ -175,9 +175,11 @@ test('a head or a watcher that ran an edict command with the root\'s session sho
 test('only explicit answers in the root conversation go to Edict', async ($, on) => {
   const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '-', eunuch: '-', owner: true, question: '甲或乙', questionAge: '剛剛', open: [] }
   const calls: string[][] = []
+  const received: string[] = []
   on('process.run', (_, e) => {
     calls.push(e.argv.slice(2))
-    const out = e.argv[2] === 'board' ? [brief] : e.argv[3] === 'list' ? { resting: null, userQuestion: { question: '甲或乙', number: 1 } } : { number: 1, question: '甲或乙', answer: '甲', next: { question: '丙或丁', number: 2 }, left: 1 }
+    if (e.argv[3] === 'receive') received.push(String(e.init?.env?.EDICT_INCOMING_TEXT))
+    const out = e.argv[2] === 'board' ? [brief] : e.argv[3] === 'receive' ? { id: 'R12', pending: 1 } : e.argv[3] === 'list' ? { resting: null, userQuestion: { question: '甲或乙', number: 1 } } : { number: 1, question: '甲或乙', answer: '甲', next: { question: '丙或丁', number: 2 }, left: 1 }
     return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
@@ -195,6 +197,7 @@ test('only explicit answers in the root conversation go to Edict', async ($, on)
   await $.prompt.submit({ text: '為什麼？', asUser: true })
   expect(calls.some(c => c[1] === 'answer')).toBe(false)
   await $.prompt.submit({ text: ' A1: 甲 ', asUser: true })
+  expect(received).toEqual(['甲', '為什麼？'])
   expect(calls.find(c => c[1] === 'answer')).toEqual(['remind', 'answer', '--session', 'claude:57e1', '--run', 'run_x', '--user-quote', 'A1: 甲'])
   expect(seen.at(-1)?.some(note => note.includes('已自動記錄 Q1') && note.includes('甲或乙') && note.includes('任選一題回答。例如 Q2') && note.includes('丙或丁') && note.includes('不等其他題'))).toBe(true)
   expect(toasts.some(t => t.includes('已記錄 Q1 的回答'))).toBe(true)
