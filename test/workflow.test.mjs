@@ -139,6 +139,47 @@ test('review web relay opens a private link, retries saved feedback and removes 
   assert.equal(reviewUrl(id,f.w.session),null);
 });
 
+test('review web resolves registered sibling documents and rejects unlisted or changed files', async t => {
+  const f=fixture(t), id='run-test';
+  f.root();
+  const report=path.join(f.dir,'report.md'), doc=path.join(f.dir,'detail.md');
+  fs.writeFileSync(report,'[Detail](detail.md#title)');
+  fs.writeFileSync(doc,'# Title');
+  const q=f.w.remindAsk(id,'Review',report).userQuestion;
+  const close=await startReviewServer(f.w,id,coordinatorEpoch(f.w.run(id)));
+  try {
+    const url=new URL(reviewUrl(id,f.w.session));
+    const get=name=>fetch(url.origin+'/file/1/'+q.revision+'/-1/0/'+name,{headers:{authorization:'Bearer '+url.hash.slice(1)}});
+    assert.equal((await get('detail.md')).status,409);
+    f.w.remindAsk(id,'Detail',doc);
+    assert.equal(await (await get('detail.md')).text(),'# Title');
+    assert.equal((await get('..%2Fdetail.md')).status,403);
+    fs.writeFileSync(doc,'# Updated');
+    assert.equal((await get('detail.md')).status,409);
+  } finally {close();}
+});
+
+test('review worker serves HTTP while the relay thread is synchronously blocked', async t => {
+  const f=fixture(t);
+  const {startReviewWorker}=await import('../src/review-server.mjs');
+  const close=await startReviewWorker(f.w.session,'run-test',null,assert.fail);
+  try {
+    const origin=new URL(reviewUrl('run-test',f.w.session)).origin;
+    // The child must finish before this thread can service any requests.
+    const child=spawnSync(process.execPath,['-e',
+      'fetch(process.argv[1]).then(r=>r.text()).then(html=>console.log(html.includes("Edict")))',origin],
+      {encoding:'utf8',timeout:5000});
+    assert.equal(child.stdout?.trim(),'true',child.error?.message || child.stderr);
+  } finally { await close(); }
+});
+
+test('swap scan reads one snapshot for members without pending swaps', () => {
+  let reads=0;
+  const members=Object.fromEntries(Array.from({length:271},(_,id)=>[id,{id}]));
+  assert.deepEqual(Workflow.prototype.swapDue.call({run(){reads++;return {members};}},'test'),[]);
+  assert.equal(reads,1);
+});
+
 test('intake survives restart and partial routing without exposing prompts to agents or the board', t => {
   const f = fixture(t), run = 'run-test';
   f.root();

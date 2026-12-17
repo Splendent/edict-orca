@@ -194,9 +194,11 @@ test('review web CLI links the owner board and accepts a revised item over stdin
     assert.equal(result.status,0,result.stderr);
     return JSON.parse(result.stdout);
   };
-  invoke(['remind','ask','--text','Review'],{kind:'report',items:[{title:'Check'}]});
+  invoke(['remind','ask','--text','Review\nDetails'],{kind:'report',items:[{title:'Check'}]});
   const url = new URL(invoke(['remind','web']).url);
-  assert.ok(invoke(['board','--brief'])[0].questionLines.some(line=>line.includes(url.href)));
+  const lines = invoke(['board','--brief'])[0].questionLines;
+  assert.equal(lines[0],'Q1 Review');
+  assert.ok(lines.some(line=>line.includes(url.href)));
   const headers = {authorization:'Bearer '+url.hash.slice(1)};
   const read = async () => (await (await fetch(url.origin+'/state',{headers})).json()).questions[0];
   assert.equal((await read()).kind,'report');

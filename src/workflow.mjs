@@ -2979,7 +2979,8 @@ export class Workflow {
   // Replaces every member with a pending swap that has ended. A member still running is left for a later round.
   swapDue(runId, { only } = {}) {
     const rows = [];
-    for (const id of Object.keys(this.run(runId).members)) {
+    const candidates = Object.values(this.run(runId).members).filter(m => m.swap && !m.swap.finishedAt && !m.retired);
+    for (const { id } of candidates) {
       if (only && !only.includes(id)) continue;
       const run = this.run(runId), member = run.members[id];
       if (!member.swap || member.swap.finishedAt || member.retired) continue;

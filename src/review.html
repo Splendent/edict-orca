@@ -10,6 +10,10 @@ button{cursor:pointer}button:hover,button:focus-visible{border-color:#76e8da}but
 button[aria-pressed=true],.primary{background:#086759;border-color:#69d4be;color:white}textarea{width:100%;background:#101822;margin-top:12px}
 pre,p{white-space:pre-wrap;font:inherit}small,summary{color:#afc3db}img,video{display:block;max-width:100%;max-height:70vh;margin:12px auto}a{color:#94cbff}
 footer{position:sticky;bottom:0;background:#0d121afa;padding:12px 0}dialog{margin:auto;width:min(92%,660px)}dialog::backdrop{background:#000a}
+section{line-height:1.75}section p{margin:.65em 0}section h2,section h3{margin:1.4em 0 .4em}section strong{color:#fcdb98}
+.local{background:none;border:0;padding:0;color:#94cbff;text-decoration:underline;text-underline-offset:.2em;text-align:left}
+#report{width:min(94%,880px);max-height:90vh;padding-top:0}#report header{position:sticky;top:0;background:#192331;padding:14px 0}
+section :focus{outline:2px solid #79decc;scroll-margin-top:90px}
 </style>
 <header><strong>Edict　審查與回覆</strong><button id="refresh">重新整理</button></header>
 <p id="status" role="status">正在讀取…</p>
@@ -17,6 +21,7 @@ footer{position:sticky;bottom:0;background:#0d121afa;padding:12px 0}dialog{margi
 <footer hidden><button id="copy">複製回覆</button><button class="primary" id="preview">預覽並送出</button><small id="draft"></small></footer>
 <dialog aria-label="確認回覆"><h2>確認送給 Edict 的內容</h2><pre></pre>
 <button id="back">返回修改</button> <button class="primary" id="submit">確認送出</button></dialog>
+<dialog id="report" aria-label="參考文件"><header><b></b><button id="return">返回原文</button></header><section></section></dialog>
 <script>
 const $ = selector => document.querySelector(selector)
 const token = location.hash.slice(1), urls = [], limit = 5
@@ -41,12 +46,53 @@ async function api(path, data) {
   if (!res.ok) throw Error((await res.json()).error)
   return path.startsWith('/file/') ? res.blob() : res.json()
 }
+$('#return').onclick=()=>$('#report').close()
+function markdown(box,text,base,anchor='') {
+  box.replaceChildren()
+  let target
+  for(const line of text.split(/\r?\n/)) {
+    if(!line.trim()) continue
+    const heading=/^(#{1,6})\s+(.+)$/.exec(line)
+    const row=add(box,heading ? 'h'+Math.min(6,heading[1].length+1) : 'p')
+    const body=heading?heading[2]:line.replace(/^[-*] /,'• ')
+    let end=0
+    for(const m of body.matchAll(/!?\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*/g)) {
+      row.append(body.slice(end,m.index))
+      end=m.index+m[0].length
+      const [,label,href,bold]=m
+      if(bold) add(row,'strong',bold)
+      else if(/^https?:\/\/[^\s]+$/i.test(href)) {
+        const link=add(row,'a',label)
+        link.href=href; link.target='_blank'; link.rel='noopener noreferrer'
+      } else if(/^(?:\.\/)?[^\\/:?#]+\.md(?:#.*)?$/i.test(href)) {
+        button(row,label,async()=>{
+          const dialog=$('#report'), section=$('#report section')
+          if(!dialog.open) dialog.showModal()
+          try {
+            const [name,hash='']=href.replace(/^\.\//,'').split('#').map(decodeURIComponent)
+            $('#report b').textContent=name
+            section.textContent='載入中…'
+            const result=await api(base+'/'+encodeURIComponent(name))
+            dialog.scrollTop=0
+            markdown(section,await result.text(),base,hash)
+          } catch(e) { section.textContent='無法開啟文件。'+e.message }
+        }).className='local'
+      } else row.append(label+'（無法開啟此連結）')
+    }
+    row.append(body.slice(end))
+    if(anchor && heading && row.textContent.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu,'').replace(/\s/g,'-')===anchor) target=row
+  }
+  if(target) { target.tabIndex=-1; target.focus(); target.scrollIntoView({block:'start'}) }
+  else if(anchor) box.prepend('未找到指定章節，以下為全文。')
+}
 async function media(parent,file,index,n) {
   const box = add(parent,'div',file.name+' · 載入中')
   try {
-    const blob = await api('/file/'+[q.number,q.revision,index,n].join('/'))
+    const base = '/file/'+[q.number,q.revision,index,n].join('/')
+    const blob = await api(base)
     if (!box.isConnected) return
     box.textContent = ''
+    if (/\.md$/i.test(file.name)) { markdown(add(box,'section'),await blob.text(),base); return }
     if (file.type==='text/plain') { add(box,'pre',await blob.text()); return }
     const url = URL.createObjectURL(blob)
     urls.push(url)
