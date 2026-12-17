@@ -25,7 +25,7 @@
 1. 下載 [已發布版本](https://github.com/Splendent/edict-orca/releases)，檢查原始碼並預覽安裝位置。
 
    ```sh
-   git clone --branch v0.4.0-beta.32 https://github.com/Splendent/edict-orca.git
+   git clone --branch v0.4.0-beta.33 https://github.com/Splendent/edict-orca.git
    cd edict-orca
    node scripts/install-local.mjs --dry-run
    ```
@@ -37,7 +37,7 @@
    node bin/edict.mjs --version
    ```
 
-   預期顯示 `edict-orca 0.4.0-beta.32`。請保留安裝目錄，技能連結會指向這裡。
+   預期顯示 `edict-orca 0.4.0-beta.33`。請保留安裝目錄，技能連結會指向這裡。
 
 3. 在 Orca 的 **Settings → Orchestration → Nested worker depth** 將代理層數設為至少 **3**。
 4. 在工作對話執行 `/edict init`（Codex 用 `$edict init`），依提示選擇代理與模型。
