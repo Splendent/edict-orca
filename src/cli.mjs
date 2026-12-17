@@ -7,7 +7,7 @@ import { ROLES, TAIZI_DUTY, workerSpec } from './roles.mjs';
 import { defaults, validateConfig, resolveSettings } from './config.mjs';
 import { configure } from './configure.mjs';
 import { dispatchArgs, taskArgs, continueArgs, orcaCommand, runOrca, printResult } from './orca.mjs';
-import { ROOT, home, atomicJSON, activate, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
+import { ROOT, home, atomicJSON, activate, bindCodexThread, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
 import { updateInstallation } from './update.mjs';
 import { Workflow, handoffFrozen, coordinatorEpoch, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
 import { renderBoard, briefOf, checkText } from './board.mjs';
@@ -292,6 +292,7 @@ async function executeCommand(options, command, sub, role) {
     if (path.resolve(home()) !== packet.edictHome) throw new Error(`交棒檔屬於 EDICT_HOME=${packet.edictHome}；請以同一 EDICT_HOME 執行，不另建狀態`);
     const workflow = new Workflow(target);
     const result = workflow.handoffAccept(packet);
+    bindCodexThread(target);
     bindRun(result.runId);
     // A fresh-Run handoff leaves the old Run with this conversation until its held items have moved.
     const previousRelay = result.previousRunId ? autoRelay(workflow, result.previousRunId, target) : undefined;
@@ -336,6 +337,7 @@ async function executeCommand(options, command, sub, role) {
     const config = await configure(previous?.config ?? imported, options);
     setWorkflowEnabled(id, true);
     const state = activate(id, config, project, { coordinator: options.coordinator, modeConfirmed: options['mode-confirmed'] });
+    if (state.active) bindCodexThread(id);
     const codexConfig = quietAgents(config);
     print({ ...state, ...(codexConfig ? { codexConfig } : {}), note: state.active ? '目前對話已啟用 Edict。接下來直接交代工作，不需每次加命令；其他對話未改動。' : '設定已保存，但尚未啟用。請在 Cursor 原生介面把 Edict 選為此對話的 Custom Mode，確認輸入框顯示模式標記後再完成 init。Orca 的 Cursor CLI 是否支援此介面尚未確認，不可宣稱已啟用。' });
     return 0;

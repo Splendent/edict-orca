@@ -126,6 +126,19 @@ export function sessionFile(id) {
   sessionId(id, {});
   return path.join(home(), 'sessions', createHash('sha256').update(id).digest('hex') + '.json');
 }
+// Codex hooks identify the thread, while an accepted handoff keeps its original Edict session.
+export function bindCodexThread(session, thread = process.env.CODEX_THREAD_ID) {
+  if (!thread) return;
+  const native = sessionId('codex:' + thread, {});
+  const file = sessionFile(native) + '.binding';
+  if (session !== native || fs.existsSync(file)) atomicJSON(file, { session });
+}
+export function codexSession(thread) {
+  if (typeof thread !== 'string' || !thread) throw new Error('缺少 Codex 對話 ID');
+  const native = sessionId('codex:' + thread, {});
+  const file = sessionFile(native) + '.binding';
+  return fs.existsSync(file) ? sessionId(readJSON(file).session, {}) : native;
+}
 export function readSession(id) {
   const file = sessionFile(id);
   if (!fs.existsSync(file)) return null;
@@ -227,7 +240,7 @@ export function context(id) {
   if (!state?.active) return '';
   const skill = path.join(ROOT, 'skills', 'edict', 'references', 'active.md');
   return `[Edict 對話模式已啟用]\n本次身分：${id}\n` +
-    `使用者已在此對話執行 init；後續正常交代工作即使用 Edict，不要求重複命令。一般問答直接回答。此模式由對話中的指令延續，沒有 hook；唯一的背景程序是 Edict 自動啟動的 relay。\n` +
+    `使用者已在此對話執行 init；後續正常交代工作即使用 Edict，不要求重複命令。一般問答直接回答。太子有 mcp__edict__coordinate 時用它協調，查證交翰林，規劃交中書。\n` +
     `執行工作前讀取 ${JSON.stringify(skill)}，按規劃→獨立審查→派工→驗收流程，實際通訊使用 Orca。\n` +
     `${TAIZI_DUTY}\n` +
     `CLI 每次指定 --session ${JSON.stringify(id)}；不得改用別的專案或終端機ID。只有經 edict handoff accept 接手的對話可沿用此 ID。設定：${JSON.stringify(state.config.roles)}\n` +

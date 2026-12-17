@@ -6,12 +6,38 @@ test('the Edict session comes from the --session of an edict command, not from o
   expect(sessionOf('EDICT_HOME=C:/h node C:/x/scripts/edict.mjs board --session claude:57e1 --run run_x')).toBe('claude:57e1')
   expect(sessionOf('node "C:/x/edict.mjs" context --session "claude:57e1"')).toBe('claude:57e1')
   expect(sessionOf('git log --session claude:no')).toBe(null)
+  expect(sessionOf('edict.cmd init --session claude:abc')).toBe('claude:abc')
   // A shell variable or a placeholder is not a session id; the band keeps the last literal one.
   expect(sessionOf('node C:/x/edict.mjs board --session $s --run run_x')).toBe(null)
   expect(sessionOf('node C:/x/edict.mjs board --session $env:EDICT_SESSION')).toBe(null)
   expect(sessionOf('node C:/x/edict.mjs board --session <ID>')).toBe(null)
   expect(sessionOf('node C:/x/edict.mjs board --session claude:57e1;')).toBe('claude:57e1')
   expect(sessionOf('node C:/x/edict.mjs help')).toBe(null)
+})
+
+test('the coordinator uses only Edict while a worker retains ordinary tools', async ($, on) => {
+  let role = 'inactive', hits = 0
+  on('session.id', () => ({ value: 'abc' }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
+  on('process.run', (_, e) => {
+    const stdout = e.argv[1].endsWith('coordinate.mjs') ? (e.argv[3] || role) : '[]'
+    return { value: { exitCode: 0, stdout, stderr: '' } } as never
+  })
+  on('tool.call', () => { hits++; return { result: 'called' } })
+  await $.tool.call({ tool: 'Bash', command: 'edict init --session claude:abc' })
+  role = 'owner'
+  for (const tool of ['Bash', 'Read', 'WebSearch', 'WebFetch', 'Write', 'mcp__other__search']) {
+    const response = await $.tool.call({ tool, command: 'echo test', file_path: 'test', url: 'https://example.org', prompt: 'test', content: 'x' } as never)
+    expect(!!response.deny).toBe(true)
+  }
+  const sent = await $.tool.call({ tool: 'mcp__edict__coordinate', action: 'team ensure', target: 'hanlin', spec: { title: '查證' } } as never)
+  expect(JSON.parse(String(sent.result)).target).toBe('hanlin')
+  expect(hits).toBe(1)
+  role = 'worker'
+  await $.tool.call({ tool: 'Bash', command: 'echo test' })
+  role = 'inactive'
+  await $.tool.call({ tool: 'Bash', command: 'echo test' })
+  expect(hits).toBe(3)
 })
 
 test('an Orca wake line is not the user speaking', async () => {

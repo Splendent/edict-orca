@@ -1,5 +1,11 @@
 # 啟用後的協調流程
 
+太子有 `mcp__edict__coordinate` 時，以下命令一律改由此工具執行。查證專案與外部資料交翰林，規劃交中書。僅依使用者明確指示停用或更新。
+
+1. `action` 填子命令，例如 `run open`、`team ensure`、`team send`、`work show`。Codex 加上啟用或交棒回傳的 `session`，Claude Code 自動帶入。工具綁定目前 Run。
+2. `target` 填角色或成員 ID。旗標放在 `options`，省略前面的 `--`。原本的 JSON 檔內容直接放進 `spec`，例如 `{"action":"team ensure","target":"hanlin","spec":{"spec":"等待查證需求"}}`。
+3. 用 `guide` 讀指引，`target` 可填 `SKILL`、`active`、`workflow`、`scheduling`。用 `inbox` 收信並標為已處理，加 `"options":{"all":true}` 查近期記錄。用 `reply` 回信，`target` 填訊息 ID，`spec` 填 `{"body":"回覆內容"}`。
+
 本文件的業務流程只在原 session 的 `edict context --session <ID>` 回傳 active 啟用時套用。off 後仍可按原委派保存收據及傳送受限的唯讀 report，不因此恢復業務。保留原對話為 root，不另開主對話；一般問答與解釋直接回答，不建立 Run。先讀專案規則、使用者授權與本機 Orca `skills get orchestration` 的版本對應指南。
 
 session 與 Run 是不同識別。每個新獨立目標由原對話執行 `run open --objective`，保留回傳 id；其他內部命令明確帶 `--run`，不能猜目前最後一個 Run。使用者改變目標時，原對話以 `run objective --run <RunID> --objective <新目標> --user-quote <使用者原話>` 修改同一 Run 的目標，不為此另開 Run；看板、太監提醒與交棒檔都改用新目標，Orca 原生 Run 仍保留建立時的目標。要換新 Run 時（例如舊 Run 累積太多紀錄而變慢），交接時用 `handoff export --fresh-run`；不交接時用 `run open --objective <目標> --carry <舊RunID>`。兩者都搬入舊 Run 沒有在途工作的未結案項目：需求、鎖定的驗收與方案原樣保留，已核可的方案連同核可一起搬，排隊中的委派取消，已交付未結案的成果須重新驗收。仍有在途工作的項目留在舊 Run、不再派新工作，結束後由 relay 自動搬入（或 `run carry --run <舊RunID>`）。搬完後在新 Run 重建三省空頭領，舊 Run 的頭領確認閒置後關閉。所有角色沿用同一 EDICT_HOME 與 session，但原生身分分開。知道 session 或 member ID 不代表具有頭領權限。

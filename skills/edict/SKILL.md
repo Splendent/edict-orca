@@ -18,6 +18,8 @@ disable-model-invocation: true
 
 ## 使用者命令
 
+太子完成 init 或 handoff accept 後，若具備 `mcp__edict__coordinate`，先用 `{"action":"guide","target":"active"}` 讀協調流程。Codex 每次另填 `session`，值取自啟用或交棒結果。後續以此工具操作 Edict，不直接用命令、讀寫檔案或搜尋。只有使用者明確要求停用時才能執行 off。下屬仍依各自角色使用 CLI。
+
 | 命令 | 行為 |
 | --- | --- |
 | init | 互動確認設定後啟用此對話；再次啟用沿用原 ID 與資料。設定含 Codex 時，於使用者層 Codex 設定（CODEX_HOME/config.toml）寫入 `check_for_update_on_startup = false`，避免無人值守的代理停在啟動更新選單；relay 啟動時也會檢查 |

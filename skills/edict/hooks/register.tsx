@@ -19,11 +19,21 @@ const expanded = atom({ plugin: 'edict', key: 'expanded' } as const, null, { sha
 // session, and taking it would make every later refresh fail.
 const SESSION = /^(?:codex|claude|cursor|conversation):[\w.:-]{1,200}$/
 export function sessionOf(command: string): string | null {
-  return /\bedict\.mjs\b[^\n]*?--session[ =]["']?((?:codex|claude|cursor|conversation):[\w.:-]{1,200})(?=["'\s;|]|$)/.exec(command)?.[1] ?? null
+  return /\bedict(?:\.mjs|\.cmd)?["']?\s+[^\n]*?--session[ =]["']?((?:codex|claude|cursor|conversation):[\w.:-]{1,200})(?=["'\s;|]|$)/.exec(command)?.[1] ?? null
 }
 
 let edictHome = ''
 let polling = false
+let activeHere = false
+const coordinatorTool = 'mcp__edict__coordinate'
+
+async function coordinator($: EngineInterface, session: string, request?: string) {
+  const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT
+  const ran = await $.process.run(['node', `${root}/scripts/coordinate.mjs`, session, ...(request ? [request] : [])],
+    { env: edictHome ? { EDICT_HOME: edictHome } : {} })
+  if (ran.exitCode !== 0) throw new Error(ran.stderr.trim() || 'Edict 無法確認身分')
+  return ran.stdout.trim()
+}
 
 async function edict($: EngineInterface, args: string[]) {
   const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT ?? ''
@@ -41,7 +51,9 @@ async function sessionOfThis($: EngineInterface) {
 // The conversation's current Run in one line with its question and unfinished work, computed by Edict; null when the
 // conversation has no active Run.
 async function brief($: EngineInterface, session: string): Promise<Brief | null> {
-  return (JSON.parse(await edict($, ['board', '--brief', '--session', session])) as Brief[])[0] ?? null
+  const state = (JSON.parse(await edict($, ['board', '--brief', '--session', session])) as Brief[])[0] ?? null
+  activeHere = !!state
+  return state
 }
 
 // Polls only once this conversation has an active Run.
@@ -119,9 +131,25 @@ export const register: Register = (on, options) => {
 
   // Learn this conversation's Edict session from the edict commands it runs.
   on('tool.call', async ($, e, next) => {
+    if (e.tool === coordinatorTool) {
+      const { action, target, options, spec } = e as unknown as Record<string, unknown>
+      try {
+        const result = await coordinator($, await sessionOfThis($), JSON.stringify({ action, target, options, spec }))
+        if (action === 'off' || action === 'run open') void refresh($)
+        return { result }
+      } catch (error) { return { deny: String(error) } }
+    }
+    if ((activeHere || await read($, target)) && e.tool !== 'AskUserQuestion' && e.tool !== 'ToolSearch') {
+      let role
+      try { role = await coordinator($, await sessionOfThis($)) }
+      catch (error) { return { deny: String(error) } }
+      if (role === 'owner') return { deny: '太子請用 mcp__edict__coordinate。查證交翰林，實作交中書，收信使用 inbox。' }
+      if (role !== 'inactive' && role !== 'worker') return { deny: 'Edict 未確認身分，請核對對話與 Orca 連線。' }
+    }
     const ran = await next(e)
     const command = (e.tool === 'Bash' || e.tool === 'PowerShell') ? e.command : ''
-    const session = sessionOf(command)
+    const session = sessionOf(command) ?? (/\bedict(?:\.mjs|\.cmd)?["']?\s+(?:init|handoff accept)\b/.test(command)
+      ? /"session"\s*:\s*"((?:codex|claude|cursor|conversation):[\w.:-]{1,200})"/.exec(String(ran.result))?.[1] : null)
     // Learning the session must never change the tool call's own result.
     try {
       if (session && ran.deny === undefined && ran.isError !== true && session !== (await read($, target))) {
@@ -133,6 +161,12 @@ export const register: Register = (on, options) => {
   })
 
   on('session.start', async ($, e, next) => {
+    await $.tool.register({
+      name: 'coordinate',
+      description: 'Edict 太子專用。action 使用 Edict 子命令如 team ensure、team send、work add、work show、board、sync、control pause、off。target 是角色或成員，options 是不含 -- 的參數，spec 是原 JSON 物件。自動帶 session 和 run。inbox 收信，reply 回覆，guide 讀 Edict 指引。',
+      inputSchema: { type: 'object', properties: { action: { type: 'string' }, target: { type: 'string' },
+        options: { type: 'object' }, spec: { type: 'object' } }, required: ['action'], additionalProperties: false },
+    })
     await $.command.register({ name: 'edict-status', description: 'Refresh the Edict box above the prompt and print it: /edict-status [session]' })
     void refresh($)
     return next(e)
@@ -140,7 +174,12 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'edict-status' }, async ($, e) => {
     const session = e.args.trim().replace(/[。，.,]+$/, '')
-    if (session) await update($, target, () => session)
+    if (session && !SESSION.test(session)) return { text: 'Edict 對話 ID 格式錯誤' }
+    if (session && session !== await sessionOfThis($)) {
+      const role = await coordinator($, await sessionOfThis($))
+      if (role === 'owner' || role === 'unknown') return { text: '請先確認原對話已停用或完成交棒。' }
+      await update($, target, () => session)
+    }
     return { text: await refresh($) }
   })
 
