@@ -31,11 +31,11 @@ export function reviewUrl(id, session, number = '') {
     return saved.origin + '/' + (number ? 'Q' + number : '') + '#' + saved.token;
   } catch { return null; }
 }
-function view(q, closed) {
+function view(q) {
   const kind = q.gitJob ? 'git' : q.kind || 'question';
   const expose = a => ({ name:a.name, type:a.type });
-  return { number:q.number || 1, title:q.question, revision:version(q), kind, actions:actions[kind], closed,
-    answer:q.answer, attachment:q.attachment && expose(q.attachment), file:q.file && !q.attachment ? path.basename(q.file) : null,
+  return { number:q.number || 1, title:q.question, revision:version(q), kind, actions:actions[kind],
+    attachment:q.attachment && expose(q.attachment), file:q.file && !q.attachment ? path.basename(q.file) : null,
     items:parts(q).map(row => ({ ...row, files:row.files.map(expose) })) };
 }
 export async function startReviewServer(workflow, runId, epoch) {
@@ -60,14 +60,15 @@ export async function startReviewServer(workflow, runId, epoch) {
       if (req.headers.authorization !== 'Bearer ' + token) return json(403,{error:'請使用看板提供的完整連結'});
       if (req.method === 'GET' && req.url === '/state') {
         const run = current();
-        const history = [...(run.reviewArchive || []), ...(run.answeredQuestions || [])].reverse();
-        return json(200,{runId, questions:[...pendingQuestions(run).map(q=>view(q,false)), ...history.map(q=>view(q,true))],
-          feedback:(run.feedback || []).map(({number,at,sentAt})=>({number,at,sentAt}))});
+        const questions = pendingQuestions(run).map(view);
+        const pending = new Set(questions.map(q=>q.number));
+        return json(200,{runId, questions,
+          feedback:(run.feedback || []).filter(e=>pending.has(e.number)).map(({number,at,sentAt})=>({number,at,sentAt}))});
       }
       const file = /^\/file\/(\d+)\/([\w.:-]+)\/(-?\d+)\/(\d+)(?:\/([^/]+))?$/.exec(req.url);
       if (req.method === 'GET' && file) {
         const run = current();
-        const q = [...pendingQuestions(run), ...(run.answeredQuestions || []), ...(run.reviewArchive || [])]
+        const q = pendingQuestions(run)
           .find(x=>(x.number||1)===Number(file[1]) && version(x)===file[2]);
         let a = q && (file[3] === '-1' ? q.attachment : parts(q)[Number(file[3])]?.files[Number(file[4])]);
         if (!a || !currentFile(a)) return json(409,{error:'附件已變更，請要求更新版本'});

@@ -117,8 +117,12 @@ function show(question,offset=0) {
   const main=$('main'), nav=$('nav')
   main.replaceChildren(); nav.replaceChildren()
   q=question
-  $('footer').style.display=q && !q.closed?'flex':'none'
-  if (!q) { say('目前沒有問題'); return }
+  $('footer').style.display=q?'flex':'none'
+  if (!q) {
+    history.replaceState(null,'','/'+location.hash)
+    say('目前沒有待答問題')
+    return
+  }
   history.replaceState(null,'','/Q'+q.number+location.hash)
   const nextKey=['edict',state.runId,q.number,q.revision].join(':')
   if(key!==nextKey) {
@@ -128,15 +132,14 @@ function show(question,offset=0) {
   $('#draft').textContent=Object.keys(changes).length?'已載入草稿，尚未送出':'只送出已選動作的項目'
   const questions=state.questions, pages=Math.ceil(questions.length/limit)
   page=Math.floor(questions.indexOf(q)/limit)
-  add(nav,'small','待答 '+questions.filter(x=>!x.closed).length+' 題 · '+(page+1)+' / '+pages)
+  add(nav,'small','待答 '+questions.length+' 題 · '+(page+1)+' / '+pages)
   if(page) button(nav,'上一頁',()=>show(questions[(page-1)*limit]))
   for(const x of questions.slice(page*limit,(page+1)*limit))
-    button(nav,'Q'+x.number+(x.closed?' 已回答':''),()=>show(x),q===x).title=x.title
+    button(nav,'Q'+x.number,()=>show(x),q===x).title=x.title
   if(page+1<pages) button(nav,'下一頁',()=>show(questions[(page+1)*limit]))
   const sent=state.feedback.filter(x=>x.number===q.number)
   say(sent.length ? '回覆已存入 Edict · '+(sent.some(x=>!x.sentAt)?'等待重試通知太子':'已通知太子') : '本機專用 · 請勿轉傳連結')
   add(main,'h1','Q'+q.number+'　'+q.title)
-  if(q.closed) add(main,'p','已回答　'+q.answer)
   if(q.kind==='report') add(main,'p','結束研究只代表讀完，不授權採用建議或修改專案。')
   if(q.attachment) media(main,q.attachment,-1,0)
   if(q.file) add(main,'p','無法預覽 '+q.file+'，請向太子索取內容。')
@@ -153,8 +156,7 @@ function show(question,offset=0) {
     if(row.content) add(el,'p',row.content)
     row.files.forEach((f,n)=>media(el,f,index,n))
     for(const log of row.log) add(el,'p','v'+log.version+' '+log.action+'　'+log.text)
-    if(row.decision && !q.closed) add(el,'b','已記錄這項決定')
-    if(row.decision || q.closed) return
+    if(row.decision) { add(el,'b','已記錄這項決定'); return }
     if(row.waiting) add(el,'b','等待太子'+row.waiting+'，請稍後重新整理。')
     const bar=add(el,'div'); bar.className='buttons'
     const change=changes[index] || {index,action:'',text:''}
@@ -189,7 +191,8 @@ async function refresh() {
   try {
     state=await api('/state')
     const n=Number(location.pathname.slice(2))
-    show(state.questions.find(x=>x.number===n)||state.questions[0])
+    show(state.questions.find(x=>x.number===n)||state.questions.find(x=>x.number>n)||state.questions[0])
+    return true
   } catch(e) { say('讀取失敗，請使用看板最新連結。'+e.message) }
 }
 function prepare() {
@@ -219,8 +222,9 @@ $('#submit').onclick=async()=>{
     const result=await api('/feedback',payload)
     try { localStorage.removeItem(key) } catch {}
     changes={}
-    say(result.notified?'已存入 Edict 並通知太子':'已存入 Edict，等待重試通知太子')
-    await refresh()
+    const receipt='Q'+payload.number+(result.notified?' 已存入 Edict 並通知太子':' 已存入 Edict，等待重試通知太子')
+    const refreshed=await refresh()
+    if(!refreshed || !q || q.number!==payload.number) say(receipt+'。'+(refreshed && q?'目前顯示 Q'+q.number:$('#status').textContent))
   } catch(e) { say('無法確認送出，請先重新整理核對。'+e.message); window.scrollTo(0,0) }
   finally { $('dialog').close(); $('#submit').disabled=false }
 }
