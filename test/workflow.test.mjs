@@ -111,9 +111,13 @@ test('review web saves decisions, retries notice, validates files, origin and re
     const updated = await read();
     assert.equal(updated.items[1].version,2);
     assert.equal((await (await send(updated,final)).json()).notified,true);
-    assert.equal((await read()).closed,true);
+    const empty = await (await fetch(url.origin+'/state',{headers})).json();
+    assert.deepEqual(empty.questions,[]);
+    assert.deepEqual(empty.feedback,[]);
+    assert.equal(f.w.run(id).answeredQuestions[0].number,1);
     assert.equal(f.w.run(id).userQuestion,null);
     f.w.remindReopen(id);
+    assert.equal((await read()).number,1);
     assert.equal((await send(updated,final)).status,409);
     fs.writeFileSync(f.proof,'changed');
     assert.equal((await send(await read(),[done])).status,409);
