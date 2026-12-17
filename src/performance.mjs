@@ -155,8 +155,8 @@ function summarize(events, window) {
       if (e.type === 'question-reopened') counts.reopened++;
       pending.set('question:' + e.question, { reason: 'answer', at: e.at });
     }
-    if (e.type === 'question-answered') {
-      counts.answers++;
+    if (e.type === 'question-answered' || e.type === 'question-withdrawn') {
+      if (e.type === 'question-answered') counts.answers++;
       close('question:' + e.question, e.at);
     }
     const pause = 'pause:' + (e.work || 'run');

@@ -94,6 +94,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict remind back --run <RunID> --session <ID>                   使用者回來：恢復太監提醒
   edict remind ask --run <RunID> --text <問題全文> [--file <方案檔>] [--blocks <W-ID,...>] --session <ID> [--spec-file <JSON檔>]
   edict remind reply --run <RunID> --id Q1 --text <答覆> [--spec-file <JSON檔>] --session <ID>
+  edict remind withdraw --run <RunID> --id Q1 --reason <原因> --session <ID>  撤回待答題目，保留工作，不代答
   edict remind web --run <RunID> --session <ID>                    取得本機審查連結（限本人）
     登記等待使用者回答的問題，每次登記一題，看板每頁 3 題，可指定任一待答題號作答；--blocks 列出等這個回答的工作項目，太監不催這些項目（僅太子）
   edict remind answer --run <RunID> --user-quote "A1: 答案" --session <ID>        傳入完整原話，一行回答任一待答題號（此例為 Q1）
@@ -331,7 +332,7 @@ async function executeCommand(options, command, sub, role) {
           const title = line.split(/\r?\n/, 1)[0];
           return title.length > 48 ? [...title].slice(0, 47).join('') + '…' : title;
         });
-        brief.questionLines = [...titles, '本機回覆（勿轉傳） ' + url];
+        brief.questionLines = [...titles, url];
       }
       return { ...brief, owner };
     }));
@@ -433,6 +434,7 @@ async function executeCommand(options, command, sub, role) {
       return 0;
     }
     if (sub === 'reopen') { print(workflow.remindReopen(options.run)); return 0; }
+    if (sub === 'withdraw') { print(workflow.remindWithdraw(options.run, options.id, options.reason)); return 0; }
     if (sub === 'answer') { if (!options['user-quote']) throw new Error('必須指定 --user-quote "A題號: 答案"'); print(workflow.remindAnswer(options.run, options['user-quote'])); return 0; }
     if (sub === 'log') {
       const limit = options.limit === undefined ? 10 : Number(options.limit);
@@ -442,7 +444,7 @@ async function executeCommand(options, command, sub, role) {
     }
     if (sub === 'list') { const run = workflow.run(options.run); print({ feedback: (run.feedback || []).slice(-10), reminders: run.reminders || [], resting: run.resting || null, userQuestion: run.userQuestion || null, laterQuestions: run.laterQuestions || [], last: run.taijian || null }); return 0; }
     if (sub === 'show') { const { previous, ...reminder } = workflow.taijian(options.run); print(reminder); return 0; }
-    throw new Error('用法：remind add --text <內容> | remove --id <ID> | rest | back | ask --text <問題> [--file <方案檔>] [--blocks <W-ID,...>] | answer --user-quote <原話> | reopen | log [--limit N] | list | show');
+    throw new Error('用法：remind add --text <內容> | remove --id <ID> | rest | back | ask --text <問題> [--file <方案檔>] [--blocks <W-ID,...>] | answer --user-quote <原話> | withdraw --id Q1 --reason <原因> | reopen | log [--limit N] | list | show');
   }
   if (command === 'stalls') {
     const rows = workflow.stalls(options.run, { unstick: !!options.unstick });

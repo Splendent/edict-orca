@@ -35,6 +35,7 @@ function view(q) {
   const kind = q.gitJob ? 'git' : q.kind || 'question';
   const expose = a => ({ name:a.name, type:a.type });
   return { number:q.number || 1, title:q.question, revision:version(q), kind, actions:actions[kind],
+    withdrawalRequest:q.withdrawalRequest, keepReason:q.keepReason,
     attachment:q.attachment && expose(q.attachment), file:q.file && !q.attachment ? path.basename(q.file) : null,
     items:parts(q).map(row => ({ ...row, files:row.files.map(expose) })) };
 }

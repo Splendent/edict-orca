@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { setupReview, pendingQuestions, applyFeedback, replyReview } from './review.mjs';
+import { setupReview, version as reviewVersion, pendingQuestions, applyFeedback, replyReview } from './review.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -2486,6 +2486,20 @@ export class Workflow {
       if (actor.id !== 'root' || coordinatorEpoch(run) !== epoch || run.movedTo || run.cancelled || run.enabled === false) fail('此協調者已失效');
       const rest = pendingQuestions(run), index = rest.findIndex(q => (q.number || 1) === request.number);
       if (index < 0) fail('問題已結束，請重新載入');
+      const q = rest[index];
+      if (q.withdrawalRequest) fail('已要求撤回，等待太子處理');
+      if (request.requestWithdrawal === true) {
+        if (request.changes !== undefined || request.revision !== reviewVersion(q)) fail('題目已變更或混入回答，請重新載入');
+        const reason = request.reason ?? '';
+        if (typeof reason !== 'string' || reason.length > 2000) fail('撤回理由限 2000 字');
+        const at = new Date().toISOString();
+        q.withdrawalRequest = { at, reason:reason.trim() };
+        q.revision = randomUUID();
+        const event = { id:randomUUID(), number:request.number, at, requestWithdrawal:true,
+          lines:['要求撤回整題' + (reason.trim() ? '：' + reason.trim() : '')] };
+        (run.feedback ??= []).push(event);
+        return event.id;
+      }
       const { entry, answer } = applyFeedback(run, rest[index], request);
       if (answer) finishQuestion(run, db, actor, rest, index, 'A' + entry.number + ': ' + answer, answer);
       return entry.id;
@@ -2496,7 +2510,12 @@ export class Workflow {
       if (actor.id !== 'root') fail('只有原協調者可回覆審查');
       const q = pendingQuestions(run).find(x => 'Q' + (x.number || 1) === id);
       if (!q) fail('找不到待答問題');
-      replyReview(q, body, spec);
+      if (spec?.keepQuestion === true) {
+        if (!q.withdrawalRequest) fail('此題沒有撤回要求');
+        q.keepReason = text(body, '保留題目的原因');
+        delete q.withdrawalRequest;
+        q.revision = randomUUID();
+      } else replyReview(q, body, spec);
       return q;
     });
   }
@@ -2504,8 +2523,10 @@ export class Workflow {
     const run = this.run(runId);
     const event = run.feedback?.find(e => !e.sentAt && (!id || e.id === id));
     if (!event || run.archived || run.cancelled || run.movedTo || run.enabled === false || coordinatorEpoch(run) !== epoch || !this.runtime.identity(runId).owner) return false;
-    const body = 'Q' + event.number + ' 網頁回覆（' + (event.complete ? '本題已回答' : '尚有未決項目') + '）\n' +
-      event.lines.join('\n').slice(0, 900) + '\n請以 remind list 核對完整回覆。提問或修訂用 remind reply 回覆原題，不能當作同意。';
+    const body = 'Q' + event.number + ' 網頁回覆（' + (event.requestWithdrawal ? '要求撤回，尚未撤題' : event.complete ? '本題已回答' : '尚有未決項目') + '）\n' +
+      event.lines.join('\n').slice(0, 900) + (event.requestWithdrawal
+        ? '\n核對 remind list 後用 remind withdraw 指定題號與原因。若須保留，用 remind reply 搭配 spec.keepQuestion=true 說明。不可代答。'
+        : '\n請以 remind list 核對完整回覆。提問或修訂用 remind reply 回覆原題，不能當作同意。');
     if (!this.runtime.remind(runId, body, event.id, 'Edict 審查回覆')?.messageId) return false;
     this.mutate(runId, (current, actor) => {
       if (actor.id !== 'root' || coordinatorEpoch(current) !== epoch) fail('協調者已變更');
@@ -2530,8 +2551,32 @@ export class Workflow {
         fail(`${hint}，請單獨輸入一行，例如「A${first}: 答案」`);
       }
       const q = rest[index];
+      if (q.withdrawalRequest) fail('已要求撤回，等待太子處理');
       if (q.parts?.some(row => row.waiting || row.decision)) fail('本題有待回覆、修訂或已決定的項目，請在審查頁逐項處理');
       return finishQuestion(run, db, actor, rest, index, userQuote, answer);
+    });
+  }
+  remindWithdraw(runId, id, reason) {
+    return this.mutate(runId, (run, actor, db) => {
+      if (actor.id !== 'root') fail('只有太子可以撤回待答題目');
+      if (typeof reason !== 'string' || !reason.trim()) fail('請用 --reason 說明撤題原因');
+      const pending = pendingQuestions(run);
+      const index = pending.findIndex(q => 'Q' + (q.number || 1) === id);
+      if (index < 0) fail('找不到待答題號，請核對 remind list');
+      run.lastQuestionNumber ??= questionSerial(run);
+      const [q] = pending.splice(index, 1);
+      const number = q.number || 1, at = new Date().toISOString();
+      if (q.gitJob) {
+        const link = itemFor(run, q.gitJob.source).gitLinks?.find(x => x.question === number);
+        if (!link || link.work || link.local) fail('Git 提交狀態與待答題目不符');
+        link.withdrawn = true;
+      }
+      (run.reviewArchive ??= []).push({ ...q, withdrawnAt: at, reason: reason.trim() });
+      run.userQuestion = pending[0] || null;
+      run.laterQuestions = pending.slice(1);
+      run.history.push({ action: 'question-withdrawn', number, reason: reason.trim(), actor: actor.id, at, sequence: ++db.sequence });
+      stageEvent('question-withdrawn', { questionId: String(number), blocks: q.blocks });
+      return { withdrawn: id, reason: reason.trim(), left: pending.length };
     });
   }
   // Reopen the latest answer in this set, keeping its original question number.
@@ -3070,6 +3115,7 @@ export class Workflow {
     const items = Object.values(run.items).map(item => { const blockers = acceptanceBlockers(run, item, checkFiles); return { ...item,
       ...(item.gitRetry && { gitStatus: '待重新查證 Git 版本', gitPending: true }),
       ...(item.gitLinks && { gitStatus: item.gitLinks.map(link => {
+        if (link.withdrawn) return 'Q' + link.question + ' 已撤題，未授權提交';
         if (!link.work) return link.local ? '僅留本機' : '待決定 Q' + link.question;
         const job = run.items[link.work];
         return job?.commit ? '已提交 ' + job.commit.slice(0, 10) : link.work + (job?.cancelled ? ' 已取消' : ' 等待工部提交');

@@ -20,6 +20,7 @@ section :focus{outline:2px solid #79decc;scroll-margin-top:90px}
 <nav aria-label="問題"></nav><main></main>
 <footer hidden><button id="copy">複製回覆</button><button class="primary" id="preview">預覽並送出</button><small id="draft"></small></footer>
 <dialog aria-label="確認回覆"><h2>確認送給 Edict 的內容</h2><pre></pre>
+<textarea hidden id="reason" rows="3" maxlength="2000" aria-label="撤回理由" placeholder="撤回理由（選填）"></textarea>
 <button id="back">返回修改</button> <button class="primary" id="submit">確認送出</button></dialog>
 <dialog id="report" aria-label="參考文件"><header><b></b><button id="return">返回原文</button></header><section></section></dialog>
 <script>
@@ -117,7 +118,7 @@ function show(question,offset=0) {
   const main=$('main'), nav=$('nav')
   main.replaceChildren(); nav.replaceChildren()
   q=question
-  $('footer').style.display=q?'flex':'none'
+  $('footer').style.display=q && !q.withdrawalRequest?'flex':'none'
   if (!q) {
     history.replaceState(null,'','/'+location.hash)
     say('目前沒有待答問題')
@@ -132,14 +133,26 @@ function show(question,offset=0) {
   $('#draft').textContent=Object.keys(changes).length?'已載入草稿，尚未送出':'只送出已選動作的項目'
   const questions=state.questions, pages=Math.ceil(questions.length/limit)
   page=Math.floor(questions.indexOf(q)/limit)
-  add(nav,'small','待答 '+questions.length+' 題 · '+(page+1)+' / '+pages)
+  const waiting=questions.filter(x=>x.withdrawalRequest).length
+  add(nav,'small','待答 '+(questions.length-waiting)+' 題'+(waiting?' · 待太子處理 '+waiting+' 題':'')+' · '+(page+1)+' / '+pages)
   if(page) button(nav,'上一頁',()=>show(questions[(page-1)*limit]))
   for(const x of questions.slice(page*limit,(page+1)*limit))
-    button(nav,'Q'+x.number,()=>show(x),q===x).title=x.title
+    button(nav,'Q'+x.number+(x.withdrawalRequest?' 待太子處理':''),()=>show(x),q===x).title=x.title
   if(page+1<pages) button(nav,'下一頁',()=>show(questions[(page+1)*limit]))
   const sent=state.feedback.filter(x=>x.number===q.number)
   say(sent.length ? '回覆已存入 Edict · '+(sent.some(x=>!x.sentAt)?'等待重試通知太子':'已通知太子') : '本機專用 · 請勿轉傳連結')
   add(main,'h1','Q'+q.number+'　'+q.title)
+  if(q.withdrawalRequest) {
+    add(main,'b','已要求撤回，等待太子處理。')
+    if(q.withdrawalRequest.reason) add(main,'p','理由：'+q.withdrawalRequest.reason)
+  } else {
+    if(q.keepReason) add(main,'p','太子保留本題的原因：'+q.keepReason)
+    button(main,'要求撤回',()=>{
+      payload={number:q.number,revision:q.revision,requestWithdrawal:true}
+      $('#reason').value=''
+      confirmReply('請太子撤回 Q'+q.number+' 整題。太子處理前，題目仍會保留。\n不送出草稿、不代答、不取消工作，也不授權提交。')
+    }).id='withdraw'
+  }
   if(q.kind==='report') add(main,'p','結束研究只代表讀完，不授權採用建議或修改專案。')
   if(q.attachment) media(main,q.attachment,-1,0)
   if(q.file) add(main,'p','無法預覽 '+q.file+'，請向太子索取內容。')
@@ -158,6 +171,7 @@ function show(question,offset=0) {
     for(const log of row.log) add(el,'p','v'+log.version+' '+log.action+'　'+log.text)
     if(row.decision) { add(el,'b','已記錄這項決定'); return }
     if(row.waiting) add(el,'b','等待太子'+row.waiting+'，請稍後重新整理。')
+    if(q.withdrawalRequest) return
     const bar=add(el,'div'); bar.className='buttons'
     const change=changes[index] || {index,action:'',text:''}
     const input=add(el,'textarea'); input.rows=3; input.maxLength=16000; input.value=change.text
@@ -213,12 +227,22 @@ $('#copy').onclick=async()=>{
 }
 $('#preview').onclick=()=>{
   const text=prepare()
-  if(text) { $('dialog pre').textContent=text; $('dialog').showModal() }
+  if(text) confirmReply(text)
+}
+function confirmReply(text) {
+  const request=!!payload.requestWithdrawal
+  $('dialog h2').textContent=request?'要求撤回整題':'確認送給 Edict 的內容'
+  $('dialog pre').textContent=text
+  $('#reason').hidden=!request
+  $('#submit').textContent=request?'送出撤回要求':'確認送出'
+  $('#back').textContent=request?'取消':'返回修改'
+  $('dialog').showModal()
 }
 $('#back').onclick=()=>$('dialog').close()
 $('#submit').onclick=async()=>{
   $('#submit').disabled=true
   try {
+    if(payload.requestWithdrawal) payload.reason=$('#reason').value
     const result=await api('/feedback',payload)
     try { localStorage.removeItem(key) } catch {}
     changes={}

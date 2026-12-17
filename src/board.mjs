@@ -99,19 +99,20 @@ function questionPage(run, requested) {
   const start = (page - 1) * PAGE_SIZE;
   const rows = start ? later.slice(start - 1, start + PAGE_SIZE - 1) : [run.userQuestion, ...later.slice(0, PAGE_SIZE - 1)];
   const first = rows[0];
-  const lines = rows.flatMap(({ number, question, file }) => [
-    'Q' + (number || 1) + ' ' + question, ...(file ? ['方案檔：' + file] : []),
+  const lines = rows.flatMap(({ number, question, file, withdrawalRequest }) => [
+    'Q' + (number || 1) + (withdrawalRequest ? ' 等待太子處理撤回要求 · ' : ' ') + question, ...(file ? ['方案檔：' + file] : []),
   ]);
-  const label = count === 1
+  const waiting = [run.userQuestion, ...later].filter(x => x.withdrawalRequest).length;
+  const label = waiting ? `待答 ${count-waiting} 題，待太子處理撤回 ${waiting} 題，第 ${page}/${pages} 頁` : count === 1
     ? `Q${first.number || 1}，請輸入 A${first.number || 1}: 答案，待答 1 題`
     : `待答 ${count} 題，第 ${page}/${pages} 頁，任選一題，例 A${first.number || 1}: 答案`;
-  return { first, page, pages, lines, label, count };
+  return { first, page, pages, lines, label, count, waiting };
 }
 // One short line for a status bar: whether the user must act, else what the root waits on, and the open work count.
 export function briefLine(run, now = Date.now(), view = questionPage(run, 1)) {
   const open = unfinished(run.items).length;
   const state = controlState(run);
-  const main = run.userQuestion ? `等你回答（${view.label}，${age(view.first.at, now)}提出）`
+  const main = view.waiting ? view.label : run.userQuestion ? `等你回答（${view.label}，${age(view.first.at, now)}提出）`
     : run.resting ? '你休息中，太監暫停提醒'
     : run.pending.ownerRequired.length || run.pending.unknown.length ? '太子有待處理的轉送或未知結果'
     : run.items.some(item => item.status === 'Review') ? '有工作待核可或驗收'
@@ -130,6 +131,7 @@ export function briefOf(run, now = Date.now(), page = 1) {
     eunuch: run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查',
     question: view.first?.question || null, questionAge: view.first ? age(view.first.at, now) : null,
     questionLabel: view.label, questionFile: view.first?.file || null,
+    ...(view.waiting && { questionSummary: view.label }),
     questionLines: view.lines, questionPage: view.page, questionPages: view.pages,
     requestCount: run.requestCount || 0,
     open: unfinished(run.items).map(({ id, title, status }) => ({ id, title, status })) };
@@ -152,7 +154,7 @@ export function renderBoard(runs, { now = Date.now(), all = false, page = 1 } = 
     const { rows, hidden } = memberRows(run, now, all);
     const action = run.lastRootAction;
     const view = questionPage(run, page);
-    const questions = view.count === 1
+    const questions = view.count === 1 && !view.waiting
       ? [`待使用者回答（${view.label}，${age(view.first.at, now)}提出）：${view.first.question}`, ...view.lines.slice(1)]
       : view.first ? [view.label, ...view.lines] : [];
     const pending = [
