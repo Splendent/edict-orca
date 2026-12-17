@@ -12,6 +12,12 @@
 
 **已有 Edict？** 在 Orca 對話輸入 `/edict init`，Codex 使用 `$edict init`。選好代理和模型後，就能在同一個對話交代工作。其他對話預設停用。
 
+> **太子（原對話協調者）的工具權限**
+>
+> 太子透過 `coordinate` 派工、收信和查進度。查資料交給翰林，規劃交給中書。Claude Code 載入 Edict 外掛後會攔截太子直接讀寫檔案、執行命令和搜尋的要求。
+>
+> **Codex 需要[另行設定協調工具與執行前檢查](docs/coordinator.md)**。只執行 `$edict init` 不會安裝這兩項設定。即使完成設定，[Codex 的執行前檢查](https://developers.openai.com/codex/hooks/#tool-coverage) 仍無法攔截內建網路搜尋。啟用 Edict 不會自動關閉搜尋。
+
 **首次安裝**需要 Node.js 20 以上、Git、Orca，以及已登入的 Claude Code、Codex 或 Cursor。以下指令適用於 macOS 或 POSIX shell。Windows 完整安裝尚未驗收。
 
 > 已有 v1 工作紀錄的使用者請先閱讀 [v2 使用方式](docs/getting-started.md#從舊版開始使用-v2)。舊資料不會自動轉換。
