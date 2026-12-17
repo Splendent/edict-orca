@@ -2,26 +2,60 @@
 <html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Edict · 審查與回覆</title>
 <style>
-*{box-sizing:border-box}body{color-scheme:dark;margin:auto;max-width:1080px;padding:24px;background:#0d121a;color:#ebf1fa;font:17px/1.65 system-ui;overflow-wrap:anywhere}
-header,nav,footer,.buttons{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}
-b,h2,#status{color:#79decc}h1,h2{font-size:1.25rem;white-space:pre-wrap}article,dialog{background:#192331;border:1px solid #374961;border-radius:14px;padding:20px;margin-bottom:18px}
-button,textarea{font:inherit;background:#243346;color:inherit;border:1px solid #51667d;border-radius:9px;padding:8px 14px}
-button{cursor:pointer}button:hover,button:focus-visible{border-color:#76e8da}button:disabled{opacity:.5;cursor:default}
-button[aria-pressed=true],.primary{background:#086759;border-color:#69d4be;color:white}textarea{width:100%;background:#101822;margin-top:12px}
-pre,p{white-space:pre-wrap;font:inherit}small,summary{color:#afc3db}img,video{display:block;max-width:100%;max-height:70vh;margin:12px auto}a{color:#94cbff}
-footer{position:sticky;bottom:0;background:#0d121afa;padding:12px 0}dialog{margin:auto;width:min(92%,660px)}dialog::backdrop{background:#000a}
-section{line-height:1.75}section p{margin:.65em 0}section h2,section h3{margin:1.4em 0 .4em}section strong{color:#fcdb98}
-.local{background:none;border:0;padding:0;color:#94cbff;text-decoration:underline;text-underline-offset:.2em;text-align:left}
-#report{width:min(94%,880px);max-height:90vh;padding-top:0}#report header{position:sticky;top:0;background:#192331;padding:14px 0}
-section :focus{outline:2px solid #79decc;scroll-margin-top:90px}
+*{box-sizing:border-box}
+body{color-scheme:dark;margin:0;background:#0d121a;color:#e4ebf4;font:16px/1.5 system-ui;overflow-wrap:anywhere}
+header,nav,footer,.buttons{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+body>header,footer{position:sticky;background:#0d121a;z-index:1;padding:4px 10px}
+body>header{top:0;border-bottom:1px solid #303c49}
+nav{flex:1;min-width:0;flex-wrap:nowrap;overflow:auto;white-space:nowrap;gap:2px}
+button,textarea{font:inherit;color:inherit;background:#192432;border:1px solid #364758;border-radius:5px;padding:4px 9px}
+button,summary{cursor:pointer;font-size:14px;min-height:32px}
+button:hover,summary:hover{background:#253648}button:disabled{opacity:.6}
+:focus-visible{outline:2px solid #89ecdc;outline-offset:-2px}
+button[aria-pressed=true],.primary{background:#14423e;border-color:#4abca9;color:#acffec}
+nav button,#refresh,#withdraw,#copy,#news button,.read{background:transparent;border-color:transparent;color:#bfcdda;flex:none}
+nav button{display:flex;align-items:center;gap:6px;border-radius:0;border-bottom:2px solid transparent}
+nav button[aria-pressed=true]{background:transparent;border-color:transparent;border-bottom-color:#67ddca;color:#8df5df}
+nav span{max-width:13ch;text-overflow:ellipsis;overflow:hidden}
+nav button[data-new]::after{content:'新回覆';font-size:13px}
+nav button[data-new]::after,#news button{color:#ffc17e}
+#news:empty,small:empty,#status:empty{display:none}
+main,#status,footer{padding-inline:14px}
+main{padding-block:8px;max-width:88ch}
+h1,h2{line-height:1.4;font-size:17px;margin:2px 0 6px;white-space:pre-wrap}
+h2{font-size:16px}b,h2,#status{color:#79decc}
+p,pre{white-space:pre-wrap;font:inherit;margin:4px 0}
+small{color:#afc3db;font-size:13px}
+article+article{border-top:1px solid #303c49;margin-top:10px;padding-top:10px}
+.buttons,.options{margin-top:6px}
+.options{display:grid;gap:4px}
+.options button{display:flex;gap:10px;text-align:left;font-size:16px;padding:5px 9px}
+.options span{color:#91e5d6}
+textarea{width:100%;display:block;margin:5px 0;background:#111923}
+[hidden]{display:none!important}
+.reply{margin:4px 0}.reply p{display:inline}.reply b{margin-right:8px}
+details{margin:2px 0}summary{color:#a2ceee;padding:5px 0}details pre{max-height:38vh;overflow:auto;font:14px/1.5 monospace}
+footer{bottom:0;justify-content:flex-start;border-top:1px solid #303c49}
+#draft{margin-left:4px}
+dialog{margin:auto;background:#151f2c;border:1px solid #40505e;border-radius:8px;padding:16px;width:min(94%,660px);max-height:85vh}
+dialog::backdrop{background:#000a}dialog pre{margin:10px 0}
+#report{width:min(94%,880px);padding-top:0}#report header{position:sticky;top:0;background:#151f2c;justify-content:space-between;padding:8px 0}
+img,video{display:block;max-width:100%;max-height:70vh;margin:8px 0}
+section{line-height:1.65}section p{margin:.5em 0}section h2,section h3{margin:1em 0 .3em}section strong{color:#fcdb98}
+section :focus{scroll-margin-top:74px}
+a,.local{color:#94cbff}.local{background:none;border:0;padding:0;text-decoration:underline;text-align:left;font-size:inherit;min-height:0}
+@media(pointer:coarse){button,summary{min-height:44px}}
+@media(max-width:600px){nav small,nav span{display:none}body>header{gap:0;padding:3px 5px}main,#status,footer{padding-inline:9px}button{padding-inline:7px}}
 </style>
-<header><strong>Edict　審查與回覆</strong><button id="refresh">重新整理</button></header>
+<header><nav aria-label="問題"></nav><div id="news" role="status"></div><button id="refresh">重新整理</button></header>
 <p id="status" role="status">正在讀取…</p>
-<nav aria-label="問題"></nav><main></main>
+<main></main>
 <footer hidden><button id="copy">複製回覆</button><button class="primary" id="preview">預覽並送出</button><small id="draft"></small></footer>
 <dialog aria-label="確認回覆"><h2>確認送給 Edict 的內容</h2><pre></pre>
 <textarea hidden id="reason" rows="3" maxlength="2000" aria-label="撤回理由" placeholder="撤回理由（選填）"></textarea>
 <button id="back">返回修改</button> <button class="primary" id="submit">確認送出</button></dialog>
+<dialog id="replies" aria-label="太子的新回覆"><h2>太子的新回覆</h2><div></div>
+<button id="later">稍後再看</button> <button id="read" class="primary">標為已讀</button></dialog>
 <dialog id="report" aria-label="參考文件"><header><b></b><button id="return">返回原文</button></header><section></section></dialog>
 <script>
 const $ = selector => document.querySelector(selector)
@@ -113,13 +147,114 @@ function save() {
     $('#draft').textContent='草稿已存於此瀏覽器，尚未送出'
   } catch { $('#draft').textContent='無法儲存草稿，請複製備份' }
 }
+function heading(question) {
+  return question.title.split('\n',1)[0]
+}
+const isReply=entry=>entry.action==='代理回覆'
+const seen=new Set()
+function replyCard(parent,entry,title) {
+  const card=add(parent,'div'); card.className='reply'
+  if(title) add(card,'small',title)
+  add(card,'b','太子').title=new Date(entry.at).toLocaleString('zh-TW')
+  add(card,'p',entry.text)
+}
+function markRead(entries) {
+  for(const {id,entry} of entries) {
+    seen.add(id+entry.at)
+    try { if(entry.at>(localStorage.getItem(id)||'')) localStorage.setItem(id,entry.at) } catch {}
+  }
+  notices(latest)
+}
+function notices(snapshot) {
+  const unread=[]
+  for(const question of snapshot.questions) {
+    question.items.forEach((row,i)=>{
+      const id=['edict',snapshot.runId,question.number,i,'read'].join(':')
+      let last=''
+      try { last=localStorage.getItem(id)||'' } catch {}
+      for(const entry of row.log.filter(isReply)) {
+        if(entry.at>last && !seen.has(id+entry.at)) unread.push({question,row,entry,id})
+      }
+    })
+  }
+  const numbers=[...new Set(unread.map(x=>x.question.number))]
+  for(const b of document.querySelectorAll('nav button[data-number]'))
+    b.toggleAttribute('data-new',numbers.includes(Number(b.dataset.number)))
+  const read=$('main .read')
+  if(read) {
+    const here=unread.filter(x=>x.question.number===q.number && x.entry.at===read.dataset.at)
+    read.hidden=!here.length
+    read.onclick=()=>markRead(here)
+  }
+  const news=$('#news')
+  const inlineOnly=unread.length===1 && read && !read.hidden
+  const signature=JSON.stringify([!!inlineOnly,unread.map(x=>x.id+x.entry.at)])
+  if(news.dataset.signature===signature) return
+  news.dataset.signature=signature
+  news.replaceChildren()
+  document.title=(unread.length?'('+unread.length+') 新回覆 · ':'')+'Edict · 審查與回覆'
+  if(!unread.length || inlineOnly) return
+  button(news,'未讀 '+unread.length,()=>{
+    const dialog=$('#replies'), box=$('#replies div')
+    box.replaceChildren()
+    for(const {question,row,entry} of unread.slice().reverse())
+      replyCard(box,entry,'Q'+question.number+' · '+(question.items.length===1?heading(question):row.title))
+    $('#read').onclick=()=>{
+      dialog.close()
+      markRead(unread)
+    }
+    dialog.showModal()
+    dialog.scrollTop=0
+  })
+}
+let latest,checking=false
+async function checkReplies() {
+  if(document.hidden || checking || !state) return
+  checking=true
+  const previous=state
+  try {
+    const snapshot=await api('/state')
+    if(previous!==state) return
+    latest=snapshot
+    notices(snapshot)
+    const updated=snapshot.questions.find(x=>x.number===q?.number)
+    if(updated && updated.revision!==q.revision && updated.items.some(row=>row.log.some(isReply))) {
+      if(Object.keys(changes).length || $('dialog[open]')) {
+        $('#draft').textContent='題目已更新，請先複製草稿再重新整理'
+      } else {
+        const y=scrollY
+        state=snapshot
+        show(updated,currentOffset)
+        window.scrollTo(0,y)
+      }
+    }
+  } catch { if(previous===state) say('無法檢查新回覆，請重新整理。') }
+  finally { checking=false }
+}
+const positions=new Map()
+let currentOffset=0
+function selectQuestion(number) {
+  if(q?.number===number) return
+  if(q) positions.set(key,{offset:currentOffset,y:scrollY,open:[...document.querySelectorAll('main details')].map(d=>d.open)})
+  state=latest
+  const next=state.questions.find(item=>item.number===number)||state.questions[0]
+  const saved=next && positions.get(['edict',state.runId,next.number,next.revision].join(':'))
+  show(next,saved?.offset)
+  if(saved) {
+    document.querySelectorAll('main details').forEach((d,i)=>d.open=!!saved.open[i])
+    window.scrollTo(0,saved.y)
+  }
+  $('nav [aria-pressed=true]')?.focus({preventScroll:true})
+}
 function show(question,offset=0) {
+  currentOffset=offset
   urls.splice(0).forEach(url=>URL.revokeObjectURL(url))
   const main=$('main'), nav=$('nav')
   main.replaceChildren(); nav.replaceChildren()
   q=question
   $('footer').style.display=q && !q.withdrawalRequest?'flex':'none'
   if (!q) {
+    notices(latest)
     history.replaceState(null,'','/'+location.hash)
     say('目前沒有待答問題')
     return
@@ -130,18 +265,62 @@ function show(question,offset=0) {
     key=nextKey; changes={}
     try { changes=JSON.parse(localStorage.getItem(key)||'{}') } catch {}
   }
-  $('#draft').textContent=Object.keys(changes).length?'已載入草稿，尚未送出':'只送出已選動作的項目'
+  $('#draft').textContent=Object.keys(changes).length?'已載入草稿，尚未送出':q.items.length>1?'只送出已選動作的項目':''
   const questions=state.questions, pages=Math.ceil(questions.length/limit)
   page=Math.floor(questions.indexOf(q)/limit)
   const waiting=questions.filter(x=>x.withdrawalRequest).length
-  add(nav,'small','待答 '+(questions.length-waiting)+' 題'+(waiting?' · 待太子處理 '+waiting+' 題':'')+' · '+(page+1)+' / '+pages)
-  if(page) button(nav,'上一頁',()=>show(questions[(page-1)*limit]))
-  for(const x of questions.slice(page*limit,(page+1)*limit))
-    button(nav,'Q'+x.number+(x.withdrawalRequest?' 待太子處理':''),()=>show(x),q===x).title=x.title
-  if(page+1<pages) button(nav,'下一頁',()=>show(questions[(page+1)*limit]))
+  add(nav,'small','待答 '+(questions.length-waiting)+' 題'+(waiting?' · 待太子處理 '+waiting+' 題':'')+(pages>1?' · '+(page+1)+' / '+pages:''))
+  if(page) button(nav,'上一頁',()=>selectQuestion(questions[(page-1)*limit].number))
+  for(const x of questions.slice(page*limit,(page+1)*limit)) {
+    const tab=button(nav,'Q'+x.number,()=>selectQuestion(x.number),q===x)
+    add(tab,'span',heading(x))
+    if(x.withdrawalRequest) tab.append(' 待撤回確認')
+    else if(x.items.some(row=>row.waiting)) tab.append(' 等太子')
+    tab.title=heading(x)
+    tab.dataset.number=x.number
+  }
+  if(page+1<pages) button(nav,'下一頁',()=>selectQuestion(questions[(page+1)*limit].number))
+  const active=$('nav [aria-pressed=true]')
+  if(active) nav.scrollLeft=Math.max(0,active.offsetLeft+active.offsetWidth-nav.clientWidth)
   const sent=state.feedback.filter(x=>x.number===q.number)
-  say(sent.length ? '回覆已存入 Edict · '+(sent.some(x=>!x.sentAt)?'等待重試通知太子':'已通知太子') : '本機專用 · 請勿轉傳連結')
-  add(main,'h1','Q'+q.number+'　'+q.title)
+  say(sent.some(x=>!x.sentAt)?'已存入 Edict，等待重試通知太子':'')
+  add(main,'h1',heading(q))
+  const single=q.items.length===1
+  function conversation(parent,row) {
+    const index=row.log.findLastIndex(isReply)
+    if(index<0) return 0
+    const prior=row.log[index-1]
+    const paired=prior && prior.action==='提問'
+    if(paired) add(parent,'p','你　'+prior.text)
+    replyCard(parent,row.log[index])
+    return paired?index-1:index
+  }
+  const singleEnd=single && conversation(main,q.items[0])
+  const lines=q.title.split('\n').slice(1)
+  const options=[]
+  let gitOptions
+  if(q.kind==='git' && lines.length) {
+    if(lines.at(-1)==='甲：交工部 commit。乙：留在本機，不提交。') lines.pop()
+    const details=add(main,'details')
+    const foldActions=single && q.items[0].log.some(isReply) && !q.withdrawalRequest && !q.items[0].waiting
+    add(details,'summary',(foldActions?'檔案清單與提交選項':'查看檔案清單')+'（'+Math.max(0,lines.length-1)+'）')
+    if(foldActions) {
+      gitOptions=add(details,'div')
+      gitOptions.className='buttons'
+    }
+    add(details,'pre',lines.join('\n'))
+  } else {
+    const start=lines.findIndex(line=>/^甲[：:]/.test(line))
+    const choices=lines.slice(start).filter(line=>line.trim())
+    if(q.kind==='question' && q.items.length===1 && !q.withdrawalRequest && !q.items[0].waiting && !q.items[0].decision &&
+      start>=0 && choices.length>=2 && choices.every((line,i)=>line[0]==='甲乙丙丁戊己庚辛壬癸'[i] && /^[：:]\s*\S/.test(line.slice(1)))) {
+      options.push(...choices)
+      lines.splice(start)
+    }
+    if(lines.length) add(main,'p',lines.join('\n'))
+  }
+  const picker=options.length && add(main,'div')
+  if(picker) picker.className='options'
   if(q.withdrawalRequest) {
     add(main,'b','已要求撤回，等待太子處理。')
     if(q.withdrawalRequest.reason) add(main,'p','理由：'+q.withdrawalRequest.reason)
@@ -165,45 +344,84 @@ function show(question,offset=0) {
   q.items.forEach((row,index)=>{
     if(index<offset || index>=offset+limit) return
     const el=add(main,'article')
-    add(el,'h2',(index+1)+' · '+(row.title===q.title?'回覆':row.title)+'　v'+row.version)
+    if(!single || row.title!==q.title) add(el,'h2',(index+1)+' · '+row.title+'　v'+row.version)
+    else if(row.version>1) add(el,'small','版本 '+row.version)
     if(row.content) add(el,'p',row.content)
     row.files.forEach((f,n)=>media(el,f,index,n))
-    for(const log of row.log) add(el,'p','v'+log.version+' '+log.action+'　'+log.text)
+    const reply=row.log.findLast(isReply)
+    const end=single ? singleEnd : conversation(el,row)
+    const historyRows=row.log.slice(0,end)
+    for(const log of row.log.slice(row.log.lastIndexOf(reply)+1)) add(el,'p','v'+log.version+' '+log.action+'　'+log.text)
+    if(historyRows.length) {
+      const history=add(el,'details')
+      add(history,'summary','查看往來紀錄（'+historyRows.length+'）')
+      for(const log of historyRows) add(history,'p','v'+log.version+' '+log.action+'　'+log.text)
+    }
     if(row.decision) { add(el,'b','已記錄這項決定'); return }
     if(row.waiting) add(el,'b','等待太子'+row.waiting+'，請稍後重新整理。')
     if(q.withdrawalRequest) return
     const bar=add(el,'div'); bar.className='buttons'
     const change=changes[index] || {index,action:'',text:''}
-    const input=add(el,'textarea'); input.rows=3; input.maxLength=16000; input.value=change.text
+    const input=add(el,'textarea'); input.rows=2; input.maxLength=16000; input.value=change.text
     input.setAttribute('aria-label','第 '+(index+1)+' 項回覆')
     const hint=add(el,'small')
+    const picks=options.map(line=>{
+      const key=line[0]
+      const b=button(picker,line.slice(2).trim(),()=>{
+        if(input.value && !options.some(x=>x[0]===input.value && change.action==='回答')) {
+          hint.textContent='已有草稿，請先清空回覆再改選。'; input.focus(); return
+        }
+        input.value=change.text=input.value===key?'':key
+        change.action=input.value?'回答':''
+        changes[index]=change; sync(); save()
+      })
+      const badge=document.createElement('span'); badge.textContent=key; b.prepend(badge)
+      return b
+    })
     function sync() {
-      for(const b of bar.children) b.setAttribute('aria-pressed',b.dataset.action===change.action)
+      picks.forEach((b,i)=>b.setAttribute('aria-pressed',change.action==='回答' && input.value===options[i][0]))
+      for(const b of buttonList) b.setAttribute('aria-pressed',b.dataset.action===change.action)
       input.disabled=q.kind==='git' && ['甲','乙'].includes(change.action) && !input.value
       input.placeholder=input.disabled?'Git 決定只記錄甲或乙':needsText.includes(change.action)?'請填寫內容':'補充說明（選填）'
-      hint.textContent=!change.action?'請選擇動作，再按一次可取消。':pending.includes(change.action)?
+      input.hidden=input.disabled || (!change.action && !input.value)
+      hint.textContent=!change.action?'':pending.includes(change.action)?
         '這項仍待答。'+(change.action==='暫緩'?'先不決定。':change.action==='提問'?'請太子回答疑問。':'請太子交新版再審。'):'送出後記錄這項決定。'
     }
+    const buttonList=[]
     for(const action of q.actions) {
       if(row.waiting && !pending.includes(action)) continue
-      const b=button(bar,({甲:'甲 · 交工部 commit',乙:'乙 · 留在本機'})[action]||action,()=>{
+      const target=gitOptions && ['甲','乙'].includes(action)?gitOptions:bar
+      const b=button(target,({甲:'甲 · 交工部 commit',乙:'乙 · 留在本機，不提交',提問:reply?'追問':'提問'})[action]||action,()=>{
         if(q.kind==='git' && ['甲','乙'].includes(action) && input.value.trim()) {
           hint.textContent='Git 決定只記錄甲或乙。請先清空文字，或選「提問」。'
           return
         }
+        if(change.action==='回答' && options.some(x=>x[0]===input.value)) input.value=change.text=''
         change.action=change.action===action?'':action
         changes[index]=change; sync(); save()
+        if(!input.hidden) input.focus()
       })
+      buttonList.push(b)
       b.dataset.action=action
+      if(target===gitOptions && change.action===action) gitOptions.parentElement.open=true
     }
-    input.oninput=()=>{ change.text=input.value; changes[index]=change; save() }
+    input.oninput=()=>{ change.text=input.value; changes[index]=change; sync(); save() }
     sync()
   })
+  const bar=single && $('article .buttons')
+  if($('#withdraw')) (bar||main).append($('#withdraw'))
+  const reply=single && q.items[0].log.findLast(isReply)
+  if(reply) {
+    const read=button(bar||main,'標為已讀',()=>{})
+    read.className='read'
+    read.dataset.at=reply.at
+  }
+  notices(latest)
   window.scrollTo(0,0)
 }
 async function refresh() {
   try {
-    state=await api('/state')
+    latest=state=await api('/state')
     const n=Number(location.pathname.slice(2))
     show(state.questions.find(x=>x.number===n)||state.questions.find(x=>x.number>n)||state.questions[0])
     return true
@@ -215,7 +433,7 @@ function prepare() {
     say('請選擇動作並填妥必要內容，未決定的項目請留白。'); window.scrollTo(0,0); return
   }
   payload={number:q.number,revision:q.revision,changes:rows}
-  const lines=rows.map(c=>(c.index+1)+'. '+q.items[c.index].title+' · '+c.action+' '+c.text)
+  const lines=rows.map(c=>(c.index+1)+'. '+(q.kind==='git'?heading(q):q.items[c.index].title)+' · '+c.action+' '+c.text)
   const simple=q.items.length===1 && ['回答','甲','乙'].includes(rows[0].action) && !rows[0].text.includes('\n') && (!rows[0].text || rows[0].action==='回答')
   return simple?'A'+q.number+': '+(rows[0].action==='回答'?rows[0].text:rows[0].action):
     'Q'+q.number+' 審查回覆\n'+lines.join('\n')
@@ -227,7 +445,12 @@ $('#copy').onclick=async()=>{
 }
 $('#preview').onclick=()=>{
   const text=prepare()
-  if(text) confirmReply(text)
+  if(!text) return
+  const action=payload.changes[0].action
+  if(q.kind==='git' && ['甲','乙'].includes(action)) {
+    const decision=action==='甲'?'甲 · 交工部 commit':'乙 · 留在本機，不提交'
+    confirmReply('Q'+q.number+' '+heading(q)+'\n'+decision)
+  } else confirmReply(text)
 }
 function confirmReply(text) {
   const request=!!payload.requestWithdrawal
@@ -253,5 +476,16 @@ $('#submit').onclick=async()=>{
   finally { $('dialog').close(); $('#submit').disabled=false }
 }
 $('#refresh').onclick=refresh
+$('nav').onkeydown=e=>{
+  if(!['ArrowLeft','ArrowRight'].includes(e.key) || !q || e.altKey || e.ctrlKey || e.metaKey) return
+  const index=latest.questions.findIndex(x=>x.number===q.number)
+  const next=latest.questions[index+(e.key==='ArrowLeft'?-1:1)]
+  if(index<0 || !next) return
+  e.preventDefault()
+  selectQuestion(next.number)
+}
+$('#later').onclick=()=>$('#replies').close()
+setInterval(checkReplies,10000)
+document.addEventListener('visibilitychange',checkReplies)
 refresh()
 </script></html>
