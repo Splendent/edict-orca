@@ -69,11 +69,11 @@ test('outside an active Edict conversation a user message only asks for the brie
 test('after the conversation runs an edict command, the band shows that Edict session\'s line, with the question and unfinished work to reveal', async ($, on) => {
   const sessions: string[] = []
   const brief = { runId: 'run_x', line: 'Edict｜等你回答（剛剛提出）｜未完成 1', state: '進行中', root: '沒有在途工作', eunuch: '剛剛檢查：沒有卡住的事',
-    owner: true, questionLabel: 'Q1，請輸入 A1: 答案，待答 1 題', question: '甲或乙', questionAge: '剛剛', questionFile: 'C:/plans/mock.jpg', open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
+    owner: true, questionLabel: '待答 4 題，第 1/2 頁，任選一題，例 A1: 答案', question: '甲或乙', questionAge: '剛剛', questionFile: 'C:/plans/mock.jpg', questionPage: 1, questionPages: 2, questionLines: ['Q1 甲或乙', '方案檔：C:/plans/mock.jpg', 'Q2 丙或丁', 'Q3 戊或己'], open: [{ id: 'REL-1', title: '發布', status: 'Blocked' }] }
   on('process.run', (_, e) => {
     const i = e.argv.indexOf('--session')
     if (i > 0) sessions.push(e.argv[i + 1] ?? '')
-    return { value: { exitCode: 0, stdout: JSON.stringify(e.argv[i + 1] === 'claude:57e1' ? [brief] : []), stderr: '' } }
+    return { value: { exitCode: 0, stdout: JSON.stringify(e.argv[i + 1] === 'claude:57e1' ? [e.argv.includes('--page') ? { ...brief, questionPage: 2, questionLines: ['Q4 庚或辛'] } : brief] : []), stderr: '' } }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
   on('session.id', () => ({ value: 'resumed-id' }))
@@ -85,7 +85,7 @@ test('after the conversation runs an edict command, the band shows that Edict se
   const ui = await $.ui.mount({ plugin: 'edict', component: 'AbovePrompt', surface: 'terminal',
     props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, scroll: { offset: 0, bodyRows: 20 } } } as never)
   expect((await ui.find({ type: 'Text', text: /^Edict/ }))?.text).toBe('Edict｜進行中')
-  expect((await ui.find({ type: 'Text', text: /等你回答/ }))?.text).toBe('等你回答（Q1，請輸入 A1: 答案，待答 1 題，剛剛提出）')
+  expect((await ui.find({ type: 'Text', text: /等你回答/ }))?.text).toBe('等你回答（待答 4 題，第 1/2 頁，任選一題，例 A1: 答案，剛剛提出）')
   expect((await ui.find({ type: 'Text', text: /未完成/ }))?.text).toBe('▸ 未完成 1')
   // Folded: the question and the work titles are not drawn until a press.
   expect(await ui.find({ type: 'Text', text: /甲或乙/ })).toBeUndefined()
@@ -94,7 +94,13 @@ test('after the conversation runs an edict command, the band shows that Edict se
   expect((await ui.find({ type: 'Text', text: /發布/ }))?.text).toContain('Blocked')
   expect((await ui.find({ type: 'Text', text: /未完成/ }))?.text).toBe('▾ 未完成 1')
   await ui.press({ key: 'question' })
-  expect((await ui.find({ type: 'Text', text: /甲或乙/ }))?.text).toBe('甲或乙')
+  expect((await ui.find({ type: 'Text', text: /甲或乙/ }))?.text).toBe('Q1 甲或乙')
+  expect((await ui.find({ type: 'Text', text: /丙或丁/ }))?.text).toBe('Q2 丙或丁')
+  await ui.press({ key: 'next' })
+  expect((await ui.find({ type: 'Text', text: /Q4 庚或辛/ }))?.text).toBe('Q4 庚或辛')
+  expect(await ui.find({ type: 'Text', text: /甲或乙/ })).toBeUndefined()
+  await ui.press({ key: 'prev' })
+  expect((await ui.find({ type: 'Text', text: /甲或乙/ }))?.text).toBe('Q1 甲或乙')
   expect((await ui.find({ type: 'Text', text: /方案檔/ }))?.text).toBe('方案檔：C:/plans/mock.jpg')
   expect(await ui.find({ type: 'Text', text: /發布/ })).toBeUndefined()
   await ui.unmount()
@@ -188,7 +194,7 @@ test('only explicit answers in the root conversation go to Edict', async ($, on)
   expect(calls.some(c => c[1] === 'answer')).toBe(false)
   await $.prompt.submit({ text: ' A1: 甲 ', asUser: true })
   expect(calls.find(c => c[1] === 'answer')).toEqual(['remind', 'answer', '--session', 'claude:57e1', '--run', 'run_x', '--user-quote', 'A1: 甲'])
-  expect(seen.at(-1)?.some(note => note.includes('已自動記錄 Q1') && note.includes('甲或乙') && note.includes('只問下一題 Q2') && note.includes('丙或丁') && note.includes('不等其他題'))).toBe(true)
+  expect(seen.at(-1)?.some(note => note.includes('已自動記錄 Q1') && note.includes('甲或乙') && note.includes('任選一題回答。例如 Q2') && note.includes('丙或丁') && note.includes('不等其他題'))).toBe(true)
   expect(toasts.some(t => t.includes('已記錄 Q1 的回答'))).toBe(true)
   await new Promise(resolve => setTimeout(resolve, 10))
 })

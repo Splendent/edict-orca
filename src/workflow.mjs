@@ -2184,8 +2184,7 @@ export class Workflow {
       return { resting: run.resting, ...(released ? { released: true, tellUser: '已解除休息模式，太監恢復提醒' } : {}) };
     });
   }
-  // A question the root put to the user. The user answers one question at a time: userQuestion is the one shown now,
-  // laterQuestions wait their turn. Numbers identify questions across sets within this Run.
+  // Keep the oldest pending question in userQuestion for existing readers. Any pending number can be answered.
   // blocks names the items the answer holds up; the 太監 leaves those alone and keeps chasing the rest.
   remindAsk(runId, question, file, blocks = []) {
     return this.mutate(runId, (run, actor, db) => {
@@ -2208,24 +2207,28 @@ export class Workflow {
       return { userQuestion: entry, position, total: position };
     });
   }
-  // Records the answer to the question shown now and brings the next one up.
+  // Match the persistent number, never the row on a page.
   remindAnswer(runId, quote) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以記錄使用者的回答');
       if (!run.userQuestion) fail('沒有等待使用者回答的問題');
-      const question = run.userQuestion, number = question.number || 1;
+      const rest = [run.userQuestion, ...(run.laterQuestions || [])];
       const userQuote = text(quote, 'user-quote').trim();
       const match = /^[Aa]([1-9]\d*)[:：]([^\r\n\u2028\u2029]+)$/u.exec(userQuote);
       const answer = match?.[2].trim();
-      if (!answer || match[1] !== String(number) || /(?:^|[\s\p{P}])[Aa]\d+[:：]/u.test(answer)) {
-        fail(`目前等待 Q${number}，請單獨輸入一行「A${number}: 答案」`);
+      const index = rest.findIndex(q => String(q.number || 1) === match?.[1]);
+      if (!answer || index < 0 || /(?:^|[\s\p{P}])[Aa]\d+[:：]/u.test(answer)) {
+        const first = run.userQuestion.number || 1;
+        const hint = rest.length === 1 ? `目前等待 Q${first}` : '請指定一題尚未回答的題號';
+        fail(`${hint}，請單獨輸入一行，例如「A${first}: 答案」`);
       }
+      const [question] = rest.splice(index, 1);
+      const number = question.number || 1;
       const answeredAt = new Date().toISOString();
       question.number = number;
       run.history.push({ action: 'user-answer', number, question: question.question, userQuote, sequence: ++db.sequence, actor: actor.id, at: answeredAt });
       run.answeredQuestions = [...(run.answeredQuestions || []), { ...question, answer, userQuote, answeredAt }];
       stageEvent('question-answered', { questionId: String(number), blocks: question.blocks });
-      const rest = run.laterQuestions || [];
       run.userQuestion = rest[0] || null;
       run.laterQuestions = rest.slice(1);
       return { ...question, answer, answeredAt, next: run.userQuestion, left: rest.length };
@@ -2239,8 +2242,10 @@ export class Workflow {
       if (!answered.length) fail('這一組問題沒有可撤回的回答');
       const { answer, userQuote, answeredAt, ...question } = answered.at(-1);
       run.answeredQuestions = answered.slice(0, -1);
-      run.laterQuestions = [...(run.userQuestion ? [run.userQuestion] : []), ...(run.laterQuestions || [])];
-      run.userQuestion = question;
+      const pending = [...(run.userQuestion ? [run.userQuestion] : []), ...(run.laterQuestions || []), question];
+      pending.sort((a, b) => (a.number || 1) - (b.number || 1));
+      run.userQuestion = pending[0];
+      run.laterQuestions = pending.slice(1);
       stageEvent('question-reopened', { questionId: String(question.number || 1), blocks: question.blocks });
       run.history.push({ action: 'user-answer-void', number: question.number || 1, question: question.question, userQuote: userQuote ?? answer, sequence: ++db.sequence, actor: actor.id, at: new Date().toISOString() });
       return { userQuestion: question, voided: answer };

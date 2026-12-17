@@ -44,7 +44,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
 設定與查詢：
   edict init --yes --session <ID> --agent <claude|codex|cursor> [--model <ID>]
   edict status|context|off --session <ID>
-  edict board --session <ID> [--run <RunID>] [--all]
+  edict board --session <ID> [--run <RunID>] [--all] [--page <待答頁碼，每頁 3 題>]
     （文字表格：太子目前等待或待處理的事項、各部官員的任務與狀態、工作項目狀態；只讀已保存的狀態，不呼叫 Orca。
      官員的狀態與最後觀測取自最後一次 sync（relay 只在有成員結束時更新）；--all 連同已結束或已停用的成員一併列出）
   edict config set <角色> --position head|executor --agent <代理> [--model <ID>] --session <ID>
@@ -92,8 +92,8 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict remind rest --run <RunID> --session <ID>                   使用者離開：太監不寄信（僅太子）
   edict remind back --run <RunID> --session <ID>                   使用者回來：恢復太監提醒
   edict remind ask --run <RunID> --text <問題全文> [--file <方案檔>] [--blocks <W-ID,...>] --session <ID>
-    登記等待使用者回答的問題，一次一題；多題依登記順序一題一題問；--blocks 列出等這個回答的工作項目，太監不催這些項目（僅太子）
-  edict remind answer --run <RunID> --user-quote "A1: 答案" --session <ID>        傳入完整原話，一行只回答目前題號（此例為 Q1）
+    登記等待使用者回答的問題，每次登記一題，看板每頁 3 題，可指定任一待答題號作答；--blocks 列出等這個回答的工作項目，太監不催這些項目（僅太子）
+  edict remind answer --run <RunID> --user-quote "A1: 答案" --session <ID>        傳入完整原話，一行回答任一待答題號（此例為 Q1）
   edict remind reopen --run <RunID> --session <ID>                             撤回本組最後一筆回答：問題回到第一位、保留編號
   edict remind log --run <RunID> [--limit <筆數，預設10>] --session <ID>            列出太監最近的檢查結果（含沒寄信的檢查）
   edict remind list --run <RunID> --session <ID>                   列出額外提醒、離開狀態、待答問題與上次寄信紀錄
@@ -218,7 +218,7 @@ export async function main(argv) {
     file: { type: 'string' }, note: { type: 'string' },
     resolve: { type: 'string' }, message: { type: 'string' }, reason: { type: 'string' },
     once: { type: 'boolean' }, interval: { type: 'string' }, log: { type: 'string' }, unstick: { type: 'boolean' },
-    'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, brief: { type: 'boolean' }, full: { type: 'boolean' },
+    'remind-interval': { type: 'string' }, text: { type: 'string' }, id: { type: 'string' }, all: { type: 'boolean' }, brief: { type: 'boolean' }, page: { type: 'string' }, full: { type: 'boolean' },
     limit: { type: 'string' }, writes: { type: 'string' }, now: { type: 'boolean' }, heads: { type: 'boolean' }, force: { type: 'boolean' }, cancel: { type: 'boolean' }, to: { type: 'string' }, executors: { type: 'string' },
   } });
   const [command, sub, role] = positionals;
@@ -232,7 +232,7 @@ export async function main(argv) {
     perf: ['run', 'work'],
     init: ['yes', 'session', 'project', 'agent', 'model', 'effort', 'import-config', 'coordinator', 'mode-confirmed'],
     config: ['session', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'position', 'inherit'],
-    roles: [], status: ['session'], board: ['session', 'run', 'all', 'brief'], context: ['session'], off: ['session'], doctor: ['session'],
+    roles: [], status: ['session'], board: ['session', 'run', 'all', 'brief', 'page'], context: ['session'], off: ['session'], doctor: ['session'],
     dispatch: ['session', 'spec-file', 'task', 'dry-run', 'run', 'worktree', 'repo', 'name', 'base-branch', 'title'],
     'task-create': ['session','spec-file','run','deps','parent','title','dry-run'],
     continue: ['session','spec-file','title','dry-run'],
@@ -307,16 +307,18 @@ async function executeCommand(options, command, sub, role) {
   const id = sessionId(options.session || (command === 'init' && !process.env.EDICT_SESSION_ID && !process.env.CODEX_THREAD_ID ? `conversation:${randomUUID()}` : undefined));
   if (command === 'context') { const text = context(id); if (text) console.log(text); return 0; }
   if (command === 'status') { const state=readSession(id); print(state ? {...state, workflows:workflowStatus(id)} : { session: id, active: false }); return 0; }
+  const page = Number(options.page ?? 1);
+  if (!Number.isSafeInteger(page) || page < 1) throw new Error('--page 請指定正整數');
   if (command === 'board' && options.brief) {
     // The current Run in one line for a status bar; an inactive conversation gets none.
     const state = readSession(id);
     const runs = state?.active && (options.run || state.runId) ? workflowBoard(id, options.run || state.runId, { brief: true }) : [];
     // owner: whether this terminal is the root's, so a status box can stay out of the heads' conversations.
     const owns = runId => { try { return new Workflow(id).runtime.ownsRun(runId); } catch { return false; } };
-    print(runs.map(run => ({ ...briefOf(run), owner: owns(run.runId) })));
+    print(runs.map(run => ({ ...briefOf(run, Date.now(), page), owner: owns(run.runId) })));
     return 0;
   }
-  if (command === 'board') { console.log(renderBoard(workflowBoard(id, options.run), { all: !!options.all })); return 0; }
+  if (command === 'board') { console.log(renderBoard(workflowBoard(id, options.run), { all: !!options.all, page })); return 0; }
   if (command === 'off') {
     setWorkflowEnabled(id, false);
     const state = deactivate(id);

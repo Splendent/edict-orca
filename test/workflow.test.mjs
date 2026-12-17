@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { Workflow, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, fileDigest, setExecutorLimit } from '../src/workflow.mjs';
-import { renderBoard } from '../src/board.mjs';
+import { briefOf, renderBoard } from '../src/board.mjs';
 import { activate, deactivate } from '../src/session.mjs';
 import { defaults } from '../src/config.mjs';
 import { spawnFailure } from '../src/orca.mjs';
@@ -2676,6 +2676,32 @@ test('open items with nothing in flight and no change since the last check count
   assert.equal(f.w.checks('run-test').at(-1).result, 'quiet');
 });
 
+test('pending questions page by three and accept any number without renumbering', t => {
+  const f = relayFixture(t);
+  f.root();
+  for (let n = 1; n <= 7; n++) f.w.remindAsk('run-test', '題目' + n, null, n === 3 ? ['W-001'] : []);
+  const board = () => workflowBoard(f.w.session, 'run-test')[0];
+  const page = n => briefOf(board(), Date.now(), n);
+  assert.deepEqual(page().questionLines, ['Q1 題目1', 'Q2 題目2', 'Q3 題目3']);
+  assert.deepEqual(page(2).questionLines, ['Q4 題目4', 'Q5 題目5', 'Q6 題目6']);
+  assert.deepEqual(page(3).questionLines, ['Q7 題目7']);
+  const text = renderBoard([board()], { page: 2 });
+  assert.match(text, /第 2\/3 頁.*\nQ4 題目4\nQ5 題目5\nQ6 題目6/);
+  assert.doesNotMatch(text, /題目[1237]/);
+  const result = f.w.remindAnswer('run-test', 'a3： 甲');
+  assert.deepEqual([result.number, result.blocks, result.next.number, result.left], [3, ['W-001'], 1, 6]);
+  assert.deepEqual(page().questionLines, ['Q1 題目1', 'Q2 題目2', 'Q4 題目4']);
+  assert.equal(page(3).questionPage, 2);
+  for (const invalid of ['A3: 重複', 'A8: 未登記', 'A1: 甲 A2: 乙']) {
+    assert.throws(() => f.w.remindAnswer('run-test', invalid), /尚未回答/);
+  }
+  f.w.remindAnswer('run-test', 'A6: 乙');
+  assert.equal(f.w.remindReopen('run-test').userQuestion.number, 6);
+  assert.deepEqual(page(2).questionLines, ['Q5 題目5', 'Q6 題目6', 'Q7 題目7']);
+  f.w.remindReopen('run-test');
+  assert.deepEqual(page().questionLines, ['Q1 題目1', 'Q2 題目2', 'Q3 題目3']);
+});
+
 test('while the user rests taijian sends nothing; an open question holds back only the items it blocks', t => {
   const f = relayFixture(t), check = () => f.w.remind('run-test', { interval: 0 });
   f.root();
@@ -2720,15 +2746,15 @@ test('while the user rests taijian sends nothing; an open question holds back on
   f.w.remindAnswer('run-test', 'A3: 續修');
   assert.equal(f.w.remindAsk('run-test', '甲或乙？').total, 1);
   assert.deepEqual([f.w.remindAsk('run-test', '丙或丁？').position, f.w.remindAsk('run-test', '戊或己？').total], [2, 3]);
-  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（Q4，請輸入 A4: 答案，待答 3 題，剛剛提出）：甲或乙？/);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待答 3 題.*任選一題.*\nQ4 甲或乙？\nQ5 丙或丁？\nQ6 戊或己？/);
   const first = f.w.remindAnswer('run-test', 'A4: 甲');
   assert.deepEqual([first.question, first.next.question, first.left], ['甲或乙？', '丙或丁？', 2]);
-  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（Q5，請輸入 A5: 答案，待答 2 題，剛剛提出）：丙或丁？/);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待答 2 題.*\nQ5 丙或丁？\nQ6 戊或己？/);
   assert.equal(f.w.remindAsk('run-test', '庚或辛？').total, 4, 'a question asked while others wait joins the same set');
   // A message recorded as an answer that was not one: reopen puts the question back in front with its number.
   f.w.remindAnswer('run-test', 'A5: 等一下，先看圖');
   assert.deepEqual(f.w.remindReopen('run-test').voided, '等一下，先看圖');
-  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待使用者回答（Q5，請輸入 A5: 答案，待答 3 題，剛剛提出）：丙或丁？/);
+  assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待答 3 題.*\nQ5 丙或丁？\nQ6 戊或己？\nQ7 庚或辛？/);
   assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer-void').userQuote, 'A5: 等一下，先看圖');
   for (const answer of ['A5: 丙', 'A6: 戊', 'A7: 庚']) f.w.remindAnswer('run-test', answer);
   assert.equal(f.w.run('run-test').userQuestion, null);
