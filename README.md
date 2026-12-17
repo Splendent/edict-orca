@@ -17,7 +17,7 @@
 以下指令適用於 macOS 或 POSIX shell。Windows 完整安裝尚未驗收。已有 v1 工作紀錄請先看[版本相容性說明](docs/getting-started.md#從舊版開始使用-v2)。
 
 ```sh
-git clone --branch v0.4.0-beta.35 https://github.com/Splendent/edict-orca.git
+git clone --branch v0.4.0-beta.36 https://github.com/Splendent/edict-orca.git
 cd edict-orca
 node scripts/install-local.mjs --dry-run
 ```
