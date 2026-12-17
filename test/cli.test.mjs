@@ -198,7 +198,7 @@ test('review web CLI links the owner board and accepts a revised item over stdin
   const url = new URL(invoke(['remind','web']).url);
   const lines = invoke(['board','--brief'])[0].questionLines;
   assert.equal(lines[0],'Q1 Review');
-  assert.ok(lines.some(line=>line.includes(url.href)));
+  assert.ok(lines.at(-1) === url.href);
   const headers = {authorization:'Bearer '+url.hash.slice(1)};
   const read = async () => (await (await fetch(url.origin+'/state',{headers})).json()).questions[0];
   assert.equal((await read()).kind,'report');
@@ -214,6 +214,15 @@ test('review web CLI links the owner board and accepts a revised item over stdin
   const notice = calls.find(call=>call.args.includes('Edict 審查回覆')).args;
   assert.equal(notice[notice.indexOf('--to')+1],'run:fake-run');
   assert.match(notice[notice.indexOf('--body')+1],/Q1.*\n.*Why\?/);
+  const stale = await read();
+  assert.equal(invoke(['remind','withdraw','--id','Q1','--reason','Superseded']).left,0);
+  const retry = await fetch(url.origin+'/feedback',{method:'POST',
+    headers:{...headers,origin:url.origin,'content-type':'application/json'},
+    body:JSON.stringify({number:1,revision:stale.revision,changes:[{index:0,action:'提問',text:'retry'}]})});
+  assert.equal(retry.status,409);
+  const state=await (await fetch(url.origin+'/state',{headers})).json();
+  assert.deepEqual(state.questions,[]);
+  assert.equal(invoke(['remind','list']).userQuestion,null);
 });
 
 test('head bootstrap keeps arbitrary tasks out of stdin and preserves argv, identity and cwd', t => {

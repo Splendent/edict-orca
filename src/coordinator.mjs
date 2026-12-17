@@ -23,7 +23,7 @@ const actions = new Set([
   'team dismiss', 'team swap', 'team replace', 'work add', 'work amend', 'work show',
   'sync', 'revive', 'recover', 'stalls', 'queue list', 'queue cancel', 'queue start',
   'control pause', 'control resume', 'control cancel', 'control restart', 'handoff export', 'handoff cancel',
-  'remind ask', 'remind reply', 'remind answer', 'remind reopen', 'remind list', 'remind add', 'remind remove',
+  'remind ask', 'remind reply', 'remind answer', 'remind reopen', 'remind withdraw', 'remind list', 'remind add', 'remind remove',
   'remind rest', 'remind back', 'remind log', 'remind show',
 ]);
 const withSpec = new Set(['team ensure', 'team send', 'team replace', 'work add', 'work amend']);

@@ -214,7 +214,7 @@ export const register: Register = (on, options) => {
           <Text dimColor>{now.at} 更新</Text>
         </Box>
         {now.question
-          ? <Text color="yellow" bold wrap="truncate-end">等你回答（{now.questionLabel && `${now.questionLabel}，`}{now.questionAge}提出）</Text>
+          ? <Text color="yellow" bold wrap="truncate-end">{now.questionSummary ?? ('等你回答（' + (now.questionLabel ? now.questionLabel + '，' : '') + now.questionAge + '提出）')}</Text>
           : <Text wrap="truncate-end">太子：{now.root}</Text>}
         {now.error && <Text color="red" wrap="truncate-end">{now.error}</Text>}
         {!!now.requestCount && <Text dimColor>待太子核對 {now.requestCount} 則訊息</Text>}

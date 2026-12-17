@@ -2976,6 +2976,49 @@ test('open items with nothing in flight and no change since the last check count
   assert.equal(f.w.checks('run-test').at(-1).result, 'quiet');
 });
 
+test('withdraw pending questions without answering, cancelling work or authorizing Git', t => {
+  const f=fixture(t), id='run-test';
+  f.root();
+  for (const title of ['Git','Obsolete','Keep']) f.w.remindAsk(id,title);
+  f.w.mutate(id,run=>{
+    run.userQuestion.gitJob={source:'W-001'};
+    run.items['W-001'].gitLinks=[{question:1}];
+  });
+  const initial=f.w.show(id).items[0].status;
+  f.root();
+  const request = {number:1,revision:f.w.run(id).userQuestion.at,requestWithdrawal:true,reason:'Obsolete'};
+  const event=f.w.reviewFeedback(id,null,request);
+  assert.ok(f.w.notifyFeedback(id,null,event));
+  assert.match(f.runtime.calls.at(-1).remind,/要求撤回，尚未撤題/);
+  assert.equal(f.w.run(id).userQuestion.number,1);
+  assert.equal(f.w.run(id).userQuestion.withdrawalRequest.reason,'Obsolete');
+  assert.match(briefOf(workflowBoard(f.w.session,id)[0]).questionLabel,/待答 2 題，待太子處理撤回 1 題/);
+  assert.throws(()=>f.w.reviewFeedback(id,null,request),/已要求撤回/);
+  assert.throws(()=>f.w.remindAnswer(id,'A1: 甲'),/等待太子/);
+  f.w.reviewReply(id,'Q1','Still relevant',{keepQuestion:true});
+  assert.equal(f.w.run(id).userQuestion.keepReason,'Still relevant');
+  assert.throws(()=>f.w.reviewFeedback(id,null,request),/變更/);
+  f.w.reviewFeedback(id,null,{...request,revision:f.w.run(id).userQuestion.revision});
+  f.as(f.zhongshu);
+  assert.throws(()=>f.w.remindWithdraw(id,'Q1','Rejected'),/只有太子/);
+  f.root();
+  assert.throws(()=>f.w.remindWithdraw(id,'Q1',' '),/reason/);
+  assert.equal(f.w.remindWithdraw(id,'Q2','Superseded').left,2);
+  assert.equal(f.w.remindWithdraw(id,'Q1','Rejected').left,1);
+  const run=f.w.run(id);
+  assert.equal(run.userQuestion.number,3);
+  assert.deepEqual(run.answeredQuestions,[]);
+  assert.equal(run.reviewArchive.at(-1).reason,'Rejected');
+  assert.deepEqual(run.items['W-001'].gitLinks,[{question:1,withdrawn:true}]);
+  const items=f.w.show(id).items;
+  assert.equal(items.length,1);
+  assert.equal(items[0].status,initial);
+  assert.match(items[0].gitStatus,/未授權提交/);
+  assert.throws(()=>f.w.remindAnswer(id,'A1: 甲'));
+  assert.throws(()=>f.w.remindWithdraw(id,'Q1','again'));
+  assert.equal(f.w.remindAsk(id,'Next').userQuestion.number,4);
+});
+
 test('pending questions page by three and accept any number without renumbering', t => {
   const f = relayFixture(t);
   f.root();
