@@ -326,7 +326,13 @@ async function executeCommand(options, command, sub, role) {
     print(runs.map(run => {
       const brief = briefOf(run, Date.now(), page), owner = owns(run.runId);
       const url = owner && brief.questionLines.length && reviewUrl(run.runId, id);
-      if (url) brief.questionLines.unshift('本機回覆（勿轉傳） ' + url);
+      if (url) {
+        const titles = brief.questionLines.filter(line => !line.startsWith('方案檔：')).map(line => {
+          const title = line.split(/\r?\n/, 1)[0];
+          return title.length > 48 ? [...title].slice(0, 47).join('') + '…' : title;
+        });
+        brief.questionLines = [...titles, '本機回覆（勿轉傳） ' + url];
+      }
       return { ...brief, owner };
     }));
     return 0;
@@ -402,7 +408,7 @@ async function executeCommand(options, command, sub, role) {
     if (!options.once && relayBlocks(current, id, coordinatorEpoch(workflow.run(options.run))) && current.pid !== process.pid) throw new Error(`此 Run 的 relay 已在執行（程序 ${current.pid ?? '未知'}）；不另開第二個`);
     const codexConfig = quietAgents(readSession(id)?.config);
     if (codexConfig?.changed || codexConfig?.error) console.log(JSON.stringify({ type: 'agent-config', ...codexConfig, note: codexConfig.error ? '無法關閉 Codex 啟動時的更新選單；新代理可能停在更新選單' : '已關閉 Codex 啟動時的更新選單，避免代理停在選單等人回應' }));
-    return runRelay(workflow, options.run, { ...options, review: true, remindInterval: options['remind-interval'] ?? 30, stamp: codeStamp, restart: settings => respawnRelay(options.run, settings) });
+    return runRelay(workflow, options.run, { ...options, review: 'worker', remindInterval: options['remind-interval'] ?? 30, stamp: codeStamp, restart: settings => respawnRelay(options.run, settings) });
   }
   if (command !== 'handoff') autoRelay(workflow, options.run, id);
   if (command === 'remind') {

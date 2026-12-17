@@ -14,7 +14,7 @@ const orcaUnavailable = error => error?.nativeFailure === true || UNREACHABLE_CO
 // Each round: settle natively ended operations, forward owner-required messages, check in-flight Dispatches for
 // stalls, then let the 太監 remind the root when its interval has elapsed. A round in which Orca cannot be reached (for example spawnSync orca ENOENT after an Orca restart) is logged
 // and polling continues; a forward already attempted is never resent.
-import { startReviewServer } from './review-server.mjs';
+import { startReviewServer, startReviewWorker } from './review-server.mjs';
 export async function runRelay(workflow, runId, { review = false, once = false, interval = 30, remindInterval = 30, log, unstick = true, output = row => console.log(JSON.stringify(row)), signal, stamp, restart } = {}) {
   let closeReview;
   interval = Number(interval); remindInterval = Number(remindInterval);
@@ -86,7 +86,11 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
     if (!workflow.runtime.identity(runId).owner) throw new Error('只有原對話 owner 可以執行 relay');
     const epoch = coordinatorEpoch(workflow.run(runId));
     if (review && !once) {
-      try { closeReview = await startReviewServer(workflow, runId, epoch); }
+      try {
+        closeReview = review === 'worker'
+          ? await startReviewWorker(workflow.session, runId, epoch, error => emit({ type:'review-error', error:message(error) }))
+          : await startReviewServer(workflow, runId, epoch);
+      }
       catch (error) { emit({ type: 'review-error', error: message(error) }); }
     }
     // A polling relay outlives `edict update`; when the installed code changes it hands over to a fresh process.
@@ -271,7 +275,7 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
     } while (!controller.signal.aborted);
     return manualRequired || roundFailed ? 1 : 0;
   } finally {
-    closeReview?.();
+    await closeReview?.();
     if (fd !== undefined) fs.closeSync(fd);
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
