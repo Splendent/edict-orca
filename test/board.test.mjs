@@ -93,11 +93,22 @@ test('board reports an unobserved member, an undelivered reminder and the empty 
 test('the brief line says first whether the user must act, then what the root waits on, and counts every unfinished item', () => {
   const items = [{ id: 'W-001', status: 'Blocked' }, { id: 'REL-1', status: 'Blocked' }, { id: 'W-002', status: 'Done' }];
   assert.equal(briefLine(run({ items, userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲或乙' } }), now), 'Edict｜等你回答（Q1，請輸入 A1: 答案，待答 1 題，5 分鐘前提出）｜未完成 2');
-  assert.equal(briefLine(run({ items, userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲或乙', number: 2 }, laterQuestions: [{ number: 3 }] }), now), 'Edict｜等你回答（Q2，請輸入 A2: 答案，待答 2 題，5 分鐘前提出）｜未完成 2');
+  assert.equal(briefLine(run({ items, userQuestion: { at: '2026-01-01T00:05:00.000Z', question: '甲或乙', number: 2 }, laterQuestions: [{ number: 3 }] }), now), 'Edict｜等你回答（待答 2 題，第 1/1 頁，任選一題，例 A2: 答案，5 分鐘前提出）｜未完成 2');
   assert.equal(briefLine(run({ items, resting: { at: '2026-01-01T00:00:00.000Z' } }), now), 'Edict｜你休息中，太監暫停提醒｜未完成 2');
   assert.equal(briefLine(run({ items, pending: { ownerRequired: [], unknown: [], inFlight: [{}] } }), now), 'Edict｜下屬工作中（1 項）｜未完成 2');
   assert.equal(briefLine(run({ items, paused: true }), now), 'Edict（已暫停）｜太子待推進｜未完成 2');
   assert.equal(briefLine(run({ items: [{ id: 'W-002', status: 'Done' }] }), now), 'Edict｜全部完成｜未完成 0');
+});
+
+test('the board and brief show all pending questions and files, with one answer prompt', () => {
+  const current = run({ userQuestion: { number: 4, at: now, question: '甲或乙？' },
+    laterQuestions: [{ number: 5, question: '丙或丁？', file: 'C:/plans/b.jpg' }, { number: 6, question: '戊或己？' }] });
+  const lines = ['Q4 甲或乙？', 'Q5 丙或丁？', '方案檔：C:/plans/b.jpg', 'Q6 戊或己？'];
+  assert.deepEqual(briefOf(current, now).questionLines, lines);
+  const text = renderBoard([current], { now });
+  assert.ok(text.includes('甲或乙？\n' + lines.slice(1).join('\n')));
+  assert.match(text, /任選一題，例 A4: 答案/);
+  assert.deepEqual(briefOf(run(), now).questionLines, []);
 });
 
 test('the brief fields carry the whole question with its plan file and age', () => {

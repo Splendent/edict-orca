@@ -88,16 +88,29 @@ function memberRows(run, now, all) {
   return { rows, hidden };
 }
 
-// Which question of the open set the user sees now, as 2/3; a lone question has no count.
-function questionLabel(run) {
-  const n = run.userQuestion.number || 1;
-  return `Q${n}，請輸入 A${n}: 答案，待答 ${1 + (run.laterQuestions?.length || 0)} 題`;
+const PAGE_SIZE = 3;
+function questionPage(run, requested) {
+  const later = run.laterQuestions || [];
+  const count = run.userQuestion ? 1 + later.length : 0;
+  const pages = Math.ceil(count / PAGE_SIZE);
+  if (!count) return { page: 1, pages, lines: [], label: null };
+  const page = Math.min(requested, pages);
+  const start = (page - 1) * PAGE_SIZE;
+  const rows = start ? later.slice(start - 1, start + PAGE_SIZE - 1) : [run.userQuestion, ...later.slice(0, PAGE_SIZE - 1)];
+  const first = rows[0];
+  const lines = rows.flatMap(({ number, question, file }) => [
+    'Q' + (number || 1) + ' ' + question, ...(file ? ['方案檔：' + file] : []),
+  ]);
+  const label = count === 1
+    ? `Q${first.number || 1}，請輸入 A${first.number || 1}: 答案，待答 1 題`
+    : `待答 ${count} 題，第 ${page}/${pages} 頁，任選一題，例 A${first.number || 1}: 答案`;
+  return { first, page, pages, lines, label, count };
 }
 // One short line for a status bar: whether the user must act, else what the root waits on, and the open work count.
-export function briefLine(run, now = Date.now()) {
+export function briefLine(run, now = Date.now(), view = questionPage(run, 1)) {
   const open = unfinished(run.items).length;
   const state = controlState(run);
-  const main = run.userQuestion ? `等你回答（${questionLabel(run)}，${age(run.userQuestion.at, now)}提出）`
+  const main = run.userQuestion ? `等你回答（${view.label}，${age(view.first.at, now)}提出）`
     : run.resting ? '你休息中，太監暫停提醒'
     : run.pending.ownerRequired.length || run.pending.unknown.length ? '太子有待處理的轉送或未知結果'
     : run.items.some(item => item.status === 'Review') ? '有工作待核可或驗收'
@@ -108,12 +121,13 @@ export function briefLine(run, now = Date.now()) {
 }
 
 // The fields a status box draws: the short line, the root's and the eunuch's state, the open question and the open work.
-export function briefOf(run, now = Date.now()) {
-  return { runId: run.runId, line: briefLine(run, now), state: controlState(run), root: rootActivity(run),
+export function briefOf(run, now = Date.now(), page = 1) {
+  const view = questionPage(run, page);
+  return { runId: run.runId, line: briefLine(run, now, view), state: controlState(run), root: rootActivity(run),
     eunuch: run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查',
-    question: run.userQuestion?.question || null, questionAge: run.userQuestion ? age(run.userQuestion.at, now) : null,
-    questionLabel: run.userQuestion ? questionLabel(run) : null,
-    questionFile: run.userQuestion?.file || null,
+    question: view.first?.question || null, questionAge: view.first ? age(view.first.at, now) : null,
+    questionLabel: view.label, questionFile: view.first?.file || null,
+    questionLines: view.lines, questionPage: view.page, questionPages: view.pages,
     open: unfinished(run.items).map(({ id, title, status }) => ({ id, title, status })) };
 }
 
@@ -128,11 +142,15 @@ function workTable(run, all) {
   ];
 }
 
-export function renderBoard(runs, { now = Date.now(), all = false } = {}) {
+export function renderBoard(runs, { now = Date.now(), all = false, page = 1 } = {}) {
   if (!runs.length) return '此對話沒有可顯示的 Run；請先 run open，或以 --run 指定已封存的 Run。';
   return runs.map(run => {
     const { rows, hidden } = memberRows(run, now, all);
     const action = run.lastRootAction;
+    const view = questionPage(run, page);
+    const questions = view.count === 1
+      ? [`待使用者回答（${view.label}，${age(view.first.at, now)}提出）：${view.first.question}`, ...view.lines.slice(1)]
+      : view.first ? [view.label, ...view.lines] : [];
     const pending = [
       ...run.pending.ownerRequired.map(x => `訊息 ${x.messageId} 需要原對話轉送（edict relay 或 team forward；無法轉送時 team dismiss）`),
       ...run.pending.unknown.map(x => `操作 ${x.operationId}（${x.role}/${x.position}）結果未知，由原發起者 recover`),
@@ -143,7 +161,7 @@ export function renderBoard(runs, { now = Date.now(), all = false } = {}) {
       `太子：${rootActivity(run)}${action ? `｜最後動作 ${action.action}${action.work ? ` ${action.work}` : ''}（${age(action.at, now)}）` : ''}`,
       `太監：${run.check ? `${age(run.check.at, now)}檢查：${checkText(run.check)}` : '尚未檢查'}｜上次寄信 ${run.taijian ? `${age(run.taijian.at, now)}${run.taijian.delivered ? '' : '（未送達）'}` : '無'}｜額外提醒 ${run.reminders} 則`,
       ...(run.resting ? [`使用者休息中（${age(run.resting.at, now)}開始）：使用者傳任何訊息時先執行 remind back，並告知已解除休息模式`] : []),
-      ...(run.userQuestion ? [`待使用者回答（${questionLabel(run)}，${age(run.userQuestion.at, now)}提出）：${run.userQuestion.question}`] : []),
+      ...questions,
       '',
       table(['官員', '工作', '目前任務', '狀態', '最後觀測', '成員'], rows),
       ...(hidden ? ['', `另有 ${hidden} 位已結束或已停用的成員未列出（--all 顯示全部）`] : []),
