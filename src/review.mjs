@@ -38,10 +38,45 @@ function files(paths) {
     return a;
   });
 }
+const fixedOptions = {
+  report: ['結束研究，僅記錄讀完','要求補充，等待新版'],
+  proposal: ['採用，記錄同意此方案','不採用，記錄否決','要求修改，等待新版'],
+  artifact: ['驗收通過，記錄接受成果','退回重做，等待新版'],
+  git: ['交工部 commit，建立提交工作','留在本機，不提交']
+};
+
+function briefFor(title, kind, spec) {
+  required(nonempty(title) && !/[\r\n]/.test(title), '問題標題限一行，背景、方案與選項請放在 spec.brief');
+  const { background, proposal, options } = spec ?? {};
+  required(nonempty(background) && nonempty(proposal), '請提供 spec.brief.background（背景）、proposal（方案），一般題另需 options（選項與結果）');
+  if (kind !== 'question') {
+    required(options === undefined, '此類型使用固定選項，請移除 brief.options');
+    return { background, proposal };
+  }
+  required(Array.isArray(options) && options.length >= 2 && options.length <= 10, 'brief.options 需要 2 至 10 個選項');
+  const labels = new Set();
+  const choices = Array.from(options, option => {
+    required(nonempty(option?.label) && nonempty(option.effect) && !/[\r\n]/.test(option.label + option.effect), '每個選項都要有單行 label 與 effect');
+    const label = option.label.trim();
+    required(!labels.has(label), '選項名稱不可重複');
+    labels.add(label);
+    return { label, effect:option.effect.trim() };
+  });
+  return { background, proposal, options:choices };
+}
+
+export function displayBrief(q, kind) {
+  if (q.gitJob) return { background:'門下已結案，仍需決定是否提交檔案。', proposal:'決定下列檔案的 Git 處理方式。', choices:fixedOptions.git };
+  if (!q.brief) return;
+  const {background, proposal, options} = q.brief;
+  return {background, proposal, choices:options?.map(({label,effect})=>label+' · '+effect) ?? fixedOptions[kind]};
+}
+
 export function setupReview(q, spec = {}) {
-  const kind = spec.kind ?? 'question';
+  const kind = spec?.kind ?? 'question';
   required(Object.hasOwn(actions, kind) && kind !== 'git', '不支援此審查類型');
-  const rows = spec.items ?? [{ title:q.question }];
+  q.brief = briefFor(q.question, kind, spec?.brief);
+  const rows = spec?.items ?? [{ title:q.question }];
   required(Array.isArray(rows) && rows.length && rows.length <= 500, '審查需有 1 至 500 項');
   q.kind = kind;
   q.revision = randomUUID();
@@ -96,9 +131,26 @@ export function replyReview(q, body, spec = {}) {
   const row = q.parts[item-1];
   required(Number.isInteger(item) && row && nonempty(body), '請指定項次 item（從 1 開始）及回覆');
   required(!q.gitJob || spec.content === undefined && spec.files === undefined, 'Git 清單不可由回覆改寫');
-  if (spec.content !== undefined || spec.files !== undefined) {
+  if (!q.brief && !q.gitJob && spec.content !== undefined) required(spec.brief && spec.title, '改寫舊題請提供 title 和 brief');
+  const changing = spec.brief !== undefined || spec.title !== undefined;
+  if (changing) {
+    required(!q.gitJob, 'Git 題目不可改寫');
+    const title = spec.title ?? q.question;
+    const next = briefFor(title, q.kind || 'question', spec.brief);
+    required(!q.parts.some(part => part.decision), '已有部分決定，不可更換整題方案');
+    const previous = displayBrief(q, q.kind);
+    const snapshot = previous ? [q.question, previous.background, previous.proposal, ...previous.choices].join('\n') : q.question;
+    for (const part of q.parts) {
+      part.log.push({ action:'舊版題目', text:snapshot, version:part.version, at:new Date().toISOString() });
+      if (part.title === q.question) part.title = title;
+      if (part !== row) part.version++;
+    }
+    q.question = title;
+    q.brief = next;
+  }
+  if (changing || spec.content !== undefined || spec.files !== undefined) {
     required(spec.content === undefined || typeof spec.content === 'string', '內容需為文字');
-    row.log.push({ action:'舊版', text:row.content, version:row.version, at:new Date().toISOString() });
+    if (row.content) row.log.push({ action:'舊版', text:row.content, version:row.version, at:new Date().toISOString() });
     if (spec.content !== undefined) row.content = spec.content;
     if (spec.files !== undefined) row.files = files(spec.files);
     if (q.attachment && !currentFile(q.attachment)) {

@@ -182,7 +182,7 @@ test('review web CLI links the owner board and accepts a revised item over stdin
     assert.equal(result.status,0,result.stderr);
     return JSON.parse(result.stdout);
   };
-  invoke(['remind','ask','--text','Review\nDetails'],{kind:'report',items:[{title:'Check'}]});
+  invoke(['remind','ask','--text','Review'],{kind:'report',brief:{background:'Details',proposal:'Check results'},items:[{title:'Check'}]});
   const url = new URL(invoke(['remind','web']).url);
   const lines = invoke(['board','--brief'])[0].questionLines;
   assert.equal(lines[0],'Q1 Review');
@@ -190,6 +190,7 @@ test('review web CLI links the owner board and accepts a revised item over stdin
   const headers = {authorization:'Bearer '+url.hash.slice(1)};
   const read = async () => (await (await fetch(url.origin+'/state',{headers})).json()).questions[0];
   assert.equal((await read()).kind,'report');
+  assert.equal((await read()).brief.background,'Details');
   invoke(['remind','reply','--id','Q1','--text','Reply'],{item:1,content:'revised'});
   const revised = await read();
   assert.equal(revised.items[0].content,'revised');
