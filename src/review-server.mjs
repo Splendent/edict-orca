@@ -33,15 +33,22 @@ export function reviewUrl(id, session, number = '') {
 }
 function linkedDelivery(run,report,name,target) {
   const ops=Object.values(run.operations||{}).filter(op=>op.work && Array.isArray(op.result?.files));
-  const candidates=ops.filter(op=>op.result.files.some(f=>f.file===target));
+  // Attachments use physical paths; evidence may use a directory alias such as /var on macOS.
+  function matches(file,physical) {
+    if(file===physical) return true;
+    if(!file || path.basename(file)!==path.basename(physical)) return false;
+    try { return fs.realpathSync(path.dirname(file))===path.dirname(physical); }
+    catch { return false; }
+  }
+  const candidates=ops.filter(op=>op.result.files.some(f=>matches(f.file,target)));
   if(!candidates.length) return false;
   const text=fs.readFileSync(report,'utf8');
   if(![name,name.split('/').map(encodeURIComponent).join('/')].some(ref=>
     [ref,'./'+ref].some(path=>text.includes(']('+path+')') || text.includes(']('+path+'#')))) return false;
   const digest=fileDigest(report);
-  const works=new Set(ops.filter(op=>op.result.files.some(f=>f.file===report && f.digest===digest)).map(op=>op.work));
+  const works=new Set(ops.filter(op=>op.result.files.some(f=>matches(f.file,report) && f.digest===digest)).map(op=>op.work));
   const actual=fileDigest(target);
-  return candidates.some(op=>works.has(op.work) && op.result.files.some(f=>f.file===target && f.digest===actual));
+  return candidates.some(op=>works.has(op.work) && op.result.files.some(f=>matches(f.file,target) && f.digest===actual));
 }
 function view(q) {
   const kind = q.gitJob ? 'git' : q.kind || 'question';

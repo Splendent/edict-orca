@@ -229,13 +229,16 @@ test('review web resolves registered sibling documents and rejects unlisted or c
 test('review web only serves linked, unchanged operation files from the report work', async t => {
   const f=fixture(t), id='run-test';
   f.root();
-  const report=path.join(f.dir,'report.md'), doc=path.join(f.dir,'audit','proof.md');
+  const root=fs.mkdtempSync(path.join(f.dir,'report-'));
+  const report=path.join(root,'report.md'), doc=path.join(root,'audit','proof.md');
   fs.mkdirSync(path.dirname(doc));
   fs.writeFileSync(report,'[Evidence](audit/proof.md)');
   fs.writeFileSync(doc,'verified');
   const q=askReview(f.w, id,'Review',report).userQuestion;
   const run=f.w.run(id);
-  const result=file=>({files:[{file,digest:fileDigest(file)}]});
+  const alias=path.join(f.dir,'alias');
+  fs.symlinkSync(path.dirname(report),alias,process.platform==='win32'?'junction':'dir');
+  const result=file=>({files:[{file:path.join(alias,path.relative(root,file)),digest:fileDigest(file)}]});
   run.operations={
     report:{work:'W-001',result:result(report)},
     proof:{work:'W-002',result:result(doc)},
