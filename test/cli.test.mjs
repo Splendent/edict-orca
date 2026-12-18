@@ -352,6 +352,27 @@ test('role guidance reaches the root card and each worker prompt without changin
   }
 });
 
+test('root and every head must understand the whole objective before proceeding', () => {
+  const head = role => workerSpec(role, 'Scope', '/tmp/project', {position:'head'});
+  for (const spec of [TAIZI_DUTY, ...Object.keys(ROLES).map(head)]) {
+    assert.match(spec,/先徹底理解全局.*後續決定.*已否決方向.*相依關係.*最終驗收條件/);
+    assert.match(spec,/未釐清前只可查證與澄清.*不得推進.*派工.*結案/);
+  }
+  assert.match(TAIZI_DUTY,/使用者原話與歷次更正.*交辦前傳達完整目標.*核對實際結果/);
+  assert.match(head('shangshu'),/核准方案與既有成果.*負責人.*驗收依據.*退回釐清.*合起來能否達成原始目標/);
+  assert.doesNotMatch(workerSpec('shangshu','Scope','/tmp/project',{position:'executor'}),/尚書派工前/);
+});
+
+test('heads report gaps immediately, including issues raised by subordinates', () => {
+  for (const role of Object.keys(ROLES)) {
+    const spec = workerSpec(role,'Scope','/tmp/project',{position:'head'});
+    assert.match(spec,/發現或收到下屬回報.*無法解決的問題、缺少資訊或指示衝突/);
+    assert.match(spec,role === 'taizi' ? /立即向使用者回報/ : /立即向直接交辦者回報/);
+    assert.match(spec,/不得等查證完成.*暫停受影響的工作.*回報結果.*釐清後才恢復/);
+  }
+  assert.match(TAIZI_DUTY,/收到下屬回報.*立即向使用者回報.*不得等查證完成/);
+});
+
 test('all role specifications include destructive-action, secrecy and upstream-output safeguards', () => {
   for (const role of Object.keys(ROLES)) {
     for(const position of [undefined,'head','executor']) {
