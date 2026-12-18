@@ -183,6 +183,10 @@ test('review web CLI links the owner board and accepts a revised item over stdin
     return JSON.parse(result.stdout);
   };
   invoke(['remind','ask','--text','Review'],{kind:'report',brief:{background:'Details',proposal:'Check results'},items:[{title:'Check'}]});
+  // The relay heartbeat precedes the HTTP worker's listening socket.
+  const address = path.join(homes.get(dir),'relay','fake-run.review.json');
+  const deadline = Date.now()+10000;
+  while (!fs.existsSync(address) && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,25));
   const url = new URL(invoke(['remind','web']).url);
   const lines = invoke(['board','--brief'])[0].questionLines;
   assert.equal(lines[0],'Q1 Review');
