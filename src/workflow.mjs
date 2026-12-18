@@ -2526,7 +2526,7 @@ export class Workflow {
     const body = 'Q' + event.number + ' 網頁回覆（' + (event.requestWithdrawal ? '要求撤回，尚未撤題' : event.complete ? '本題已回答' : '尚有未決項目') + '）\n' +
       event.lines.join('\n').slice(0, 900) + (event.requestWithdrawal
         ? '\n核對 remind list 後用 remind withdraw 指定題號與原因。若須保留，用 remind reply 搭配 spec.keepQuestion=true 說明。不可代答。'
-        : '\n請以 remind list 核對完整回覆。提問或修訂用 remind reply 回覆原題，不能當作同意。');
+        : '\n請以 remind list 核對完整回覆。一般回覆、提問或修訂用 remind reply 回覆原題，不能當作同意或授權。');
     if (!this.runtime.remind(runId, body, event.id, 'Edict 審查回覆')?.messageId) return false;
     this.mutate(runId, (current, actor) => {
       if (actor.id !== 'root' || coordinatorEpoch(current) !== epoch) fail('協調者已變更');

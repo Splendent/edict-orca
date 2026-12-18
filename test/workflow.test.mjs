@@ -98,6 +98,28 @@ test('question format, revisions and stale answers', t => {
   assert.throws(()=>f.w.reviewFeedback(id,coordinatorEpoch(f.w.run(id)),{number:1,revision,changes:[{index:0,action:'回答',text:'甲'}]}),/已更新/);
 });
 
+test('free replies stay open until an explicit decision and cannot clear revision requests', t => {
+  const f=fixture(t), id='run-test';
+  f.root();
+  askReview(f.w,id,'採用嗎？');
+  const current=()=>f.w.run(id).userQuestion;
+  const send=(action,text)=>f.w.reviewFeedback(id,coordinatorEpoch(f.w.run(id)),{
+    number:1,revision:current().revision,changes:[{index:0,action,text}]
+  });
+  assert.throws(()=>send('回覆','  '),/請填寫/);
+  send('回覆','甲是什麼意思？');
+  assert.equal(current().parts[0].waiting,'回覆');
+  assert.equal(current().parts[0].decision,undefined);
+  f.w.reviewReply(id,'Q1','甲是修改');
+  send('要求修改','請補比較');
+  send('回覆','比較放哪裡？');
+  f.w.reviewReply(id,'Q1','會放在主文');
+  assert.equal(current().parts[0].waiting,'修訂');
+  f.w.reviewReply(id,'Q1','已更新',{brief:{...brief,proposal:'列出前後比較'}});
+  send('回答','乙');
+  assert.equal(current(),null);
+});
+
 test('review web saves decisions, retries notice, validates files, origin and revision', async t => {
   const f = fixture(t), id = 'run-test';
   f.root();

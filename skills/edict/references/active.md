@@ -71,7 +71,7 @@ root 結束當輪前核對：工作尚未 Done 時，至少要有一項在途派
 ## 網頁審查
 
 - 用 `remind ask` 的 `options.text` 寫單行問題。必傳 `spec`，例如 `{"brief":{"background":"五張卡片截字","proposal":"在右側顯示全文","options":[{"label":"改","effect":"顯示完整效果"},{"label":"保留","effect":"維持原畫面"}]}}`。一般題提供 2 至 10 個選項，名稱不可重複。其他類型使用固定選項，省略 options，例如 `{"kind":"report","brief":{"background":"實測完成","proposal":"核對結果"},"items":[{"title":"結論","content":"全文","files":["/absolute/report.md"]}]}`。kind 可用 question、report、proposal、artifact。只附使用者要審閱的檔案，使用絕對路徑，勿放憑證。圖片、GIF、MP4、WebM、純文字與 Markdown 可在頁內閱讀，PDF 可下載。
-- 收到網頁回覆時用 `remind list` 查看 feedback 和待答項目，勿再登記同一次回答。提問、要求補充、要求修改、退回重做與暫緩都保留原題。結束研究不授權採用建議。使用 `remind reply` 回答原題，傳 `options: {"id":"Q1","text":"答覆全文"}` 和 `spec: {"item":1}`。改題時在 spec 提供 title 和完整 brief。只修訂單項時提供新版 content 或 files，項次從 1 開始。請使用者重新整理查看。不要索取、轉貼本機回覆連結。
+- 收到網頁回覆時用 `remind list` 查看 feedback 和待答項目，勿再登記同一次回答。直接輸入的「回覆」屬於討論，依內容回答、澄清或更新原題，不可當成同意、決定或執行授權。回覆、提問、要求補充、要求修改、退回重做與暫緩都保留原題。結束研究不授權採用建議。使用 `remind reply` 回答原題，傳 `options: {"id":"Q1","text":"答覆全文"}` 和 `spec: {"item":1}`。改題時在 spec 提供 title 和完整 brief。只修訂單項時提供新版 content 或 files，項次從 1 開始。請使用者重新整理查看。不要索取、轉貼本機回覆連結。
 
 ## 執行範圍
 
