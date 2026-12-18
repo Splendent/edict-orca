@@ -8,13 +8,13 @@ export const version = q => q.revision || q.at;
 const required = (ok, msg) => { if (!ok) throw new Error(msg); };
 const nonempty = x => typeof x === 'string' && x.trim();
 export const actions = {
-  question: ['回答','提問','要求修改','不採用','暫緩'],
-  report: ['提問','要求補充','結束研究','暫緩'],
-  proposal: ['採用','提問','要求修改','不採用','暫緩'],
-  artifact: ['驗收通過','提問','退回重做','不採用','暫緩'],
-  git: ['甲','乙','提問','暫緩']
+  question: ['回答','回覆','提問','要求修改','不採用','暫緩'],
+  report: ['回覆','提問','要求補充','結束研究','暫緩'],
+  proposal: ['採用','回覆','提問','要求修改','不採用','暫緩'],
+  artifact: ['驗收通過','回覆','提問','退回重做','不採用','暫緩'],
+  git: ['甲','乙','回覆','提問','暫緩']
 };
-const open = new Set(['提問','要求修改','要求補充','退回重做','暫緩']);
+const open = new Set(['回覆','提問','要求修改','要求補充','退回重做','暫緩']);
 export function reviewType(file) {
   const ext = path.extname(file).toLowerCase();
   return types[ext] || (['.json','.log','.csv'].includes(ext) ? 'text/plain' : null);
@@ -104,14 +104,14 @@ export function applyFeedback(run, q, request) {
     required(Number.isInteger(index) && row && !row.decision && !seen.has(index), '項目不存在、已決定或重複');
     seen.add(index);
     required(actions[kind].includes(action) && typeof text === 'string' && text.length <= 16000, '無效的動作或內容過長');
-    if (['回答','提問','要求修改','要求補充','退回重做'].includes(action)) required(nonempty(text), '請填寫回覆內容');
+    if (['回答','回覆','提問','要求修改','要求補充','退回重做'].includes(action)) required(nonempty(text), '請填寫回覆內容');
     if (!open.has(action)) {
-      required(!q.gitJob || !text.trim(), 'Git 決定只能選甲或乙，有疑問請選提問');
+      required(!q.gitJob || !text.trim(), 'Git 決定只能選甲或乙，有疑問請直接回覆');
       required(!row.waiting, '尚待回覆或修訂，不能直接放行');
       required([...(q.attachment ? [q.attachment] : []), ...row.files].every(currentFile), '附件已變更，請先更新送審版本');
       row.decision = action === '回答' ? text.trim() : action + (text.trim() ? '：' + text.trim() : '');
     } else if (action !== '暫緩') {
-      if (row.waiting !== '修訂') row.waiting = action === '提問' ? '回覆' : '修訂';
+      if (row.waiting !== '修訂') row.waiting = ['回覆','提問'].includes(action) ? '回覆' : '修訂';
     }
     row.log.push({ action, text:text.trim(), version:row.version, at });
     lines.push('第 ' + (index+1) + ' 項 v' + row.version + ' ' + action + (text.trim() ? '：' + text.trim() : ''));
