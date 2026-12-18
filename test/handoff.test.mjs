@@ -1,3 +1,4 @@
+import { fakeOrcaEnv } from './orca-env.mjs';
 import test from 'node:test';
 // CLI children inherit this; a test that wants the background relay sets it back.
 process.env.EDICT_AUTO_RELAY = '0';
@@ -218,7 +219,7 @@ else out({ code: 'unsupported', message: args.join(' ') }, false);
   const edict = path.join(import.meta.dirname, '..', 'bin', 'edict.mjs');
   const cli = (identity, args) => {
     const result = spawnSync(process.execPath, [edict, ...args], { cwd: project, encoding: 'utf8',
-      env: { ...process.env, EDICT_HOME: state, EDICT_SESSION_ID: '', CODEX_THREAD_ID: 'cli-handoff', ORCA_CLI_COMMAND: fake, ORCA_TEST_IDENTITY: identity } });
+      env: { ...process.env, EDICT_HOME: state, EDICT_SESSION_ID: '', CODEX_THREAD_ID: 'cli-handoff', ...fakeOrcaEnv(fake), ORCA_TEST_IDENTITY: identity } });
     return { ...result, json: () => JSON.parse(result.stdout) };
   };
   assert.equal(cli('term-old', ['init', '--yes']).status, 0);
@@ -227,7 +228,8 @@ else out({ code: 'unsupported', message: args.join(' ') }, false);
   assert.equal(exported.status, 0, exported.stderr);
   const summary = exported.json();
   assert.equal(summary.token, undefined);
-  assert.equal(fs.statSync(summary.file).mode & 0o777, 0o600);
+  assert.equal(path.dirname(summary.file), path.join(state, 'handoffs'));
+  if (process.platform !== 'win32') assert.equal(fs.statSync(summary.file).mode & 0o777, 0o600);
   assert.ok(JSON.parse(fs.readFileSync(summary.file, 'utf8')).token);
   // Between export and takeover the exporting conversation only waits: it cannot act, but it can still look.
   const frozen = cli('term-old', ['control', 'pause', '--run', 'run-1']);
@@ -236,7 +238,7 @@ else out({ code: 'unsupported', message: args.join(' ') }, false);
   assert.equal(cli('term-old', ['work', 'show', '--run', 'run-1']).status, 0);
 
   const wrongHome = spawnSync(process.execPath, [edict, 'handoff', 'accept', '--file', summary.file], { cwd: project, encoding: 'utf8',
-    env: { ...process.env, EDICT_HOME: path.join(root, 'other'), ORCA_CLI_COMMAND: fake, ORCA_TEST_IDENTITY: 'term-new' } });
+    env: { ...process.env, EDICT_HOME: path.join(root, 'other'), ...fakeOrcaEnv(fake), ORCA_TEST_IDENTITY: 'term-new' } });
   assert.notEqual(wrongHome.status, 0);
   assert.match(wrongHome.stderr, /EDICT_HOME/);
 
