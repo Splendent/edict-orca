@@ -190,6 +190,23 @@ test('a fresh incomplete lock is not treated as abandoned', t => {
   assert.equal(cli(project,['off','--session','codex:A']).status,1);
   assert.equal(fs.existsSync(lock),true);
 });
+if (process.platform === 'win32') test('Windows retries temporary lock denial but preserves state on persistent EPERM', t => {
+  const { project } = fixture(t);
+  activate('codex:A',defaults(),project);
+  const state = readSession('codex:A'), lock = sessionFile('codex:A') + '.lock';
+  const open = fs.openSync;
+  let denials = 1;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (file === lock && flags === 'wx' && denials-- > 0) throw Object.assign(new Error('denied'), {code:'EPERM'});
+    return open(file, flags, ...args);
+  });
+  writeSession(state);
+  const before = readSession('codex:A');
+  denials = Infinity;
+  state.active = false;
+  assert.throws(() => writeSession(state), /無法建立對話鎖檔.*EPERM/);
+  assert.deepEqual(readSession('codex:A'), before);
+});
 test('a contended lock that is released during the bounded wait allows writing', async t => {
   const { project } = fixture(t);
   activate('codex:A',defaults(),project);
@@ -252,7 +269,11 @@ test('install never modifies agent settings or hooks and enables no sessions', t
   assert.deepEqual(second.links,[]); assert.deepEqual(second.writes,[]);
   assert.equal(fs.existsSync(home()),false);
   assert.equal(fs.realpathSync(path.join(user,'.claude/skills/edict')),fs.realpathSync(path.join(ROOT,'skills/edict')));
-  assert.equal(spawnSync(path.join(user,'.local/bin/edict'),['help'],{encoding:'utf8'}).status,0);
+  const bin = path.join(user,'.local/bin');
+  const result = process.platform === 'win32'
+    ? spawnSync(process.env.ComSpec, ['/d','/c','edict.cmd','help'], {cwd:bin,encoding:'utf8'})
+    : spawnSync(path.join(bin,'edict'), ['help'], {encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
   assert.deepEqual(fs.readdirSync(project),[]);
 });
 test('installer refuses collisions before touching unrelated configuration', t => {
@@ -265,6 +286,6 @@ test('installer refuses collisions before touching unrelated configuration', t =
 });
 test('POSIX hook paths use shell quoting rather than JSON quoting', () => {
   const literal="/tmp/path ' with $() `quotes`";
-  const result=spawnSync('/bin/sh',['-c',`printf %s ${quote(literal, 'darwin')}`],{encoding:'utf8'});
+  const result=spawnSync(process.platform==='win32'?'sh.exe':'/bin/sh',['-c',`printf %s ${quote(literal, 'darwin')}`],{encoding:'utf8'});
   assert.equal(result.stdout,literal);
 });

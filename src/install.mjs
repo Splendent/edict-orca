@@ -57,7 +57,7 @@ export function install(userHome, binDir, env) {
   fs.chmodSync(path.join(ROOT, 'bin/edict.mjs'), 0o755);
   for (const item of plan.links) {
     fs.mkdirSync(path.dirname(item.file), { recursive: true });
-    fs.symlinkSync(item.target, item.file, process.platform === 'win32' && item.file.endsWith('/edict') ? 'junction' : undefined);
+    fs.symlinkSync(item.target, item.file, process.platform === 'win32' ? 'junction' : undefined);
   }
   return plan;
 }

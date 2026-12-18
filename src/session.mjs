@@ -175,7 +175,15 @@ function acquireLock(lock) {
   for (;;) {
     let fd;
     try { fd = fs.openSync(lock, 'wx', 0o600); }
-    catch (error) { if (error.code !== 'EEXIST') throw new Error(`無法建立對話鎖檔：${lock}（${error.code}）`); }
+    catch (error) {
+      // Windows may deny creation while the previous owner is deleting the lock.
+      const remaining = deadline - Date.now();
+      if (process.platform === 'win32' && error.code === 'EPERM' && remaining > 0) {
+        Atomics.wait(pause, 0, 0, Math.min(25, remaining));
+        continue;
+      }
+      if (error.code !== 'EEXIST') throw new Error(`無法建立對話鎖檔：${lock}（${error.code}）`);
+    }
     if (fd !== undefined) {
       try {
         fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now(), host: os.hostname(), token: randomUUID() }));
