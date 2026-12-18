@@ -2477,7 +2477,7 @@ export class Workflow {
       if (file && !fs.existsSync(file)) fail(`找不到方案檔：${file}`);
       for (const id of blocks) if (!run.items[id]) fail(`找不到工作項目 ${id}`);
       const result = enqueueQuestion(run, db, actor.id, text(question, 'text'), file, blocks);
-      if (spec || file) setupReview(result.userQuestion, spec);
+      setupReview(result.userQuestion, spec);
       return result;
     });
   }

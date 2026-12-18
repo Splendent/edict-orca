@@ -73,11 +73,36 @@ function fixture(t) {
 import { startReviewServer, reviewUrl } from '../src/review-server.mjs';
 import { coordinatorEpoch } from '../src/workflow.mjs';
 
+const brief = {background:'需要選擇',proposal:'更新商店',options:[{label:'改',effect:'顯示全文'},{label:'保留',effect:'維持原樣'}]};
+function askReview(w, id, title, file, blocks, spec={}) {
+  return w.remindAsk(id,title,file,blocks,{brief:spec.kind ? {background:'研究結束',proposal:'檢查結論'} : brief,...spec});
+}
+
+test('question format, revisions and stale answers', t => {
+  const f=fixture(t), id='run-test';
+  f.root();
+  const ask = fields=>f.w.remindAsk(id,'改嗎？',null,[],{brief:fields});
+  assert.throws(()=>ask(),/background/);
+  assert.throws(()=>ask({...brief,proposal:' '}),/proposal/);
+  assert.throws(()=>ask({...brief,options:[{},{}]}),/effect/);
+  assert.throws(()=>ask({...brief,options:[brief.options[0],brief.options[0]]}),/重複/);
+  const q=ask(brief).userQuestion;
+  assert.equal(q.number,1);
+  const revision=q.revision;
+  assert.throws(()=>f.w.reviewReply(id,'Q1','改題',{title:'新版'}),/background/);
+  const updated=f.w.reviewReply(id,'Q1','補充原因',{title:'新版',brief:{...brief,proposal:'更改位置'}});
+  assert.equal(updated.question,'新版');
+  assert.equal(updated.parts[0].title,'新版');
+  assert.equal(updated.brief.proposal,'更改位置');
+  assert.match(updated.parts[0].log[0].text,/更新商店/);
+  assert.throws(()=>f.w.reviewFeedback(id,coordinatorEpoch(f.w.run(id)),{number:1,revision,changes:[{index:0,action:'回答',text:'甲'}]}),/已更新/);
+});
+
 test('review web saves decisions, retries notice, validates files, origin and revision', async t => {
   const f = fixture(t), id = 'run-test';
   f.root();
   const epoch = coordinatorEpoch(f.w.run(id));
-  f.w.remindAsk(id, '審查', null, [], {kind:'report', items:[
+  askReview(f.w, id, '審查', null, [], {kind:'report', items:[
     {title:'第一項', content:'內容', files:[f.proof]}, {title:'第二項'}
   ]});
   const close = await startReviewServer(f.w, id, epoch);
@@ -128,9 +153,9 @@ test('review web saves decisions, retries notice, validates files, origin and re
 test('review web relay opens a private link, retries saved feedback and removes link on shutdown', async t => {
   const f = fixture(t), id = 'run-test', controller = new AbortController();
   f.root();
-  const q = f.w.remindAsk(id, 'Approve?').userQuestion;
+  const q = askReview(f.w, id, 'Approve?').userQuestion;
   const epoch = coordinatorEpoch(f.w.run(id));
-  f.w.reviewFeedback(id, epoch, {number:1,revision:q.at,changes:[{index:0,action:'提問',text:'Why?'}]});
+  f.w.reviewFeedback(id, epoch, {number:1,revision:q.revision,changes:[{index:0,action:'提問',text:'Why?'}]});
   assert.throws(()=>f.w.remindAnswer(id,'A1: yes'), /待回覆/);
   const polling = runRelay(f.w,id,{review:true,signal:controller.signal,interval:1,remindInterval:0,output:()=>{}});
   try {
@@ -149,20 +174,20 @@ test('review web resolves registered sibling documents and rejects unlisted or c
   const report=path.join(f.dir,'report.md'), doc=path.join(f.dir,'detail.md');
   fs.writeFileSync(report,'[Detail](detail.md#title)');
   fs.writeFileSync(doc,'# Title');
-  const q=f.w.remindAsk(id,'Review',report).userQuestion;
+  const q=askReview(f.w, id,'Review',report).userQuestion;
   const close=await startReviewServer(f.w,id,coordinatorEpoch(f.w.run(id)));
   try {
     const url=new URL(reviewUrl(id,f.w.session));
     const get=name=>fetch(url.origin+'/file/1/'+q.revision+'/-1/0/'+name,{headers:{authorization:'Bearer '+url.hash.slice(1)}});
     assert.equal((await get('detail.md')).status,409);
-    f.w.remindAsk(id,'Detail',doc);
+    askReview(f.w, id,'Detail',doc);
     assert.equal(await (await get('detail.md')).text(),'# Title');
     fs.mkdirSync(path.join(f.dir,'資料'));
     const nested=path.join(f.dir,'資料','test.json');
     fs.writeFileSync(nested,'{"ok":true}');
     const ref=encodeURIComponent('資料/test.json');
     assert.equal((await get(ref)).status,409);
-    f.w.remindAsk(id,'Evidence',null,[],{items:[{title:'Evidence',files:[nested]}]});
+    askReview(f.w, id,'Evidence',null,[],{items:[{title:'Evidence',files:[nested]}]});
     const evidence=await get(ref);
     assert.match(evidence.headers.get('content-type'),/^text\/plain/);
     assert.equal(await evidence.text(),'{"ok":true}');
@@ -181,7 +206,7 @@ test('review web only serves linked, unchanged operation files from the report w
   fs.mkdirSync(path.dirname(doc));
   fs.writeFileSync(report,'[Evidence](audit/proof.md)');
   fs.writeFileSync(doc,'verified');
-  const q=f.w.remindAsk(id,'Review',report).userQuestion;
+  const q=askReview(f.w, id,'Review',report).userQuestion;
   const run=f.w.run(id);
   const result=file=>({files:[{file,digest:fileDigest(file)}]});
   run.operations={
@@ -245,7 +270,7 @@ test('intake survives restart and partial routing without exposing prompts to ag
   assert.throws(() => reopened.routeRequest(run, id, ['Q99'], 'done', true), /找不到/);
   assert.throws(() => reopened.routeRequest(run, id, [], '', true), /處理結果/);
   assert.deepEqual(reopened.requests(run, id).rows[0].links, ['W-001']);
-  reopened.remindAsk(run, '要採用哪些？');
+  askReview(reopened, run, '要採用哪些？');
   assert.deepEqual(reopened.routeRequest(run, id, ['Q1'], '已交付比較，採用待決定', true).links, ['W-001', 'Q1']);
   assert.equal(reopened.requests(run).total, 0);
   assert.equal(reopened.run(run).userQuestion.number, 1);
@@ -1934,8 +1959,8 @@ test('a new Run takes the quiet items at once; a busy item waits in the old Run 
   db.runs['run-test'].items['W-003'].done = true; fs.writeFileSync(stateFile, JSON.stringify(db));
   f.runtime.open = () => 'run-next';
   f.root();
-  f.w.remindAsk('run-test', 'First?', null, ['W-002']);
-  f.w.remindAsk('run-test', 'Second?', null, ['W-001']);
+  askReview(f.w, 'run-test', 'First?', null, ['W-002']);
+  askReview(f.w, 'run-test', 'Second?', null, ['W-001']);
   const receipt = f.w.receive('run-test', 'Do not forget this');
   const { resting } = f.w.remindRest('run-test', true);
   const opened = f.w.open('Next goal', 'run-test');
@@ -1946,7 +1971,7 @@ test('a new Run takes the quiet items at once; a busy item waits in the old Run 
   assert.equal(f.w.run('run-test').userQuestion, undefined);
   assert.equal(f.w.remindRest('run-next', false).released, true);
   assert.equal(f.w.remindAnswer('run-next', 'A1: yes').next.number, 2);
-  assert.equal(f.w.remindAsk('run-next', 'Third?').userQuestion.number, 3);
+  assert.equal(askReview(f.w, 'run-next', 'Third?').userQuestion.number, 3);
   assert.deepEqual([opened.carried.items, opened.carried.dependencyOnly, opened.carried.waiting.map(x => x.work)], [['W-002'], ['W-003'], ['W-001']]);
   assert.match(opened.carried.waiting[0].blockers[0], /執行代理 bingbu/);
   assert.equal(f.w.run('run-next').items['W-002'].plan.digest, second.digest);
@@ -3020,14 +3045,14 @@ test('open items with nothing in flight and no change since the last check count
 test('withdraw pending questions without answering, cancelling work or authorizing Git', t => {
   const f=fixture(t), id='run-test';
   f.root();
-  for (const title of ['Git','Obsolete','Keep']) f.w.remindAsk(id,title);
+  for (const title of ['Git','Obsolete','Keep']) askReview(f.w, id,title);
   f.w.mutate(id,run=>{
     run.userQuestion.gitJob={source:'W-001'};
     run.items['W-001'].gitLinks=[{question:1}];
   });
   const initial=f.w.show(id).items[0].status;
   f.root();
-  const request = {number:1,revision:f.w.run(id).userQuestion.at,requestWithdrawal:true,reason:'Obsolete'};
+  const request = {number:1,revision:f.w.run(id).userQuestion.revision,requestWithdrawal:true,reason:'Obsolete'};
   const event=f.w.reviewFeedback(id,null,request);
   assert.ok(f.w.notifyFeedback(id,null,event));
   assert.match(f.runtime.calls.at(-1).remind,/要求撤回，尚未撤題/);
@@ -3057,13 +3082,13 @@ test('withdraw pending questions without answering, cancelling work or authorizi
   assert.match(items[0].gitStatus,/未授權提交/);
   assert.throws(()=>f.w.remindAnswer(id,'A1: 甲'));
   assert.throws(()=>f.w.remindWithdraw(id,'Q1','again'));
-  assert.equal(f.w.remindAsk(id,'Next').userQuestion.number,4);
+  assert.equal(askReview(f.w, id,'Next').userQuestion.number,4);
 });
 
 test('pending questions page by three and accept any number without renumbering', t => {
   const f = relayFixture(t);
   f.root();
-  for (let n = 1; n <= 7; n++) f.w.remindAsk('run-test', '題目' + n, null, n === 3 ? ['W-001'] : []);
+  for (let n = 1; n <= 7; n++) askReview(f.w, 'run-test', '題目' + n, null, n === 3 ? ['W-001'] : []);
   const board = () => workflowBoard(f.w.session, 'run-test')[0];
   const page = n => briefOf(board(), Date.now(), n);
   assert.deepEqual(page().questionLines, ['Q1 題目1', 'Q2 題目2', 'Q3 題目3']);
@@ -3099,9 +3124,9 @@ test('while the user rests taijian sends nothing; an open question holds back on
   assert.equal(check(), null);
   assert.ok(check());
   const plan = path.join(f.project, 'plan.md'); fs.writeFileSync(plan, 'A or B');
-  assert.throws(() => f.w.remindAsk('run-test', 'A or B?', path.join(f.project, 'missing.md')), /找不到方案檔/);
-  assert.throws(() => f.w.remindAsk('run-test', 'A or B?', plan, ['W-404']), /找不到工作項目 W-404/);
-  f.w.remindAsk('run-test', 'A or B?', plan, ['W-001']);
+  assert.throws(() => askReview(f.w, 'run-test', 'A or B?', path.join(f.project, 'missing.md')), /找不到方案檔/);
+  assert.throws(() => askReview(f.w, 'run-test', 'A or B?', plan, ['W-404']), /找不到工作項目 W-404/);
+  askReview(f.w, 'run-test', 'A or B?', plan, ['W-001']);
   f.w.dismiss('run-test', f.first.messageId, 'not needed');
   f.runtime.rows.forEach(x => { x.state = 'succeeded'; }); f.w.sync('run-test');
   // Nothing runs and W-001 waits on the answer, so the idle Run is not chased.
@@ -3121,20 +3146,20 @@ test('while the user rests taijian sends nothing; an open question holds back on
   assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer').userQuote, 'a1： B');
   assert.throws(() => f.w.remindAnswer('run-test', 'B'), /沒有等待使用者回答的問題/);
   // A question that blocks nothing does not quiet the 太監: idle work is still chased while the user decides.
-  f.w.remindAsk('run-test', '要不要改標題？');
+  askReview(f.w, 'run-test', '要不要改標題？');
   assert.equal(check(), null);
   assert.match(check().body, /沒有執行中的工作也沒有待處理事項，但仍有未完成項目/);
   f.w.remindAnswer('run-test', 'A2: 不用');
   // One question at a time: questions queue in order, and each answer brings up the next.
-  assert.equal(f.w.remindAsk('run-test', '採用哪個：1) 續修 master 2) 退回 ed317ed').total, 1, 'options in one question are one question');
+  assert.equal(askReview(f.w, 'run-test', '採用哪個：1) 續修 master 2) 退回 ed317ed').total, 1, 'options in one question are one question');
   f.w.remindAnswer('run-test', 'A3: 續修');
-  assert.equal(f.w.remindAsk('run-test', '甲或乙？').total, 1);
-  assert.deepEqual([f.w.remindAsk('run-test', '丙或丁？').position, f.w.remindAsk('run-test', '戊或己？').total], [2, 3]);
+  assert.equal(askReview(f.w, 'run-test', '甲或乙？').total, 1);
+  assert.deepEqual([askReview(f.w, 'run-test', '丙或丁？').position, askReview(f.w, 'run-test', '戊或己？').total], [2, 3]);
   assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待答 3 題.*任選一題.*\nQ4 甲或乙？\nQ5 丙或丁？\nQ6 戊或己？/);
   const first = f.w.remindAnswer('run-test', 'A4: 甲');
   assert.deepEqual([first.question, first.next.question, first.left], ['甲或乙？', '丙或丁？', 2]);
   assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待答 2 題.*\nQ5 丙或丁？\nQ6 戊或己？/);
-  assert.equal(f.w.remindAsk('run-test', '庚或辛？').total, 4, 'a question asked while others wait joins the same set');
+  assert.equal(askReview(f.w, 'run-test', '庚或辛？').total, 4, 'a question asked while others wait joins the same set');
   // A message recorded as an answer that was not one: reopen puts the question back in front with its number.
   f.w.remindAnswer('run-test', 'A5: 等一下，先看圖');
   assert.deepEqual(f.w.remindReopen('run-test').voided, '等一下，先看圖');
@@ -3142,13 +3167,13 @@ test('while the user rests taijian sends nothing; an open question holds back on
   assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer-void').userQuote, 'A5: 等一下，先看圖');
   for (const answer of ['A5: 丙', 'A6: 戊', 'A7: 庚']) f.w.remindAnswer('run-test', answer);
   assert.equal(f.w.run('run-test').userQuestion, null);
-  assert.equal(f.w.remindAsk('run-test', '新的一題？').position, 1, 'a new set starts at 1');
+  assert.equal(askReview(f.w, 'run-test', '新的一題？').position, 1, 'a new set starts at 1');
   assert.throws(() => f.w.remindReopen('run-test'), /沒有可撤回的回答/, 'a new set does not reopen the last set');
   assert.throws(() => f.w.remindAnswer('run-test', 'A1: 好'), /目前等待 Q8/);
   f.w.remindAnswer('run-test', 'A8: 好');
   f.as(f.zhongshu);
   assert.throws(() => f.w.remindRest('run-test', true), /只有目前協調此 Run 的對話/);
-  assert.throws(() => f.w.remindAsk('run-test', 'x'), /只有目前協調此 Run 的對話/);
+  assert.throws(() => askReview(f.w, 'run-test', 'x'), /只有目前協調此 Run 的對話/);
   assert.throws(() => f.w.remindReopen('run-test'), /只有目前協調此 Run 的對話/);
 });
 

@@ -31,6 +31,7 @@ article+article{border-top:1px solid #303c49;margin-top:10px;padding-top:10px}
 .options{display:grid;gap:4px}
 .options button{display:flex;gap:10px;text-align:left;font-size:16px;padding:5px 9px}
 .options span{color:#91e5d6}
+.brief{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;margin:6px 0}.brief dt{color:#afc3db}.brief dd{margin:0;min-width:0;white-space:pre-wrap}.event{border-top:1px solid #303c49;padding:5px 0}.event time{font-size:13px;color:#afc3db;margin-left:8px}
 textarea{width:100%;display:block;margin:5px 0;background:#111923}
 [hidden]{display:none!important}
 .reply{margin:4px 0}.reply p{display:inline}.reply b{margin-right:8px}
@@ -242,9 +243,9 @@ async function showFile(box,file,name,base,anchor='',label=name,inline=false) {
 }
 function materials(parent,files,label='附件') {
   if(!files.length) return
-  const area=add(parent,'div'); area.className='attachments'
+  const area=add(parent,'details'); area.className='attachments'
+  add(area,'summary',label+'（'+files.length+'）')
   const tabs=add(area,'div'); tabs.className='buttons'
-  add(tabs,'b',label+'（'+files.length+'）')
   const panels=[]
   function select(panel) {
     for(const p of panels) {
@@ -264,7 +265,7 @@ function materials(parent,files,label='附件') {
     panel.tab=button(tabs,kind+' '+name,()=>select(panel))
     panels.push(panel)
   }
-  select(panels[0])
+  area.ontoggle=()=>{if(area.open){area.ontoggle=null;select(panels[0])}}
 }
 const targets=new Map()
 function fold(collapsed) {
@@ -301,7 +302,8 @@ const seen=new Set()
 function replyCard(parent,entry,title) {
   const card=add(parent,'div'); card.className='reply'
   if(title) add(card,'small',title)
-  add(card,'b','太子').title=new Date(entry.at).toLocaleString('zh-TW')
+  add(card,'b','太子')
+  add(card,'small',new Date(entry.at).toLocaleString('zh-TW')+'　')
   add(card,'p',entry.text)
 }
 function markRead(entries) {
@@ -436,30 +438,30 @@ function show(question,offset=0) {
   if(q.attachment || q.items.some(row=>row.files.length)) add(title,'small','主文')
   title.append(heading(q))
   const single=q.items.length===1
-  function conversation(parent,row) {
-    const index=row.log.findLastIndex(isReply)
-    if(index<0) return 0
-    const prior=row.log[index-1]
-    const paired=prior && prior.action==='提問'
-    if(paired) add(parent,'p','你　'+prior.text)
-    replyCard(parent,row.log[index])
-    return paired?index-1:index
+  const brief=q.brief
+  if(brief) {
+    const dl=add(main,'dl'); dl.className='brief'
+    for(const [label,value] of [['背景',brief.background],['方案',brief.proposal]]) {
+      add(dl,'dt',label); add(dl,'dd',value)
+    }
   }
-  const singleEnd=single && conversation(main,q.items[0])
   const lines=q.title.split('\n').slice(1)
   const options=[]
-  let gitOptions
+  if(brief) {
+    add(main,'b','選項')
+    if(q.kind==='question' && single && !q.withdrawalRequest && !q.items[0].waiting && !q.items[0].decision)
+      options.push(...brief.choices.map((text,i)=>'甲乙丙丁戊己庚辛壬癸'[i]+'：'+text))
+    else for(const [i,text] of brief.choices.entries()) {
+      const prefix=['question','git'].includes(q.kind)?'甲乙丙丁戊己庚辛壬癸'[i]+'：':''
+      add(main,'p',prefix+text)
+    }
+  }
   if(q.kind==='git' && lines.length) {
     if(lines.at(-1)==='甲：交工部 commit。乙：留在本機，不提交。') lines.pop()
     const details=add(main,'details')
-    const foldActions=single && q.items[0].log.some(isReply) && !q.withdrawalRequest && !q.items[0].waiting
-    add(details,'summary',(foldActions?'檔案清單與提交選項':'查看檔案清單')+'（'+Math.max(0,lines.length-1)+'）')
-    if(foldActions) {
-      gitOptions=add(details,'div')
-      gitOptions.className='buttons'
-    }
+    add(details,'summary','檔案清單（'+Math.max(0,lines.length-1)+'）')
     add(details,'pre',lines.join('\n'))
-  } else {
+  } else if(!brief) {
     const start=lines.findIndex(line=>/^甲[：:]/.test(line))
     const choices=lines.slice(start).filter(line=>line.trim())
     if(q.kind==='question' && q.items.length===1 && !q.withdrawalRequest && !q.items[0].waiting && !q.items[0].decision &&
@@ -499,13 +501,16 @@ function show(question,offset=0) {
     else if(row.version>1) add(el,'small','版本 '+row.version)
     if(row.content) add(el,'p',row.content)
     const reply=row.log.findLast(isReply)
-    const end=single ? singleEnd : conversation(el,row)
-    const historyRows=row.log.slice(0,end)
-    for(const log of row.log.slice(row.log.lastIndexOf(reply)+1)) add(el,'p','v'+log.version+' '+log.action+'　'+log.text)
-    if(historyRows.length) {
+    if(row.log.length) {
       const history=add(el,'details')
-      add(history,'summary','查看往來紀錄（'+historyRows.length+'）')
-      for(const log of historyRows) add(history,'p','v'+log.version+' '+log.action+'　'+log.text)
+      const stamp=log=>log.at?new Date(log.at).toLocaleString('zh-TW',{hour12:false}):''
+      add(history,'summary','對話紀錄（'+row.log.length+'） · '+stamp(row.log.at(-1)))
+      for(const log of row.log) {
+        const event=add(history,'div'); event.className='event'
+        add(event,'b',isReply(log)?'太子':log.action.startsWith('舊版')?log.action+' v'+log.version:'你 · '+log.action)
+        add(event,'time',stamp(log))
+        if(log.text) add(event,'p',log.text)
+      }
     }
     materials(el,[...(single?common:[]),...row.files.map((file,n)=>({file,index,n}))],single?'附件':'第 '+(index+1)+' 項附件')
     if(row.decision) { add(el,'b','已記錄這項決定'); return }
@@ -547,7 +552,7 @@ function show(question,offset=0) {
     const buttonList=[]
     for(const action of q.actions) {
       if(row.waiting && !pending.includes(action)) continue
-      const target=gitOptions && ['甲','乙'].includes(action)?gitOptions:bar
+      const target=bar
       const b=button(target,({甲:'甲 · 交工部 commit',乙:'乙 · 留在本機，不提交',提問:reply?'追問':'提問'})[action]||action,()=>{
         fold(false)
         if(q.kind==='git' && ['甲','乙'].includes(action) && input.value.trim()) {
@@ -561,7 +566,6 @@ function show(question,offset=0) {
       })
       buttonList.push(b)
       b.dataset.action=action
-      if(target===gitOptions && change.action===action) gitOptions.parentElement.open=true
     }
     input.oninput=()=>{ change.text=input.value; changes[index]=change; sync(); save() }
     sync()

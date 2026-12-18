@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { home, atomicJSON } from './session.mjs';
 import { coordinatorEpoch, Workflow, fileDigest } from './workflow.mjs';
 import { Worker, workerData, parentPort } from 'node:worker_threads';
-import { actions, pendingQuestions, parts, version, currentFile, reviewType } from './review.mjs';
+import { displayBrief, actions, pendingQuestions, parts, version, currentFile, reviewType } from './review.mjs';
 
 // Relay rounds use synchronous filesystem and Orca calls. Keep HTTP on its own event loop.
 export async function startReviewWorker(session, runId, epoch, onError) {
@@ -46,7 +46,7 @@ function linkedDelivery(run,report,name,target) {
 function view(q) {
   const kind = q.gitJob ? 'git' : q.kind || 'question';
   const expose = a => ({ name:a.name, type:a.type });
-  return { number:q.number || 1, title:q.question, revision:version(q), kind, actions:actions[kind],
+  return { number:q.number || 1, title:q.question, brief:displayBrief(q,kind), revision:version(q), kind, actions:actions[kind],
     withdrawalRequest:q.withdrawalRequest, keepReason:q.keepReason,
     attachment:q.attachment && expose(q.attachment), file:q.file && !q.attachment ? path.basename(q.file) : null,
     items:parts(q).map(row => ({ ...row, files:row.files.map(expose) })) };
