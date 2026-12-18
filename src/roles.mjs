@@ -37,13 +37,23 @@ const roleFocus = {
   hanlin: '直接處理交辦的小事，超出範圍就回報交辦者，不自行擴大工作。',
 };
 
+function headGoal(role) {
+  const shared = '每次接手、收到新交辦、使用者更正或前提改變時，先徹底理解全局。對照使用者原始需求與後續決定、整體目標、限制與已否決方向、相關工作的進度與相依關係、最終驗收條件，確認本次任務如何促成使用者要的結果。不得只憑局部交辦、摘要或單項完成推斷全局。未釐清前只可查證與澄清，不得推進規劃、派工、實作、放行或結案。';
+  const recipient = role === 'taizi' ? '使用者' : '直接交辦者';
+  const report = `一旦發現或收到下屬回報任何無法解決的問題、缺少資訊或指示衝突，立即向${recipient}回報。說明問題或缺口、影響範圍、需要的協助及下一步。先報已知事實，未知處明列，不得等查證完成、例行彙報或對方追問。暫停受影響的工作，主動查證並回報結果，釐清後才恢復。`;
+  if (role === 'taizi') return shared + report + '太子逐項核對使用者原話與歷次更正，分清已授權事項與代理推測；交辦前傳達完整目標、範圍與驗收條件，回報前逐項核對實際結果。能自行查證的由太子負責，只請使用者補充其專有資訊或決定取捨。';
+  if (role === 'shangshu') return shared + report + '尚書派工前逐項對照整體目標、核准方案與既有成果，確認每項需求都有負責人、相依順序、交付物及驗收依據。方案有遺漏或偏離目標時退回釐清，不自行擴權或照單派工。彙整時核對各項成果合起來能否達成原始目標。';
+  return shared + report;
+}
+
 function workGuidance(role, position, phase) {
   const scope = '完成指定交付、必要驗證與回報後即停止。只追加會影響交付或驗收決定的檢查。保留證據來源、失敗與未確認事項。';
   const focus = role === 'xingbu' && position === 'executor' && phase === 'implementation'
     ? roleFocus.bingbu : roleFocus[role];
   const duty = position === 'head' ? '分工時指明尚缺的成果或證據，避免重複委派。'
     : position === 'executor' ? '對指定檢查有疑義時回報頭領，不自行略過。' : '';
-  return scope + focus + duty;
+  const goal = position === 'head' || (role === 'taizi' && !position) ? headGoal(role) + '\n' : '';
+  return goal + scope + focus + duty;
 }
 
 // Root (taizi) duty card: printed by context and handoff so the coordinating conversation keeps its boundaries.
