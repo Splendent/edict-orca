@@ -157,9 +157,50 @@ test('review web resolves registered sibling documents and rejects unlisted or c
     assert.equal((await get('detail.md')).status,409);
     f.w.remindAsk(id,'Detail',doc);
     assert.equal(await (await get('detail.md')).text(),'# Title');
+    fs.mkdirSync(path.join(f.dir,'資料'));
+    const nested=path.join(f.dir,'資料','test.json');
+    fs.writeFileSync(nested,'{"ok":true}');
+    const ref=encodeURIComponent('資料/test.json');
+    assert.equal((await get(ref)).status,409);
+    f.w.remindAsk(id,'Evidence',null,[],{items:[{title:'Evidence',files:[nested]}]});
+    const evidence=await get(ref);
+    assert.match(evidence.headers.get('content-type'),/^text\/plain/);
+    assert.equal(await evidence.text(),'{"ok":true}');
+    assert.equal((await get(encodeURIComponent('資料/../detail.md'))).status,403);
+    assert.equal((await get('%zz')).status,400);
     assert.equal((await get('..%2Fdetail.md')).status,403);
     fs.writeFileSync(doc,'# Updated');
     assert.equal((await get('detail.md')).status,409);
+  } finally {close();}
+});
+
+test('review web only serves linked, unchanged operation files from the report work', async t => {
+  const f=fixture(t), id='run-test';
+  f.root();
+  const report=path.join(f.dir,'report.md'), doc=path.join(f.dir,'audit','proof.md');
+  fs.mkdirSync(path.dirname(doc));
+  fs.writeFileSync(report,'[Evidence](audit/proof.md)');
+  fs.writeFileSync(doc,'verified');
+  const q=f.w.remindAsk(id,'Review',report).userQuestion;
+  const run=f.w.run(id);
+  const result=file=>({files:[{file,digest:fileDigest(file)}]});
+  run.operations={
+    report:{work:'W-001',result:result(report)},
+    proof:{work:'W-002',result:result(doc)},
+    other:{work:'W-001',result:result(f.proof)}
+  };
+  f.w.run=()=>run;
+  const close=await startReviewServer(f.w,id,coordinatorEpoch(run));
+  try {
+    const url=new URL(reviewUrl(id,f.w.session));
+    const get=name=>fetch(url.origin+'/file/1/'+q.revision+'/-1/0/'+encodeURIComponent(name),
+      {headers:{authorization:'Bearer '+url.hash.slice(1)}});
+    assert.equal((await get('audit/proof.md')).status,409);
+    run.operations.proof.work='W-001';
+    assert.equal(await (await get('audit/proof.md')).text(),'verified');
+    assert.equal((await get('proof.txt')).status,409);
+    fs.writeFileSync(doc,'changed');
+    assert.equal((await get('audit/proof.md')).status,409);
   } finally {close();}
 });
 

@@ -15,8 +15,12 @@ export const actions = {
   git: ['甲','乙','提問','暫緩']
 };
 const open = new Set(['提問','要求修改','要求補充','退回重做','暫緩']);
+export function reviewType(file) {
+  const ext = path.extname(file).toLowerCase();
+  return types[ext] || (['.json','.log','.csv'].includes(ext) ? 'text/plain' : null);
+}
 function attachment(file) {
-  const type = types[path.extname(file).toLowerCase()];
+  const type = reviewType(file);
   if (!type) return null;
   const real = fs.realpathSync(file), stat = fs.statSync(real);
   if (!stat.isFile()) return null;
