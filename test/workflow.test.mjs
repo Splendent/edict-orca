@@ -133,7 +133,12 @@ test('review web saves decisions, retries notice, validates files, origin and re
     const url = new URL(reviewUrl(id, f.w.session, 1));
     const headers = {authorization:'Bearer '+url.hash.slice(1), origin:url.origin, 'content-type':'application/json'};
     const read = async () => (await (await fetch(url.origin+'/state',{headers})).json()).questions[0];
-    assert.equal((await fetch(url)).status,200);
+    const page=await fetch(url);
+    assert.equal(page.status,200);
+    const html=await page.text();
+    assert.match(html,/id="reply">回覆<.*id="decide">決定<.*id="withdraw">要求撤回</);
+    assert.doesNotMatch(html,/id="extra"|收合回覆/);
+    assert.match(html,/line\('現況'[\s\S]*line\('建議'[\s\S]*line\('影響'/);
     assert.equal((await fetch(url.origin+'/state')).status,403);
     const send = (q, changes, h=headers) => fetch(url.origin+'/feedback',{method:'POST', headers:h,
       body:JSON.stringify({number:1, revision:q.revision, changes})});
