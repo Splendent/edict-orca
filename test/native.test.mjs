@@ -1,3 +1,4 @@
+import { fakeOrcaEnv } from './orca-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,12 +20,20 @@ function runtime(...responses) {
 }
 const runId = 'run-example';
 
+function useFixture(t, dir, command) {
+  for (const [key,value] of Object.entries(fakeOrcaEnv(command))) {
+    const previous = process.env[key];
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+    process.env[key] = value;
+  }
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+}
+
 test('native calls request full records only for orchestration commands', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-native-flags-'));
-  const command = path.join(dir, 'orca-fixture');
+  const command = path.join(dir, 'orca-fixture.mjs');
   fs.writeFileSync(command, '#!/usr/bin/env node\nconsole.log(JSON.stringify({ok:true,result:{argv:process.argv.slice(2)}}));\n', { mode: 0o755 });
-  const previous = process.env.ORCA_CLI_COMMAND; process.env.ORCA_CLI_COMMAND = command;
-  t.after(() => { if (previous === undefined) delete process.env.ORCA_CLI_COMMAND; else process.env.ORCA_CLI_COMMAND = previous; fs.rmSync(dir, { recursive: true, force: true }); });
+  useFixture(t, dir, command);
   const native = new NativeRuntime();
   assert.deepEqual(native.call(['orchestration', 'worker-show']).argv, ['orchestration', 'worker-show', '--json', '--full']);
   assert.deepEqual(native.call(['terminal', 'show']).argv, ['terminal', 'show', '--json']);
@@ -32,12 +41,11 @@ test('native calls request full records only for orchestration commands', t => {
 });
 test('an unverified start that still returns the Task/Dispatch pair is kept as a receipt', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-native-unverified-'));
-  const command = path.join(dir, 'orca-fixture');
+  const command = path.join(dir, 'orca-fixture.mjs');
   fs.writeFileSync(command, `#!/usr/bin/env node
 console.log(JSON.stringify({ok:true,result:{runId:"run-example",taskId:"task-x",dispatchId:"ctx-x",state:"outcome_unknown",stage:"turn_start_unobserved"}}));process.exit(1);
 `, { mode: 0o755 });
-  const previous = process.env.ORCA_CLI_COMMAND; process.env.ORCA_CLI_COMMAND = command;
-  t.after(() => { if (previous === undefined) delete process.env.ORCA_CLI_COMMAND; else process.env.ORCA_CLI_COMMAND = previous; fs.rmSync(dir, { recursive: true, force: true }); });
+  useFixture(t, dir, command);
   const native = new NativeRuntime();
   const receipt = native.start(runId, { agent: 'codex' }, 'spec', { title: 't' }, 'req-1');
   assert.equal(receipt.dispatchId, 'ctx-x'); assert.equal(receipt.taskId, 'task-x'); assert.equal(receipt.startUnverified, true);

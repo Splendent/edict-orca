@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { fakeOrcaEnv } from './orca-env.mjs';
 import { spawnSync } from 'node:child_process';
 import { ROOT, defaults, validateConfig, dispatchArgs, orcaCommand, DOCTOR_INTERFACES } from '../src/cli.mjs';
 import { ROLES, TAIZI_DUTY, workerSpec } from '../src/roles.mjs';
@@ -142,19 +142,7 @@ else {
 `);
   fs.chmodSync(file, 0o755);
   const log = path.join(dir, 'calls.jsonl');
-  // Windows cannot execute a shebang script. Preload the fixture only in the fake Orca child.
-  const env = { ORCA_CLI_COMMAND: file, CALL_LOG: log, ORCA_TEST_IDENTITY: 'original-pane' };
-  if (process.platform === 'win32') {
-    const bootstrap = `import path from 'node:path';
-      if (['agent','worktree','orchestration','status'].includes(path.basename(process.argv[1] || ''))) {
-        process.argv[1] = path.basename(process.argv[1]);
-        process.argv.splice(1,0,'fake-orca');
-        await import(${JSON.stringify(pathToFileURL(file).href)});
-        process.exit(process.exitCode || 0);
-      }`;
-    env.ORCA_CLI_COMMAND = process.execPath;
-    env.NODE_OPTIONS = '--import=data:text/javascript;base64,' + Buffer.from(bootstrap).toString('base64');
-  }
+  const env = { ...fakeOrcaEnv(file), CALL_LOG: log, ORCA_TEST_IDENTITY: 'original-pane' };
   return { env, log };
 }
 

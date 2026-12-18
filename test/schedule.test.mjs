@@ -1,3 +1,4 @@
+import { fakeOrcaEnv } from './orca-env.mjs';
 import test from 'node:test';
 // CLI children inherit this; a test that wants the background relay sets it back.
 process.env.EDICT_AUTO_RELAY = '0';
@@ -99,7 +100,7 @@ test('an unscoped active task blocks even an uncreated writer with unknown physi
 test('symbolic links to existing and future files cannot bypass conflicts',t=>{
   const f=fixture(t);
   fs.mkdirSync(path.join(f.project,'actual'));fs.writeFileSync(path.join(f.project,'actual/file.txt'),'');
-  fs.symlinkSync('actual',path.join(f.project,'alias'),'dir');
+  fs.symlinkSync(path.join(f.project,'actual'),path.join(f.project,'alias'),process.platform==='win32'?'junction':'dir');
   for(const file of ['file.txt','future.txt']) {
     const p=f.plan([{task:'writer-'+file,role:'bingbu',readOnly:false,reads:[],writes:['actual/'+file]},{task:'reader-'+file,role:'xingbu',reads:['alias/'+file]}]);
     const tasks=validatePlan(p.value,readSession(id)),rows=tasks.map(x=>({id:x.task,status:'ready'}));
@@ -118,7 +119,8 @@ test('directory scopes include linked descendants and hard-linked files',t=>{
   const f=fixture(t);
   fs.mkdirSync(path.join(f.project,'sources'));fs.mkdirSync(path.join(f.project,'outside'));
   fs.writeFileSync(path.join(f.project,'outside/file.txt'),'');
-  fs.symlinkSync('../outside/file.txt',path.join(f.project,'sources/link.txt'));
+  if(process.platform==='win32') fs.symlinkSync(path.join(f.project,'outside'),path.join(f.project,'sources/link'),'junction');
+  else fs.symlinkSync('../outside/file.txt',path.join(f.project,'sources/link.txt'));
   fs.linkSync(path.join(f.project,'outside/file.txt'),path.join(f.project,'sources/hard.txt'));
   const p=f.plan([{task:'writer',role:'bingbu',readOnly:false,reads:[],writes:['sources']},{task:'reader',role:'xingbu',reads:['outside/file.txt']}]);
   const tasks=validatePlan(p.value,readSession(id)),rows=tasks.map(x=>({id:x.task,status:'ready'}));
@@ -142,7 +144,7 @@ test('retired task and batch CLI paths reject even caller-supplied approval with
   const entries=[['task-create','bingbu','--spec-file','-','--run',run],['dispatch','bingbu','--task','a','--run',run],['dispatch-ready','--plan-file',file],['dispatch-ready','--plan-file',file,'--dry-run'],['continue','ctx-review','--spec-file','-']];
   const before=readSession(id);
   for(const args of entries){
-    const result=spawnSync(process.execPath,[path.join(ROOT,'bin/edict.mjs'),...args,'--session',id],{cwd:f.project,encoding:'utf8',input:'approved',env:{...process.env,ORCA_CLI_COMMAND:fake,LOG:log}});
+    const result=spawnSync(process.execPath,[path.join(ROOT,'bin/edict.mjs'),...args,'--session',id],{cwd:f.project,encoding:'utf8',input:'approved',env:{...process.env,...fakeOrcaEnv(fake),LOG:log}});
     assert.equal(result.status,1);assert.match(result.stderr,/不提供免核可派工入口/);
   }
   assert.equal(fs.existsSync(log),false);assert.deepEqual(readSession(id),before);
@@ -153,7 +155,7 @@ test('native adapter forwards structured deps, parent and literal task text with
   fs.writeFileSync(fake,'#!/usr/bin/env node\nimport fs from "node:fs";fs.writeFileSync(process.env.LOG,JSON.stringify({args:process.argv.slice(2),body:fs.readFileSync(0,"utf8")}));console.log(JSON.stringify({ok:true,result:{dispatchId:"native-dispatch",taskId:"native-task",runId:"run-schedule"}}));\n');fs.chmodSync(fake,0o755);
   const literal='Literal `touch MUST_NOT_EXIST` $(touch MUST_NOT_EXIST)\nSecond line';
   const script=`import {NativeRuntime} from ${JSON.stringify(new URL('../src/native.mjs',import.meta.url).href)};const receipt=new NativeRuntime().start(${JSON.stringify(run)},{agent:'claude',model:'model with spaces',effort:'high'},${JSON.stringify(literal)},{title:'quoted "title"',parent:'task-parent',deps:['task-contract'],worktree:'current'},'request-literal');process.stdout.write(JSON.stringify(receipt));`;
-  const result=spawnSync(process.execPath,['--input-type=module','-e',script],{cwd:f.project,encoding:'utf8',env:{...process.env,ORCA_CLI_COMMAND:fake,LOG:log}});
+  const result=spawnSync(process.execPath,['--input-type=module','-e',script],{cwd:f.project,encoding:'utf8',env:{...process.env,...fakeOrcaEnv(fake),LOG:log}});
   assert.equal(result.status,0,result.stderr);
   const call=JSON.parse(fs.readFileSync(log,'utf8')),get=key=>call.args[call.args.indexOf(key)+1];
   assert.deepEqual(JSON.parse(get('--deps')),['task-contract']);assert.equal(get('--parent'),'task-parent');
@@ -180,7 +182,7 @@ test('native message adapter keeps target, Run and literal body without replacem
   fs.writeFileSync(fake,'#!/usr/bin/env node\nimport fs from "node:fs";fs.writeFileSync(process.env.LOG,JSON.stringify(process.argv.slice(2)));console.log(JSON.stringify({ok:true,result:{messageId:"native-message"}}));\n');fs.chmodSync(fake,0o755);
   const body='Quote " and \' `touch MUST_NOT_EXIST` $(touch MUST_NOT_EXIST)\nReview the original Run';
   const script=`import {NativeRuntime} from ${JSON.stringify(new URL('../src/native.mjs',import.meta.url).href)};process.stdout.write(JSON.stringify(new NativeRuntime().send(${JSON.stringify(run)},'original-dispatch',${JSON.stringify(body)},'request-send')));`;
-  const result=spawnSync(process.execPath,['--input-type=module','-e',script],{cwd:f.project,encoding:'utf8',env:{...process.env,ORCA_CLI_COMMAND:fake,LOG:log}});
+  const result=spawnSync(process.execPath,['--input-type=module','-e',script],{cwd:f.project,encoding:'utf8',env:{...process.env,...fakeOrcaEnv(fake),LOG:log}});
   assert.equal(result.status,0,result.stderr);
   const args=JSON.parse(fs.readFileSync(log,'utf8')),get=key=>args[args.indexOf(key)+1];
   assert.equal(get('--to'),'dispatch:original-dispatch');assert.equal(get('--run'),run);
