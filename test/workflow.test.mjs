@@ -138,6 +138,10 @@ test('review web saves decisions, retries notice, validates files, origin and re
     const html=await page.text();
     assert.match(html,/id="reply">回覆<.*id="decide">決定<.*id="withdraw">要求撤回</);
     assert.doesNotMatch(html,/id="extra"|收合回覆/);
+    assert.match(html,/button\(nav,'Q'\+x.number/);
+    assert.match(html,/tab.dataset.new=count/);
+    assert.doesNotMatch(html,/id="news"|add\(tab,'span'/);
+    assert.match(html,/展開全文/);
     assert.match(html,/line\('現況'[\s\S]*line\('建議'[\s\S]*line\('影響'/);
     assert.equal((await fetch(url.origin+'/state')).status,403);
     const send = (q, changes, h=headers) => fetch(url.origin+'/feedback',{method:'POST', headers:h,
