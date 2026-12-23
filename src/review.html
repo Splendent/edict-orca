@@ -11,7 +11,7 @@ nav{flex:1;min-width:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;gap
 nav::-webkit-scrollbar{display:none}
 button,textarea{font:inherit;color:inherit;background:#1b232c;border:1px solid #425060;border-radius:4px;padding:4px 10px}
 button,summary{cursor:pointer;font-size:14px;min-height:32px}
-button:hover,summary:hover{background:#253648}button:disabled{opacity:.6}
+button:enabled:hover,summary:hover{background:#253648}button:disabled{cursor:not-allowed;color:#8996a5;border-color:#343e49;background:#161c23}
 :focus-visible{outline:2px solid #89ecdc;outline-offset:-2px}
 button[aria-pressed=true],.primary{background:#14423e;border-color:#4abca9;color:#acffec}
 body>header button,#copy,.read,.more{background:transparent;border-color:transparent;color:#bfcdda;flex:none}
@@ -24,6 +24,11 @@ nav button[data-new]::after{content:'● ' attr(data-new);color:#7be1cc;font:600
 .event[data-new]{border-left:2px solid #7be1cc;padding-left:9px}
 .more{display:block;color:#86c4fa;min-height:25px;padding:0;font-size:13px}
 .history small{float:right;color:#7be1cc}
+.history summary span{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#e4e9ef}
+.history[open] summary span{display:none}
+#withdraw{background:transparent;border-color:transparent;color:#bccbd8}
+#withdraw:hover{background:#253648}
+#status{position:sticky;top:0;background:#101419;margin:0;padding-block:5px;z-index:1}
 small:empty,#status:empty{display:none}
 main,#status,#dockhead,#composer{padding-inline:16px}
 main{padding-block:10px;max-width:calc(86ch + 32px)}
@@ -46,7 +51,8 @@ body>header{grid-area:head}
 footer{grid-area:dock;display:block;max-height:46dvh;overflow:auto;border-top:1px solid #303840;padding-bottom:max(6px,env(safe-area-inset-bottom))}
 #dockhead{display:flex;align-items:center;gap:6px}
 #item{min-width:0;flex:1;font:inherit;font-size:14px;padding:4px;background:#202832;color:inherit}
-#reply,#submit{background:#12685d;border-color:#3c9d8f;color:white}
+#reply{min-width:4.6em}#decide{min-width:5.6em}
+#reply:enabled:not([data-option]),#reply[data-option]+#decide:enabled,#reply:disabled+#decide:enabled,#submit:enabled{background:#12685d;border-color:#3c9d8f;color:white}
 #composer .buttons{gap:8px}
 #draft:empty,.options:empty{display:none}
 .brief dt{font-size:13px;padding-top:2px}
@@ -91,7 +97,7 @@ a,.local{color:#94cbff}.local{background:none;border:0;padding:0;text-decoration
 <footer hidden>
 <div id="dockhead"><select id="item" aria-label="回覆項目"></select></div>
 <div id="composer"><div id="editors"></div><div class="buttons"><button id="reply">回覆</button><button id="decide">決定</button><button id="withdraw">要求撤回</button><small id="draft" role="status"></small></div></div></footer>
-<dialog aria-label="確認回覆"><h2>確認送給 Edict 的內容</h2><pre></pre>
+<dialog aria-labelledby="confirmTitle"><h2 id="confirmTitle"></h2><pre></pre>
 <textarea hidden id="reason" rows="3" maxlength="2000" aria-label="撤回理由" placeholder="撤回理由（選填）"></textarea>
 <button id="copy">複製回覆</button> <button id="back">返回修改</button> <button class="primary" id="submit">確認送出</button></dialog>
 <dialog id="report" aria-label="參考文件"><header><b></b><button id="return">返回原文</button></header><section></section></dialog>
@@ -295,6 +301,10 @@ const needsText = ['回覆','回答','提問','要求修改','要求補充','退
 function updateSubmit() {
   const rows=Object.values(changes).filter(c=>c.action||c.text.trim())
   const incomplete=!rows.length || rows.some(c=>needsText.includes(c.action)&&!c.text.trim())
+  const selected=$('.options button[data-choice][aria-pressed=true]')
+  $('#decide').textContent=selected?'決定選'+selected.dataset.choice:'決定'
+  $('#reply').toggleAttribute('data-option',!!selected)
+  $('#reply').textContent=selected?'只回覆':'回覆'
   const explicit=rows.some(c=>!pending.includes(c.action))
   $('#reply').disabled=incomplete || explicit
   $('#decide').disabled=incomplete || (!explicit && q.kind!=='question') ||
@@ -539,7 +549,10 @@ function show(question,offset) {
     if(row.log.length) {
       const history=add(el,'details'); history.className='history'; history.dataset.index=index
       const stamp=log=>log.at?new Date(log.at).toLocaleString('zh-TW',{hour12:false}):''
-      add(add(history,'summary','對話紀錄（'+row.log.length+'）'),'small')
+      const summary=add(history,'summary','對話紀錄（'+row.log.length+'）')
+      add(summary,'small')
+      const last=row.log.findLast(log=>log.text && !log.action.startsWith('舊版'))
+      if(last) add(summary,'span',(isReply(last)?'太子':'你')+' · '+stamp(last)+'　'+last.text)
       for(const log of row.log) {
         const event=add(history,'div'); event.className='event'
         if(isReply(log))event.dataset.at=log.at
@@ -559,6 +572,7 @@ function show(question,offset) {
     if(!single) button(el,'回覆第 '+(index+1)+' 項',()=>{editItem(index); input.focus()})
     const bar=single?picker:add(el,'div'); bar.className='options'
     const change=changes[index] || {index,action:'',text:''}
+    if(q.kind==='question' && change.action==='回答') change.action='回覆'
     const input=add(editor,'textarea'); input.rows=2; input.maxLength=16000; input.value=change.text
     input.setAttribute('aria-label','第 '+(index+1)+' 項回覆')
     const hint=add(editor,'small')
@@ -577,13 +591,14 @@ function show(question,offset) {
     const picks=options.map(line=>{
       const key=line[0]
       const b=button(picker,brief?line.slice(2).trim().split(' · ')[0]:line.slice(2).trim(),()=>{
-        if(input.value && !options.some(x=>x[0]===input.value && change.action==='回答')) {
+        if(input.value.trim() && !options.some(x=>x[0]===input.value.trim())) {
           hint.textContent='已有草稿，請先清空回覆再改選。'; input.focus(); return
         }
-        input.value=change.text=input.value===key?'':key
-        change.action=input.value?'回答':''
-        changes[index]=change; sync(); save()
+        input.value=input.value.trim()===key?'':key
+        input.oninput()
       })
+      b.dataset.choice=key
+      b.dataset.label=line
       const badge=document.createElement('span'); badge.textContent=key; b.prepend(badge)
       return b
     })
@@ -605,21 +620,19 @@ function show(question,offset) {
     }
     function choose(action) {
       editItem(index)
-      if(change.action==='回答' && options.some(x=>x[0]===input.value)) input.value=change.text=''
       change.action=action || (input.value.trim()?'回覆':'')
       changes[index]=change; sync(); save()
       if(!input.disabled) input.focus()
     }
     function sync() {
-      const selected=change.action==='回答' && options.some(x=>x[0]===input.value)
-      picks.forEach((b,i)=>b.setAttribute('aria-pressed',selected && input.value===options[i][0]))
+      picks.forEach(b=>b.setAttribute('aria-pressed',input.value.trim()===b.dataset.choice))
       for(const b of buttonList) b.setAttribute('aria-pressed',b.dataset.action===change.action)
       input.disabled=q.kind==='git' && ['甲','乙'].includes(change.action)
       input.placeholder=input.disabled?'Git 決定只記錄甲或乙':!change.action || ['回覆','提問'].includes(change.action)?'輸入意見、問題或決定':needsText.includes(change.action)?'請填寫內容':'補充說明（選填）'
       hint.textContent=!change.action || change.action==='回覆'?'':pending.includes(change.action)?'送出後保留原題。':'送出後記錄這項決定。'
     }
     input.oninput=()=>{
-      if(!change.action || change.action==='回覆' || (change.action==='回答' && options.some(x=>x[0]===change.text))) change.action=input.value.trim()?'回覆':''
+      if(!change.action || change.action==='回覆') change.action=input.value.trim()?'回覆':''
       change.text=input.value
       if(!change.action && !change.text.trim()) delete changes[index]
       else changes[index]=change
@@ -665,7 +678,7 @@ function prepare(deciding) {
     'Q'+q.number+' 審查回覆\n'+lines.join('\n')
 }
 $('#copy').onclick=async()=>{
-  const text=$('dialog pre').textContent+(payload.requestWithdrawal?'\n'+$('#reason').value:'')
+  const text=$('#copy').dataset.original+(payload.requestWithdrawal?'\n'+$('#reason').value:'')
   if(text) try { await navigator.clipboard.writeText(text); $('#draft').textContent='已複製，尚未送出' }
   catch { window.prompt('請手動複製',text) }
 }
@@ -684,10 +697,13 @@ function sendChanges(deciding) {
 }
 function confirmReply(text) {
   const request=!!payload.requestWithdrawal
-  $('dialog h2').textContent=request?'要求撤回整題':'確認送給 Edict 的內容'
-  $('dialog pre').textContent=text
+  const answer=!request && q.items.length===1 && payload.changes.length===1 && payload.changes[0].action==='回答'
+  const option=answer && $('.options button[data-choice][aria-pressed=true]')
+  $('#confirmTitle').textContent=request?'要求撤回整題':answer?'Q'+q.number+' · '+heading(q):'確認內容'
+  $('dialog pre').textContent=option?option.dataset.label:answer?payload.changes[0].text:text
+  $('#copy').dataset.original=text
   $('#reason').hidden=!request
-  $('#submit').textContent=request?'送出撤回要求':'確認送出'
+  $('#submit').textContent=request?'送出撤回要求':option?'確認選'+option.dataset.choice:answer?'確認決定':'確認送出'
   $('#back').textContent=request?'取消':'返回修改'
   $('dialog').showModal()
 }
@@ -704,7 +720,10 @@ async function transmit(){
     const result=await api('/feedback',payload)
     try { localStorage.removeItem(sentKey) } catch {}
     changes={}
-    const receipt='Q'+payload.number+(result.notified?' 已存入 Edict 並通知太子':' 已存入 Edict，等待重試通知太子')
+    const outcome=payload.requestWithdrawal?'已要求撤回，等太子確認':
+      payload.changes.every(c=>c.action==='回覆')?'已送出，等太子回覆':
+      payload.changes.every(c=>!pending.includes(c.action))?'已記錄決定':'已送出意見'
+    const receipt='Q'+payload.number+' '+(result.notified?outcome:'已儲存，等待重試通知太子')
     const refreshed=await refresh()
     say(receipt+(refreshed && q?.number===payload.number?'':'。'+(refreshed && q?'目前顯示 Q'+q.number:$('#status').textContent)))
     if(!refreshed) $('footer').hidden=true

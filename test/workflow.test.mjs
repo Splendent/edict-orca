@@ -107,6 +107,10 @@ test('free replies stay open until an explicit decision and cannot clear revisio
     number:1,revision:current().revision,changes:[{index:0,action,text}]
   });
   assert.throws(()=>send('回覆','  '),/請填寫/);
+  send('回覆','乙');
+  assert.equal(current().parts[0].decision,undefined);
+  assert.throws(()=>send('回答','乙'),/尚待回覆/);
+  f.w.reviewReply(id,'Q1','收到，尚未決定');
   send('回覆','甲是什麼意思？');
   assert.equal(current().parts[0].waiting,'回覆');
   assert.equal(current().parts[0].decision,undefined);
