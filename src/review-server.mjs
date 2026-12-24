@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { home, atomicJSON } from './session.mjs';
 import { coordinatorEpoch, Workflow, fileDigest } from './workflow.mjs';
 import { Worker, workerData, parentPort } from 'node:worker_threads';
-import { displayBrief, actions, pendingQuestions, parts, version, currentFile, reviewType } from './review.mjs';
+import { attachment, displayBrief, actions, pendingQuestions, parts, version, currentFile, reviewType } from './review.mjs';
 
 // Relay rounds use synchronous filesystem and Orca calls. Keep HTTP on its own event loop.
 export async function startReviewWorker(session, runId, epoch, onError) {
@@ -50,19 +50,66 @@ function linkedDelivery(run,report,name,target) {
   const actual=fileDigest(target);
   return candidates.some(op=>works.has(op.work) && op.result.files.some(f=>matches(f.file,target) && f.digest===actual));
 }
-function view(q) {
+// Older questions may mention a result only in prose. Never resolve a client-supplied path.
+function inside(root,file) {
+  const rel=path.relative(root,file);
+  return rel && !path.isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+path.sep);
+}
+function referenced(run,q) {
+  if (!run.project || q.gitJob) return [];
+  const root=path.join(run.project,'results');
+  const found=new Map();
+  const texts=[q.question,q.brief?.background,q.brief?.proposal,...parts(q).flatMap(p=>[p.content,...p.log.map(l=>l.text)])];
+  for(const text of texts) for(const [raw] of (text||'').matchAll(/(?:[A-Za-z]:[\\/]|\/)[^\r\n<>"|]*?\.(?:md|html?)(?=$|[\s。，、；）)」】])/gi)) {
+    if(found.size>=20 || found.has(raw) || !inside(root,raw) || /(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(raw)) continue;
+    try {
+      const real=fs.realpathSync(run.project);
+      const target=path.resolve(real,path.relative(run.project,raw));
+      if(!inside(path.join(real,'results'),target) || fs.realpathSync(target)!==target) continue;
+      const a=attachment(target);
+      if(a) found.set(raw,{...a,raw});
+    } catch { /* Keep missing files as plain text. */ }
+  }
+  return [...found.values()];
+}
+function view(q,run,previews,refsByVersion) {
+  const revision=version(q);
+  if(!refsByVersion.has(revision)) refsByVersion.set(revision,referenced(run,q));
   const kind = q.gitJob ? 'git' : q.kind || 'question';
-  const expose = a => ({ name:a.name, type:a.type });
-  return { number:q.number || 1, title:q.question, at:q.at, blocks:q.blocks, brief:displayBrief(q,kind), revision:version(q), kind, actions:actions[kind],
+  const expose = a => {
+    const file={name:a.name,type:a.type};
+    if(a.type==='text/html') {
+      let key;
+      for(const [id,entry] of previews) if(entry.revision===revision && entry.a.file===a.file) { key=id; break; }
+      key ??= randomBytes(20).toString('hex');
+      const relative=run.project && inside(run.project,a.file) ? path.relative(run.project,a.file) : a.name;
+      file.preview='/preview/'+key+'/'+relative.split(path.sep).map(encodeURIComponent).join('/');
+      previews.set(key,{a,revision:version(q),url:file.preview});
+    }
+    return file;
+  };
+  const rows=parts(q).map(row=>({...row,files:row.files.map(expose)}));
+  const common=q.attachment && expose(q.attachment);
+  const refs=refsByVersion.get(revision).map((a,nRef)=> {
+    const index=parts(q).findIndex(p=>p.files.some(f=>f.file===a.file));
+    if(q.attachment?.file===a.file) return {raw:a.raw,file:common,index:-1,n:0};
+    if(index>=0) {
+      const n=parts(q)[index].files.findIndex(f=>f.file===a.file);
+      return {raw:a.raw,file:rows[index].files[n],index,n};
+    }
+    return {raw:a.raw,file:expose(a),index:-2,n:nRef};
+  });
+  return { number:q.number || 1, title:q.question, at:q.at, blocks:q.blocks, brief:displayBrief(q,kind), execution:q.execution, revision:version(q), kind, actions:actions[kind],
     withdrawalRequest:q.withdrawalRequest, keepReason:q.keepReason,
-    attachment:q.attachment && expose(q.attachment), file:q.file && !q.attachment ? path.basename(q.file) : null,
-    items:parts(q).map(row => ({ ...row, files:row.files.map(expose) })) };
+    attachment:common, refs, file:q.file && !q.attachment ? path.basename(q.file) : null,
+    items:rows };
 }
 export async function startReviewServer(workflow, runId, epoch) {
   const token = randomBytes(24).toString('hex');
   const parser = fs.readFileSync(new URL('./vendor/marked/marked.min.js', import.meta.url),'utf8');
   const page = fs.readFileSync(new URL('./review.html', import.meta.url),'utf8').replace('/* MARKED */',()=>parser);
   let origin, host;
+  const previews=new Map(), refsByVersion=new Map();
   function current() {
     const run = workflow.run(runId);
     if (run.archived || run.movedTo || run.cancelled || run.enabled === false || coordinatorEpoch(run) !== epoch ||
@@ -78,10 +125,36 @@ export async function startReviewServer(workflow, runId, epoch) {
     try {
       if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== origin)) return json(403,{error:'來源不符'});
       if (req.method === 'GET' && /^\/(Q\d+)?$/.test(req.url)) return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(page);
+      // HTML gets a per-file URL, never the review bearer or same-origin script access.
+      const preview=/^\/preview\/([a-f0-9]{40})\/([^?]+)(?:\?.*)?$/.exec(req.url);
+      if(req.method==='GET' && preview) {
+        const entry=previews.get(preview[1]);
+        if(!entry) return json(403,{error:'預覽已失效'});
+        const run=current(), {a,revision,url}=entry;
+        if(!pendingQuestions(run).some(q=>version(q)===revision) || !currentFile(a))
+          return json(409,{error:'附件已變更，請重新整理'});
+        res.setHeader('Content-Security-Policy',"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src "+origin+"/preview/"+preview[1]+"/ data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+        if(req.url.split('?')[0]===url)
+          return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(fs.readFileSync(a.file));
+        const name=decodeURIComponent(preview[2]);
+        if(!run.project || !inside(run.project,a.file) || /[\\:\0]/.test(name) || !reviewType(name)?.startsWith('image/'))
+          return json(403,{error:'只提供預覽圖片'});
+        const root=fs.realpathSync(run.project);
+        const image=path.resolve(root,name);
+        if(!(inside(path.join(root,'public','assets'),image) ||
+             (inside(path.join(root,'results'),a.file) && inside(path.dirname(a.file),image))) ||
+             fs.realpathSync(image)!==image) return json(403,{error:'圖片不在預覽範圍'});
+        res.writeHead(200,{'Content-Type':reviewType(image)});
+        return fs.createReadStream(image).on('error',()=>res.destroy()).pipe(res);
+      }
       if (req.headers.authorization !== 'Bearer ' + token) return json(403,{error:'請使用看板提供的完整連結'});
       if (req.method === 'GET' && req.url === '/state') {
         const run = current();
-        const questions = pendingQuestions(run).map(view);
+        const pendingRows=pendingQuestions(run);
+        const active=new Set(pendingRows.map(version));
+        for(const [id,entry] of previews) if(!active.has(entry.revision)) previews.delete(id);
+        for(const key of refsByVersion.keys()) if(!active.has(key)) refsByVersion.delete(key);
+        const questions = pendingRows.map(q=>view(q,run,previews,refsByVersion));
         const pending = new Set(questions.map(q=>q.number));
         return json(200,{runId, questions,
           feedback:(run.feedback || []).filter(e=>pending.has(e.number)).map(({number,at,sentAt})=>({number,at,sentAt}))});
@@ -92,6 +165,7 @@ export async function startReviewServer(workflow, runId, epoch) {
         const q = pendingQuestions(run)
           .find(x=>(x.number||1)===Number(file[1]) && version(x)===file[2]);
         let a = q && (file[3] === '-1' ? q.attachment : parts(q)[Number(file[3])]?.files[Number(file[4])]);
+        if(q && file[3]==='-2') a=refsByVersion.get(version(q))?.[Number(file[4])];
         if (!a || !currentFile(a)) return json(409,{error:'附件已變更，請要求更新版本'});
         if (file[5]) {
           let name;
@@ -113,6 +187,7 @@ export async function startReviewServer(workflow, runId, epoch) {
             a={file:target,type:reviewType(target),size:fs.statSync(target).size};
           }
         }
+        if(a.type==='text/html') return json(403,{error:'請使用隔離預覽'});
         res.writeHead(200,{'Content-Type':a.type,'Content-Length':a.size});
         const stream = fs.createReadStream(a.file);
         res.on('close',()=>stream.destroy());

@@ -232,10 +232,22 @@ function compactGeometry(db) {
 // Built-in convention: git:<common dir> names the shared git metadata a commit or merge writes. It is canonicalised to
 // the real common dir so every spelling of one repository yields the same exclusive resource name.
 // 翰林學士 and its 待詔 skip plan and review, so what they may write is bounded here: a few named files, never a directory.
-function hanlinWrites(values, root) {
+function executionScope(data) {
+  const writes = safeRanges(data?.writes, 'writes'), acceptance = list(data.acceptance, 'acceptance');
+  if (!writes.length || writes.includes('*') || !acceptance.length) fail('執行授權需具體寫入範圍及驗收條件');
+  return { title:text(data.title, 'title'), requirement:text(data.requirement, 'requirement'), writes, acceptance };
+}
+
+function needsGrant(run, writes) {
+  return !subset(writes, ['results']) &&
+    [...pendingQuestions(run), ...run.answeredQuestions || [], ...run.reviewArchive || []].some(q => !q.gitJob);
+}
+
+function hanlinWrites(values, root, run) {
   const writes = values === undefined || values?.length === 0 ? [] : safeRanges(values, 'writes');
   if (writes.length > HANLIN_WRITE_LIMIT || writes.includes('*') || writes.some(x => fs.statSync(path.join(root, x), { throwIfNoEntry: false })?.isDirectory()))
     fail(`翰林學士一次最多改 ${HANLIN_WRITE_LIMIT} 個檔案，不接受目錄或 *；超出時回報太子改走完整流程`);
+  if (needsGrant(run, writes)) fail('審奏後新增專案修改請以授權工作交辦，不能改由翰林寫入');
   return writes;
 }
 function resourceList(values, label) {
@@ -1489,6 +1501,14 @@ export class Workflow {
         item.commitFiles = safeRanges(data.commitFiles, 'commitFiles');
         if (item.commitFiles.includes('*') || !subset(item.commitFiles, item.writes)) fail('commitFiles 須逐檔列出寫入範圍內的已授權路徑');
       }
+      if (data.authorization !== undefined || requireRoute && needsGrant(run, item.writes)) {
+        const grant = [...run.answeredQuestions || [], ...run.reviewArchive || []]
+          .find(q => 'Q' + q.number === data.authorization && q.execution && q.answer === '授權執行' && !q.withdrawnAt);
+        if (!grant || grant.usedBy || JSON.stringify(grant.execution) !== JSON.stringify(executionScope(item)) || item.commitFiles?.length)
+          fail('審奏後新增專案寫入需未使用且範圍相符的授權。以 kind=authorization 提供 execution 的 title、requirement、writes、acceptance，核准後 work add 帶 authorization=Q題號，提交另議');
+        grant.usedBy = id;
+        item.authorization = data.authorization;
+      }
       stageEvent('work-added', { work: id, role: actor.role });
       const entries = db.intake?.[runId];
       const source = route?.viaHanlin ? entries?.find(x => x.viaHanlin === route.viaHanlin)
@@ -1518,6 +1538,7 @@ export class Workflow {
       if (data.resources !== undefined) next.resources = resourceList(data.resources, 'resources');
       if (data.reads !== undefined) next.reads = safeRanges(data.reads, 'reads');
       if (data.extraReads !== undefined) next.extraReads = extraReadList(data.extraReads);
+      if (item.authorization && data.acceptance !== undefined) fail('不能更改已授權的驗收條件');
       if (data.acceptance !== undefined) { next.acceptance = list(data.acceptance, 'acceptance'); if (!next.acceptance.length) fail('工作必須有驗收條件'); }
       const same = (key, value) => key === 'extraReads' ? JSON.stringify(sortedExtra(item.extraReads)) === JSON.stringify(sortedExtra(value)) : JSON.stringify(sorted(item[key])) === JSON.stringify(sorted(value));
       for (const key of Object.keys(next)) if (same(key, next[key])) delete next[key];
@@ -1653,7 +1674,7 @@ export class Workflow {
       const phases = role === 'zhongshu' ? ['planning'] : role === 'menxia' ? ['plan-review', 'verification'] : role === 'shangshu' ? ['coordination'] : ['implementation', 'verification'];
       if (position === 'executor' && !phases.includes(phase)) fail('執行階段不屬於此角色');
       if (position === 'executor' && role === 'xingbu' && phase === 'verification' && item) verifyRoundsLeft(run, item);
-      const writes = position === 'executor' && role === 'hanlin' ? hanlinWrites(data.writes, run.project) : position === 'head' || verification || role === 'zhongshu' || role === 'shangshu' ? [] : safeRanges(data.writes || item.plan.writes, 'writes');
+      const writes = position === 'executor' && role === 'hanlin' ? hanlinWrites(data.writes, run.project, run) : position === 'head' || verification || role === 'zhongshu' || role === 'shangshu' ? [] : safeRanges(data.writes || item.plan.writes, 'writes');
       const reads = position === 'head' ? [] : safeRanges(data.reads || item?.plan?.reads || item?.reads || ['*'], 'reads');
       const extraReads = position === 'head' ? [] : data.extraReads === undefined ? item?.plan?.extraReads || item?.extraReads || [] : extraReadList(data.extraReads);
       // Resources are exclusive claims, so a delegation holds only the ones it names; omission no longer inherits the plan's.
@@ -1845,7 +1866,7 @@ export class Workflow {
       if (actor.role !== 'hanlin' || actor.position !== 'head') fail('只有翰林學士可以為自己的修改登記 writes');
       const op = Object.values(run.operations).findLast(x => x.memberId === actor.id && ['submitted', 'accepted', 'unknown'].includes(x.state));
       if (!op) fail('翰林學士目前沒有進行中的交辦');
-      const claims = { reads: [], extraReads: [], writes: hanlinWrites([...(op.writes || []), ...list(values, 'writes')], run.project), resources: [], root: run.project };
+      const claims = { reads: [], extraReads: [], writes: hanlinWrites([...(op.writes || []), ...list(values, 'writes')], run.project, run), resources: [], root: run.project };
       const shape = operationShape(claims);
       claim(db, { runId, position: 'head', phase: op.phase, ...claims, ...shape }, actor.id, evidence);
       Object.assign(op, { writes: claims.writes, root: op.root || run.project, ...shape });
@@ -2477,6 +2498,7 @@ export class Workflow {
       if (file && !fs.existsSync(file)) fail(`找不到方案檔：${file}`);
       for (const id of blocks) if (!run.items[id]) fail(`找不到工作項目 ${id}`);
       const result = enqueueQuestion(run, db, actor.id, text(question, 'text'), file, blocks);
+      if (spec?.kind === 'authorization') result.userQuestion.execution = executionScope(spec.execution);
       setupReview(result.userQuestion, spec);
       return result;
     });
@@ -2526,7 +2548,7 @@ export class Workflow {
     const body = 'Q' + event.number + ' 網頁回覆（' + (event.requestWithdrawal ? '要求撤回，尚未撤題' : event.complete ? '本題已回答' : '尚有未決項目') + '）\n' +
       event.lines.join('\n').slice(0, 900) + (event.requestWithdrawal
         ? '\n核對 remind list 後用 remind withdraw 指定題號與原因。若須保留，用 remind reply 搭配 spec.keepQuestion=true 說明。不可代答。'
-        : '\n請以 remind list 核對完整回覆。一般回覆、提問或修訂用 remind reply 回覆原題，不能當作同意或授權。');
+        : '\n請以 remind list 核對完整回覆。討論不代表授權。仍需決定時用 remind reply，改題帶 title 和完整 brief，補附件帶 files。若已有明確決定使整題失效，先用 remind withdraw 撤題並核對結果，不能只留言說不用回答。');
     if (!this.runtime.remind(runId, body, event.id, 'Edict 審查回覆')?.messageId) return false;
     this.mutate(runId, (current, actor) => {
       if (actor.id !== 'root' || coordinatorEpoch(current) !== epoch) fail('協調者已變更');
@@ -2552,6 +2574,8 @@ export class Workflow {
       }
       const q = rest[index];
       if (q.withdrawalRequest) fail('已要求撤回，等待太子處理');
+      if (q.execution) fail('請在審查頁確認執行範圍後授權');
+      if (['discussion','clarification'].includes(q.kind)) fail('本題僅供討論，請在審查頁回覆');
       if (q.parts?.some(row => row.waiting || row.decision)) fail('本題有待回覆、修訂或已決定的項目，請在審查頁逐項處理');
       return finishQuestion(run, db, actor, rest, index, userQuote, answer);
     });
@@ -2586,6 +2610,7 @@ export class Workflow {
       const answered = run.answeredQuestions || [];
       if (!answered.length) fail('這一組問題沒有可撤回的回答');
       const { answer, userQuote, answeredAt, ...question } = answered.at(-1);
+      if (question.usedBy) fail('已用於 ' + question.usedBy + '，請先核對該工作');
       question.revision = randomUUID();
       for (const row of question.parts || []) delete row.decision;
       if (question.gitJob) {

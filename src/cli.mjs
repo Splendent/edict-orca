@@ -93,7 +93,8 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict remind rest --run <RunID> --session <ID>                   使用者離開：太監不寄信（僅太子）
   edict remind back --run <RunID> --session <ID>                   使用者回來：恢復太監提醒
   edict remind ask --run <RunID> --text <單行問題> --spec-file <JSON檔> [--file <方案檔>] [--blocks <W-ID,...>] --session <ID>
-    spec.brief = {"background":"背景","proposal":"方案","options":[{"label":"甲選項","effect":"結果一"},{"label":"乙選項","effect":"結果二"}]}
+    spec.brief = {"background":"背景","proposal":"當前內容與影響"}，只有真正比較方案時才加 options（每項 label、effect）
+    kind 可用 clarification、discussion、report、proposal、question、artifact、authorization。授權另附 execution={title,requirement,writes,acceptance}。
   edict remind reply --run <RunID> --id Q1 --text <答覆> [--spec-file <JSON檔>] --session <ID>
   edict remind withdraw --run <RunID> --id Q1 --reason <原因> --session <ID>  撤回待答題目，保留工作，不代答
   edict remind web --run <RunID> --session <ID>                    取得本機審查連結（限本人）
