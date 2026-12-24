@@ -78,6 +78,42 @@ function askReview(w, id, title, file, blocks, spec={}) {
   return w.remindAsk(id,title,file,blocks,{brief:spec.kind ? {background:'研究結束',proposal:'檢查結論'} : brief,...spec});
 }
 
+test('Q80–83: discuss, revise and withdraw without granting project writes', t => {
+  const f=fixture(t), id='run-test';
+  f.root();
+  const work={title:'移除寶石',requirement:'調整提示',acceptance:['保留存檔'],writes:['src/game.js']};
+  const add=extra=>f.w.add(id,{...work,reason:'修改遊戲',...extra},{requireRoute:true});
+  const ask=kind=>f.w.remindAsk(id,'提示怎麼寫？',null,[],{kind,brief:{background:'舊存檔',proposal:'存檔不支援'},...(kind==='authorization'?{execution:work}:{})}).userQuestion;
+  const send=(action,text='')=>{
+    const run=f.w.run(id), {number,revision}=run.userQuestion;
+    return f.w.reviewFeedback(id,coordinatorEpoch(run),{number,revision,changes:[{index:0,action,text}]});
+  };
+  ask('discussion');
+  send('回覆','舊存檔呢？');
+  send('回覆','還要保留紀錄');
+  assert.throws(()=>send('回答','好'),/無效/);
+  f.w.reviewReply(id,'Q1','保留紀錄');
+  f.w.remindWithdraw(id,'Q1','已釐清');
+  assert.throws(()=>add(),/授權/);
+  ask('clarification');
+  f.w.reviewReply(id,'Q2','整理成單一方案',{kind:'proposal',brief:{background:'存檔',proposal:'保留舊檔'}});
+  send('要求修改','縮短文字');
+  f.w.reviewReply(id,'Q2','已縮短',{content:'存檔不支援'});
+  send('採用');
+  assert.throws(()=>add({authorization:'Q2'}),/授權/);
+  ask('authorization');
+  assert.throws(()=>f.w.remindAnswer(id,'A3: 授權執行'),/審查頁/);
+  assert.throws(()=>send('授權執行','但先不要改'),/附帶/);
+  assert.throws(()=>f.w.reviewReply(id,'Q3','擴大',{content:'改全部'}),/不可改寫/);
+  send('授權執行');
+  const authorization='Q3';
+  assert.throws(()=>add({authorization,writes:['src']}),/授權/);
+  assert.throws(()=>add({authorization,requirement:'刪除存檔'}),/授權/);
+  assert.equal(add({authorization}).authorization,authorization);
+  assert.throws(()=>add({authorization}),/授權/);
+  assert.throws(()=>f.w.remindReopen(id),/已用於/);
+});
+
 test('question format, revisions and stale answers', t => {
   const f=fixture(t), id='run-test';
   f.root();
@@ -122,6 +158,44 @@ test('free replies stay open until an explicit decision and cannot clear revisio
   f.w.reviewReply(id,'Q1','已更新',{brief:{...brief,proposal:'列出前後比較'}});
   send('回答','乙');
   assert.equal(current(),null);
+});
+
+test('review links result paths in prose and history, with isolated HTML assets', async t => {
+  const f=fixture(t), id='run-test';
+  f.root();
+  const dir=path.join(f.project,'results','漢 test'), assets=path.join(f.project,'public','assets');
+  fs.mkdirSync(dir,{recursive:true}); fs.mkdirSync(assets,{recursive:true});
+  const report=path.join(dir,'plan.md'), page=path.join(dir,'index.html'), other=path.join(f.project,'private.md');
+  fs.writeFileSync(report,'# plan'); fs.writeFileSync(other,'private');
+  fs.writeFileSync(page,'<img src="../../public/assets/test.png">');
+  fs.writeFileSync(path.join(assets,'test.png'),'image');
+  askReview(f.w,id,'審查',null,[],{brief:{...brief,proposal:'成品：\n'+page},items:[{title:'方案',content:'方案：'+report+'\n'+other}]});
+  f.w.reviewReply(id,'Q1','補上成品',{content:'詳見附件',files:[page]});
+  const run=f.w.run(id);
+  const close=await startReviewServer(f.w,id,coordinatorEpoch(run));
+  t.after(close);
+  const url=new URL(reviewUrl(id,f.w.session));
+  const headers={authorization:'Bearer '+url.hash.slice(1)};
+  const read=async()=> (await (await fetch(url.origin+'/state',{headers})).json()).questions[0];
+  const q=await read();
+  assert.equal(q.refs.length,2);
+  const md=q.refs.find(x=>x.raw===report), html=q.refs.find(x=>x.raw===page);
+  assert.ok(q.items[0].log.some(l=>l.text.includes(report)));
+  assert.equal(html.file.preview,q.items[0].files[0].preview);
+  assert.equal(html.index,0);
+  const link=url.origin+'/file/1/'+q.revision+'/-2/'+md.n;
+  assert.equal((await fetch(link)).status,403);
+  assert.equal(await (await fetch(link,{headers})).text(),'# plan');
+  const preview=new URL(html.file.preview,url);
+  const response=await fetch(preview);
+  assert.equal(response.status,200);
+  assert.match(response.headers.get('content-security-policy'),/sandbox allow-scripts;/);
+  assert.equal(await (await fetch(new URL('../../public/assets/test.png',preview))).text(),'image');
+  assert.equal((await fetch(new URL('../../private.md',preview))).status,403);
+  fs.appendFileSync(report,' updated');
+  assert.equal((await fetch(link,{headers})).status,409);
+  f.w.remindWithdraw(id,'Q1','已決定');
+  assert.equal((await fetch(preview)).status,409);
 });
 
 test('review web saves decisions, retries notice, validates files, origin and revision', async t => {
@@ -1672,6 +1746,7 @@ test('Git follow-up separates closure, question, dispatch and verified commit', 
   assert.deepEqual(q.gitJob.files.map(x => x.file), [file]);
   assert.throws(()=>f.w.reviewFeedback('run-test', null, {number:1,revision:q.at,changes:[{index:0,action:'甲',text:'先不要'}]}), /Git 決定/);
   assert.throws(() => f.w.remindAnswer('run-test', 'A1: 好'), /明確選擇/);
+  assert.throws(() => f.w.remindAnswer('run-test', 'A1: 甲\n但先不要提交'), /明確選擇/);
   f.w.remindAnswer('run-test', 'A1: 乙');
   assert.equal(f.w.show('run-test').items.length, 1);
   assert.equal(f.w.show('run-test').items[0].gitStatus, '僅留本機');
@@ -3121,6 +3196,27 @@ test('withdraw pending questions without answering, cancelling work or authorizi
   assert.throws(()=>f.w.remindAnswer(id,'A1: 甲'));
   assert.throws(()=>f.w.remindWithdraw(id,'Q1','again'));
   assert.equal(askReview(f.w, id,'Next').userQuestion.number,4);
+});
+
+test('a numbered answer preserves multiline notes without answering another question', t => {
+  const f = fixture(t), id = 'run-test';
+  f.root();
+  askReview(f.w, id, '第一題');
+  askReview(f.w, id, '第二題');
+  const before = f.w.run(id);
+  for (const invalid of ['A2:\n  ', 'A2: 乙\r\n1. 補充\r\na1：甲']) {
+    assert.throws(() => f.w.remindAnswer(id, invalid), /每則訊息只答一題/);
+  }
+  assert.deepEqual(f.w.run(id), before);
+  const answer = '乙\n1. OK\n2. 補測小螢幕\n3. 保留原本的按鈕';
+  const quote = 'A2: ' + answer;
+  const result = f.w.remindAnswer(id, quote);
+  assert.equal(result.answer, answer);
+  assert.equal(result.next.number, 1);
+  const run = f.w.run(id);
+  assert.equal(run.answeredQuestions[0].userQuote, quote);
+  assert.equal(run.history.at(-1).userQuote, quote);
+  assert.equal(f.w.remindAnswer(id, 'a1：\r\n甲\r\n\r\n  保留縮排').answer, '甲\r\n\r\n  保留縮排');
 });
 
 test('pending questions page by three and accept any number without renumbering', t => {

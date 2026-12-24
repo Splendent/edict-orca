@@ -17,7 +17,7 @@
 以下指令適用於 macOS 或 POSIX shell。Windows 完整安裝尚未驗收。已有 v1 工作紀錄請先看[版本相容性說明](docs/getting-started.md#從舊版開始使用-v2)。
 
 ```sh
-git clone --branch v0.4.0-beta.47 https://github.com/Splendent/edict-orca.git
+git clone --branch v0.4.0-beta.48 https://github.com/Splendent/edict-orca.git
 cd edict-orca
 node scripts/install-local.mjs --dry-run
 ```
@@ -52,10 +52,12 @@ node bin/edict.mjs --version
 
 ## 回答問題
 
-**每頁 3 題，任何一題都能先答。** 假設你想先決定 Q4，請單獨送出一行。
+**每頁 3 題，任何一題都能先答。** 回答 Q4 時可以換行補充，整段一起送出。
 
 ```text
 A4: 採用甲案
+1. 保留原本的按鈕。
+2. 補測窄螢幕。
 ```
 
 - **翻頁**　在對話輸入「上一頁」、「下一頁」或「第 2 頁」。Claude Code 可展開「問題」使用翻頁按鈕，或輸入 `/edict-status 2`。
