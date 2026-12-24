@@ -2542,13 +2542,13 @@ export class Workflow {
       if (!run.userQuestion) fail('沒有等待使用者回答的問題');
       const rest = [run.userQuestion, ...(run.laterQuestions || [])];
       const userQuote = text(quote, 'user-quote').trim();
-      const match = /^[Aa]([1-9]\d*)[:：]([^\r\n\u2028\u2029]+)$/u.exec(userQuote);
+      const match = /^[Aa]([1-9]\d*)[:：](.+)$/su.exec(userQuote);
       const answer = match?.[2].trim();
       const index = rest.findIndex(q => String(q.number || 1) === match?.[1]);
       if (!answer || index < 0 || /(?:^|[\s\p{P}])[Aa]\d+[:：]/u.test(answer)) {
         const first = run.userQuestion.number || 1;
         const hint = rest.length === 1 ? `目前等待 Q${first}` : '請指定一題尚未回答的題號';
-        fail(`${hint}，請單獨輸入一行，例如「A${first}: 答案」`);
+        fail(`${hint}，每則訊息只答一題，內容可換行，例如「A${first}: 答案」`);
       }
       const q = rest[index];
       if (q.withdrawalRequest) fail('已要求撤回，等待太子處理');

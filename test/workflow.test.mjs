@@ -1672,6 +1672,7 @@ test('Git follow-up separates closure, question, dispatch and verified commit', 
   assert.deepEqual(q.gitJob.files.map(x => x.file), [file]);
   assert.throws(()=>f.w.reviewFeedback('run-test', null, {number:1,revision:q.at,changes:[{index:0,action:'甲',text:'先不要'}]}), /Git 決定/);
   assert.throws(() => f.w.remindAnswer('run-test', 'A1: 好'), /明確選擇/);
+  assert.throws(() => f.w.remindAnswer('run-test', 'A1: 甲\n但先不要提交'), /明確選擇/);
   f.w.remindAnswer('run-test', 'A1: 乙');
   assert.equal(f.w.show('run-test').items.length, 1);
   assert.equal(f.w.show('run-test').items[0].gitStatus, '僅留本機');
@@ -3121,6 +3122,27 @@ test('withdraw pending questions without answering, cancelling work or authorizi
   assert.throws(()=>f.w.remindAnswer(id,'A1: 甲'));
   assert.throws(()=>f.w.remindWithdraw(id,'Q1','again'));
   assert.equal(askReview(f.w, id,'Next').userQuestion.number,4);
+});
+
+test('a numbered answer preserves multiline notes without answering another question', t => {
+  const f = fixture(t), id = 'run-test';
+  f.root();
+  askReview(f.w, id, '第一題');
+  askReview(f.w, id, '第二題');
+  const before = f.w.run(id);
+  for (const invalid of ['A2:\n  ', 'A2: 乙\r\n1. 補充\r\na1：甲']) {
+    assert.throws(() => f.w.remindAnswer(id, invalid), /每則訊息只答一題/);
+  }
+  assert.deepEqual(f.w.run(id), before);
+  const answer = '乙\n1. OK\n2. 補測小螢幕\n3. 保留原本的按鈕';
+  const quote = 'A2: ' + answer;
+  const result = f.w.remindAnswer(id, quote);
+  assert.equal(result.answer, answer);
+  assert.equal(result.next.number, 1);
+  const run = f.w.run(id);
+  assert.equal(run.answeredQuestions[0].userQuote, quote);
+  assert.equal(run.history.at(-1).userQuote, quote);
+  assert.equal(f.w.remindAnswer(id, 'a1：\r\n甲\r\n\r\n  保留縮排').answer, '甲\r\n\r\n  保留縮排');
 });
 
 test('pending questions page by three and accept any number without renumbering', t => {
