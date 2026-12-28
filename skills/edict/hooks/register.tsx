@@ -1,4 +1,4 @@
-import { toolResult, withoutWake, wakeContext } from './output.js'
+import { toolResult, withoutWake, wakeContext, intakeContext } from './output.js'
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -110,7 +110,7 @@ async function userSpoke($: EngineInterface, text: string): Promise<{ toasts: st
   const now = !text.trim()
     ? JSON.parse(await edict($, ['remind', 'list', ...run]))
     : JSON.parse(await edict($, ['remind', 'receive', ...run], text))
-  if (now?.id && !answer) said.notes.push(`[edict] 已收件 ${now.id}，共 ${now.pending} 則待核對。部分處理用 remind link，整則都有去向才用 remind resolve。以 remind requests 查漏。`)
+  if (now?.id && !answer) said.notes.push(intakeContext(now, text))
   if (now.resting && JSON.parse(await edict($, ['remind', 'back', ...run])).released) {
     said.toasts.push('已解除 Edict 休息模式')
     said.notes.push(`[edict] 使用者傳了訊息，已自動執行 edict remind back（Run ${state.runId}）：休息模式已解除，不必再執行。回覆第一行寫「已解除休息模式，太監恢復提醒」，再處理這則訊息。`)
@@ -208,7 +208,7 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     await $.tool.register({
       name: 'coordinate',
-      description: 'Edict 太子專用。action 使用 Edict 子命令如 team ensure、team send、work add、work show、board、sync、control pause、off。target 是角色或成員，options 是不含 -- 的參數，spec 是原 JSON 物件。自動帶 session 和 run。inbox 收信，reply 回覆，長結果用 action=result、target=結果編號，options.field 指定欄位、page 指定頁碼。guide 讀 Edict 指引。',
+      description: 'Edict 太子專用。action 使用 Edict 子命令如 team ensure、team send、work check（新增寫入前查授權）、work add、work show、board、sync、control pause、off。target 是角色或成員，options 是不含 -- 的參數，spec 是原 JSON 物件。自動帶 session 和 run。inbox 收信，reply 回覆，長結果用 action=result、target=結果編號，options.field 指定欄位、page 指定頁碼。guide 讀 Edict 指引。',
       inputSchema: { type: 'object', properties: { action: { type: 'string' }, target: { type: 'string' },
         options: { type: 'object' }, spec: { type: 'object' } }, required: ['action'], additionalProperties: false },
     })

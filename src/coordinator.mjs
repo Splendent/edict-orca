@@ -21,7 +21,7 @@ const actions = new Set([
   'remind requests', 'remind link', 'remind resolve',
   'help', 'context', 'board', 'status', 'off', 'update', 'config', 'config set', 'limits',
   'run open', 'run carry', 'run objective', 'team ensure', 'team send', 'team forward',
-  'team dismiss', 'team swap', 'team replace', 'work add', 'work amend', 'work show',
+  'team dismiss', 'team swap', 'team replace', 'work check', 'work add', 'work amend', 'work show',
   'sync', 'revive', 'recover', 'stalls', 'queue list', 'queue cancel', 'queue start',
   'control pause', 'control resume', 'control cancel', 'control restart', 'handoff export', 'handoff cancel',
   'remind ask', 'remind reply', 'remind answer', 'remind reopen', 'remind withdraw', 'remind list', 'remind add', 'remind remove',
@@ -77,7 +77,7 @@ function invoke(session, request, runtime, execute, run) {
     else if (typeof value === 'string') args.push('--' + key + '=' + value);
     else throw new Error('參數需為字串或 true');
   }
-  if (withSpec.has(action) || (spec && ['remind ask', 'remind reply', 'remind link', 'remind resolve'].includes(action))) {
+  if (withSpec.has(action) || (spec && ['work check', 'remind ask', 'remind reply', 'remind link', 'remind resolve'].includes(action))) {
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('請提供 spec 物件');
     args.push('--spec-file', '-');
   }

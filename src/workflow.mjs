@@ -124,7 +124,7 @@ function verifyMedia(run, db, q, spec) {
       fail('請先用 inspect 搭配 options.file 逐一查看本版媒體，再附 spec.basis.sources、assumptions 與 comparison：'+a.name);
     return receipt.digest;
   });
-  const basis = workBasis(db.intake?.[run.id],spec?.basis);
+  const basis = workBasis(db,run.id,spec?.basis);
   if (!basis.sources.length) fail('媒體送審需指定原始交辦 R 編號');
   q.mediaReview = {...basis, comparison:text(spec.basis.comparison,'basis.comparison（來源比對或不適用原因）'),receipts};
 }
@@ -135,10 +135,14 @@ function mediaBytes(file) {
 }
 function mediaDigest(file) { return createHash('sha256').update(mediaBytes(file)).digest('hex'); }
 
-function workBasis(entries, basis, previous = []) {
+function workBasis(db, runId, basis, previous = []) {
+  const entries = db.intake?.[runId];
+  // Archived text is evidence only. Authorization still uses pending instructions or a grant.
+  const archive = db.resolvedIntake?.[runId];
   if (!Array.isArray(basis?.sources)) fail('請用 basis.sources 列出原始交辦 R 編號，basis.assumptions 列出團隊假設，無假設填 []');
   const sources = list(basis.sources, 'basis.sources').map(id => {
-    const source = entries?.find(x => x.id === id && !x.viaHanlin) ?? previous.find(x => x.id === id);
+    const source = entries?.find(x => x.id === id && !x.viaHanlin) ?? previous.find(x => x.id === id)
+      ?? (archive && Object.hasOwn(archive,id) ? archive[id] : undefined);
     if (!source || source.text === '<REDACTED>' || source.text.endsWith('…（已截短）')) fail('找不到完整交辦原文 ' + id);
     return {id, text:source.text};
   });
@@ -307,6 +311,17 @@ export function unusedGrants(run) {
   return [...run.answeredQuestions || [], ...run.reviewArchive || []]
     .filter(unusedGrant)
     .map(({number, execution}) => ({ authorization:'Q' + number, ...execution }));
+}
+
+function grantIndex(run, writes, page = 1) {
+  const rows = [];
+  for (const q of [...pendingQuestions(run), ...run.answeredQuestions || [], ...run.reviewArchive || []]) {
+    if (!q.execution || q.withdrawnAt || q.usedBy || (q.answer && !unusedGrant(q))) continue;
+    const scope = q.execution;
+    if (writes.length && !subset(writes, scope.writes)) continue;
+    rows.push({id:'Q'+q.number, state:unusedGrant(q) ? 'approved' : 'pending', title:scope.title.slice(0,64)});
+  }
+  return {total:rows.length, page, grants:rows.slice((page-1)*6,page*6)};
 }
 
 function needsGrant(run, writes) {
@@ -1544,11 +1559,16 @@ function recordIntake(db, runId, prompt, source = {}) {
   const body = prompt.trim().replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
   const sensitive = /-----BEGIN [^\n]*PRIVATE KEY|(?:password|passwd|token|api[_-]?key|secret|密碼|金鑰|authorization)["']?\s*[:=：]|\b(?:sk-|ghp_|github_pat_|Bearer\s+)\S{8,}|\w{1,20}:\/\/[^/\s]+:[^/\s]+@/i.test(body);
   const excerpt = sensitive ? '<REDACTED>' : body.length > 8000 ? body.slice(0, 8000) + '…（已截短）' : body;
+  // A question with an introductory source qualifier has one answer.
   const parts = requestParts(excerpt);
+  if (parts.length === 2 && /^(?:即使是|就算是|按照|根據|依照|就)[^，。；？！?!\n]+(?:摘要|原文|報告|紀錄|記錄|說法|資料|文件)，[^，。；？！?!\n]+[?？]$/.test(excerpt) &&
+      !parts.some(p => clauseScope(p.text))) parts.splice(0, 2, {text:excerpt});
   const beforeReview = !source.answerTo && !source.viaHanlin && excerpt === body &&
     (!needsGrant(db.runs[runId], ['*']) || parts.some(p => directInstruction(p.text)));
   entries.push({ id, at: new Date().toISOString(), text: excerpt, links: [], parts, beforeReview, ...source });
-  return { id, pending: entries.length };
+  const run = db.runs[runId];
+  return { id, pending: entries.length, partCount: parts.length,
+    ...(needsGrant(run,['*']) && !beforeReview && {review:grantIndex(run,[])}) };
 }
 
 const replacementNotice = Symbol('replacementNotice');
@@ -1755,11 +1775,37 @@ export class Workflow {
   // requireRoute: the root's CLI path must name why the item takes the full flow, so an errand is not sent down it by
   // habit: its own one-sentence reason, the root's earlier send to 翰林學士 that came back (viaHanlin, its messageId), or
   // the user's own words asking for it.
+  checkWork(runId, work, spec = {}, page = 1) {
+    const db = readDb(), run = getRun(db, this.session, runId);
+    if (memberFor(run, this.runtime.identity(runId)).id !== 'root') fail('只有太子可以核對授權');
+    const item = work ? itemFor(run,work) : null;
+    const writes = safeRanges(spec.writes ?? [], 'writes');
+    const index = grantIndex(run,writes,page);
+    const result = { ...index, projectReview:needsGrant(run, writes.length ? writes : ['*']),
+      ...(item && {work, outsideWrites:writes.filter(file=>!subset([file],item.writes))}),
+      next:'清單只比對寫入路徑。用 spec.authorization 查單題，核對需求和驗收。待答勿重送，已授權可用 work add 帶 authorization 沿用原內容。' };
+    if (spec.authorization !== undefined) {
+      const q = [...pendingQuestions(run), ...run.answeredQuestions || [], ...run.reviewArchive || []]
+        .find(q=>'Q'+q.number===spec.authorization && q.execution);
+      if (!q) fail('找不到執行授權題');
+      const newer = (db.intake?.[runId] || []).find(x=>!x.viaHanlin && Number(x.id.slice(1)) > (q.grantSequence ?? 0));
+      result.selected = {id:spec.authorization, state:q.withdrawnAt?'withdrawn':q.usedBy?'used':unusedGrant(q)?'approved':q.answer?'declined':'pending',
+        usedBy:q.usedBy, checkFirst:newer?.id, outsideWrites:writes.filter(file=>!subset([file],q.execution.writes)), execution:q.execution};
+    }
+    return result;
+  }
   add(runId, data, { requireRoute = false } = {}) {
     return this.mutate(runId, (run, actor, db) => {
       // Only the root sets requirements and their acceptance; 中書 splits work inside a plan's 分工表, never into new items.
       if (actor.role !== 'taizi') fail('只有原對話（太子）可以建立工作項目；中書在方案的分工表內拆分子工作，需要獨立項目時以原生 ask 請 root 建立');
       isHead(actor); controlAllowed(run);
+      const grant = data.authorization && [...run.answeredQuestions || [], ...run.reviewArchive || []]
+        .find(q => 'Q' + q.number === data.authorization && q.execution && q.answer === '授權執行' && !q.withdrawnAt);
+      if (data.authorization !== undefined && !grant) fail('無有效授權。先用 work check 核對題號與狀態。');
+      if (grant) {
+        if (grant.usedBy) fail(grant.usedBy + ' 已使用此授權，勿重複建單');
+        data = { ...structuredClone(grant.execution), reason:'依 ' + data.authorization + ' 授權執行', ...data };
+      }
       const id = data.id || nextWorkId(run);
       if (workIdTaken(run, id)) fail('工作項目已存在或等待搬入，不重建');
       let route = null;
@@ -1822,10 +1868,7 @@ export class Workflow {
         }
         else route.directPart = number;
       } else if (data.authorization !== undefined || requireRoute && needsGrant(run, item.writes)) {
-        const grant = [...run.answeredQuestions || [], ...run.reviewArchive || []]
-          .find(q => 'Q' + q.number === data.authorization && q.execution && q.answer === '授權執行' && !q.withdrawnAt);
-        if (!grant) fail('審奏後新增專案寫入需有效授權。核對授權題號與狀態，work add 帶 authorization=Q題號。');
-        if (grant.usedBy) fail(grant.usedBy + ' 已使用此授權，勿重複建單');
+        if (!grant) fail('審奏後新增專案寫入需有效授權。先用 work check 查待答及可用授權，勿重複出題。');
         const scope = executionScope(item);
         const changed = Object.keys(scope).filter(k => JSON.stringify(grant.execution[k]) !== JSON.stringify(scope[k]));
         if (changed.length) fail(data.authorization + ' 授權範圍不符，請核對 ' + changed.join('、'));
@@ -1836,10 +1879,10 @@ export class Workflow {
       }
       // Keep authoritative direct instructions and grants even when callers supply extra context.
       if (route?.intake || route?.directPart) {
-        item.basis=workBasis(entries,{sources:[source.id],assumptions:[]});
+        item.basis=workBasis(db,runId,{sources:[source.id],assumptions:[]});
       }
       if (data.basis !== undefined || (requireRoute && !item.basis && entries?.some(x=>!x.viaHanlin))) {
-        const extra=workBasis(entries,data.basis);
+        const extra=workBasis(db,runId,data.basis);
         for(const original of item.basis?.sources || []) {
           if(!extra.sources.some(x=>x.id===original.id)) extra.sources.unshift(original);
         }
@@ -1887,7 +1930,7 @@ export class Workflow {
         if (item.gitJob || item.authorization || item.route?.directPart || item.route?.intake || item.commitFiles?.length ||
             !subset(item.writes, ['results'])) fail('僅限未授權實作的研究工作可修訂需求原文及依據');
         if (!data.basis) fail("修訂研究需求須附 basis.sources 原始交辦及 basis.assumptions 團隊假設");
-        const basis = workBasis(db.intake?.[runId], data.basis, item.basis?.sources);
+        const basis = workBasis(db,runId, data.basis, item.basis?.sources);
         if (JSON.stringify(item.basis) !== JSON.stringify(basis)) next.basis = basis;
         if (data.requirement !== undefined && item.requirement !== data.requirement) next.requirement = text(data.requirement, 'requirement');
       }
@@ -2952,9 +2995,16 @@ export class Workflow {
       if (finish && !reason?.trim()) fail('請用 --reason 說明整則訊息的處理結果');
       const questions = [run.userQuestion, ...(run.laterQuestions || []), ...(run.answeredQuestions || []), ...(run.reviewArchive || [])];
       if (!Array.isArray(coverage)) fail('coverage 需為逐項核對清單');
-      for (const {part, link, result} of coverage) {
+      const pendingParts = () => (entry.parts || []).flatMap((p,i) => p.outcome ? [] : [i+1]);
+      const hint = () => {
+        const pending = pendingParts();
+        if (!pending.length) return '無待核對項目，省略 coverage';
+        return '待核對 ' + pending.slice(0,10).join('、') + '。spec.coverage 每項填 {"part":' + pending[0] + ',"result":"實際處理結果"} 或用 link 指定單一工作或題號。部分處理用 remind link';
+      };
+      for (const rowSpec of coverage) {
+        const {part, link, result} = rowSpec || {};
         const row = entry.parts?.[part - 1];
-        if (!Number.isInteger(part) || !row || row.outcome) fail('核對項次無效或已處理');
+        if (!Number.isInteger(part) || !row || row.outcome) fail('核對項次無效或已處理。' + hint());
         if (link) {
           links = [...links, text(link, 'link')];
           row.outcome = { link };
@@ -2966,7 +3016,7 @@ export class Workflow {
       entry.links = [...new Set([...entry.links, ...links])];
       if (finish) {
         if (entry.parts?.length > 1 && entry.parts.some(p => !p.outcome))
-          fail('仍有未核對項目。請用 remind requests 查看原文，部分結果用 remind link 搭配 spec.coverage');
+          fail('仍有未核對項目。' + hint());
         const check = priorPermissions(db,run,entry);
         if (![keep,supersede].every(Array.isArray) || [...keep,...supersede].some(ref => !check.includes(ref)) ||
             supersede.some(ref => keep.includes(ref) || !entries.some(x => x.id === ref)))
