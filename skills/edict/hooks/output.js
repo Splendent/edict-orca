@@ -1,5 +1,13 @@
 // Both hosts receive Orca wake lines as prompts. Keep mixed human text intact.
 export const withoutWake = text => text.replace(/^[ \t]*You have \d+ (?:new )?orchestration messages?[.!]?(?: Run \x60?orca orchestration check(?: --run [\w-]+)?(?: --terminal [\w-]+)?\x60?\.?)?[ \t]*(?:\r?\n|$)/gm, '')
+export function intakeContext({ id, pending, partCount, review }, prompt) {
+  const check = /原版|原文|來源|根據|報告|摘要|推測|查證|有寫|有說|誰說|設計依據|source|evidence/i.test(prompt)
+    ? '先讀所指原文，引用支持說法的短句。分清原始事實、團隊建議與推測。查不到就明說，摘要不能證明原版內容。' : ''
+  const parts = partCount > 1 ? '共 ' + partCount + ' 項，spec.coverage 逐項用 {part:1,link:"W-編號"} 或 {part:1,result:"處理結果"}。' : ''
+  const grants = review ? '新增專案寫入前先 work check 查範圍。待答勿重送，核准後 work add 只填 authorization 即沿用原案。' +
+    review.grants.map(g => g.id + (g.state === 'approved' ? '已授權' : '待答')).join('、') : ''
+  return '[edict] 已收件 ' + id + '，共 ' + pending + ' 則待核對。' + check + grants + '派工前先用 remind requests 核對原話與 check。' + parts + '部分用 remind link，全數處理才用 remind resolve，仍有效的編號填 spec.keep。'
+}
 export const wakeContext = '[Edict 內部通知] 直接用 inbox 一次收齊並處理，不要先報進度。空信箱、就位、轉交、等待及例行審核直接結束，不回覆使用者。只有新成果、確實卡住或須本人決定才合併回報一次。使用者的原話與停止要求優先。'
 
 // Keep large tool results in the calling process. Reading a page never repeats a command.

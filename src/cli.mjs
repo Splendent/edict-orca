@@ -68,6 +68,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict team ensure hanlin --new --run <RunID> --spec-file <JSON|-> --session <ID>   （另開一位翰林學士處理不相關的事，同時最多 4 位）
 
 頭領與執行代理的工作操作：
+  edict work check --run <RunID> [--work <W-ID>] [--spec-file <JSON|->] [--page <頁碼>] --session <ID>
   edict work add --run <RunID> --spec-file <JSON|-> --session <ID>
   edict work amend --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
     （僅原協調者；JSON 為 {generation, resources?, reads?, extraReads?, acceptance?, userQuote?, reason}：resources 整份取代，
@@ -262,7 +263,7 @@ export async function main(argv) {
     'dispatch-ready': ['session','plan-file','concurrency','dry-run'],
     update: ['session'],
     run: ['session', 'objective', 'run', 'user-quote', 'carry'],
-    work: ['session', 'run', 'work', 'spec-file', 'operation', 'full'],
+    work: ['session', 'run', 'work', 'spec-file', 'operation', 'full', 'page'],
     team: ['session', 'run', 'work', 'spec-file', 'note', 'heads', 'agent', 'model', 'effort', 'clear-model', 'clear-effort', 'now', 'force', 'cancel'],
     delegate: ['session', 'run', 'work', 'spec-file'],
     claim: ['session', 'run', 'writes'],
@@ -481,6 +482,7 @@ async function executeCommand(options, command, sub, role) {
       print(options.work !== undefined || options.full === true ? view : runIndex(view), options.full === true);
       return 0;
     }
+    if (sub === 'check') { print(workflow.checkWork(options.run, options.work, options['spec-file'] ? input() : {}, page)); return 0; }
     if (sub === 'add') { print(workflow.add(options.run, input(), { requireRoute: true })); return 0; }
     if (sub === 'plan') {
       if (!options.work) throw new Error('必須指定 --work');
@@ -494,7 +496,7 @@ async function executeCommand(options, command, sub, role) {
       if (!options.operation) throw new Error('必須指定 --operation');
       print(workflow.result(options.run, options.operation, input())); return 0;
     }
-    throw new Error('work 支援 add、amend、plan、result、show');
+    throw new Error('work 支援 check、add、amend、plan、result、show');
   }
   if (command === 'team') {
     if (sub === 'send') { const data=input(); print(workflow.message(options.run, role, options.work, data.body, undefined, data.generation, data.kind || 'handoff')); return 0; }

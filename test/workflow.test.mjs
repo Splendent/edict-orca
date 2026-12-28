@@ -177,6 +177,43 @@ test('board and watchdog follow the owner of the next reply',t=>{
   assert.equal(check(),false);
 });
 
+test('archived clarification supports a new grant but never authorizes writes', t => {
+  const f=fixture(t), id='run-test', w=f.w;
+  f.root();
+  const quote='定期在腳下施放，不跟著使用者移動';
+  const receipt=w.receive(id,quote);
+  const row=w.requests(id,receipt.id).rows[0];
+  w.routeRequest(id,receipt.id,['W-001'],'核對原話',true,row.parts.map((_,i)=>({part:i+1,link:'W-001'})),row.check);
+  const work={title:'調整落點',requirement:quote,writes:['src/preview.js'],acceptance:['移動後留在原地']};
+  const add=(sources,authorization)=>w.add(id,{...work,userQuote:quote,basis:{sources,assumptions:[]},authorization},{requireRoute:true});
+  const q=w.remindAsk(id,'套用這次修改？',null,[],{kind:'authorization',brief:{background:'原本落在敵人腳下',proposal:quote},execution:work}).userQuestion;
+  const query={writes:['src/preview.js'],authorization:'Q'+q.number};
+  const before=w.checkWork(id,'W-001',query);
+  assert.equal(before.selected.state,'pending');
+  assert.equal(before.grants[0].state,'pending');
+  assert.equal(w.checkWork(id,null,{writes:['src/other.js']}).total,0);
+  assert.throws(()=>add([receipt.id]),/授權/);
+  w.reviewFeedback(id,coordinatorEpoch(w.run(id)),{number:q.number,revision:q.revision,changes:[{index:0,action:'授權執行',text:''}]});
+  const grant='Q'+q.number;
+  assert.throws(()=>add(['R99999'],grant),/找不到完整交辦原文/);
+  assert.equal(w.checkWork(id,null,query).selected.state,'approved');
+  const later=w.receive(id,'落點是哪裡？');
+  assert.equal(later.review.grants[0].id,grant);
+  assert.equal(later.review.grants[0].state,'approved');
+  assert.equal(w.checkWork(id,null,query).selected.checkFirst,later.id);
+  assert.throws(()=>w.add(id,{authorization:grant},{requireRoute:true}),/核對後續交辦/);
+  w.routeRequest(id,later.id,[],'已確認原範圍',true,[],w.requests(id,later.id).rows[0].check);
+  assert.throws(()=>w.add(id,{authorization:grant,writes:['src/other.js']},{requireRoute:true}),/授權範圍不符/);
+  const item=w.add(id,{authorization:grant,basis:{sources:[receipt.id],assumptions:[]}},{requireRoute:true});
+  assert.equal(item.requirement,quote);
+  assert.deepEqual(item.writes,work.writes);
+  assert.equal(w.checkWork(id,null,query).selected.usedBy,item.id);
+  assert.equal(w.checkWork(id).total,0);
+  assert.deepEqual(item.basis.sources,[{id:receipt.id,text:quote}]);
+  assert.equal(item.basis.grant.id,grant);
+  assert.throws(()=>add([receipt.id],grant),/已使用此授權/);
+});
+
 test('Q80–83: discuss, revise and withdraw without granting project writes', t => {
   const f=fixture(t), id='run-test';
   f.root();
@@ -522,6 +559,9 @@ test('intake works through Codex stdin and Claude CLI with a simulated Orca owne
   assert.match(send('You have 2 new orchestration messages.\nfirst').hookSpecificOutput.additionalContext, /已收件 R/);
   const cli = ['skills/edict/scripts/edict.mjs', 'remind'];
   const run = ['--session', 'codex:workflow', '--run', 'run-test'];
+  const check=invoke(['skills/edict/scripts/edict.mjs','work','check',...run,'--page','1','--work','W-001','--spec-file','-'],JSON.stringify({writes:['outside/preview.js']}));
+  assert.equal(check.work,'W-001');
+  assert.deepEqual(check.outsideWrites,['outside/preview.js']);
   const received = invoke([...cli, 'receive', ...run], '', { EDICT_INCOMING_TEXT: 'second' });
   assert.equal(received.pending, 2);
   assert.deepEqual(invoke([...cli, 'requests', ...run]).rows.map(r => r.text), ['first', 'second']);
@@ -533,6 +573,24 @@ test('intake works through Codex stdin and Claude CLI with a simulated Orca owne
   assert.equal(row.parts[0].outcome.link,'W-001');
   assert.equal(row.parts.filter(p=>!p.outcome).length,2);
   assert.equal(invoke([...cli,'resolve',...args,'--reason','all tracked'],JSON.stringify({keep:['W-001'],coverage:[{part:2,link:'W-001'},{part:3,result:'verified'}]})).pending,1);
+});
+
+test('a source follow-up stays whole and malformed coverage identifies pending parts', async t => {
+  const f=fixture(t), run='run-test';
+  f.root();
+  const question='即使是中書的摘要，他有寫成那樣嗎?';
+  const {intakeContext}=await import('../skills/edict/hooks/output.js');
+  const receipt=f.w.receive(run,question);
+  assert.match(intakeContext(receipt,question),/先讀所指原文/);
+  const {id}=receipt;
+  const row=f.w.requests(run,id).rows[0];
+  assert.deepEqual(row.parts,[{text:question}]);
+  assert.equal(f.w.routeRequest(run,id,[],'已核對原文',true,[],row.check).pending,0);
+  const multi=f.w.receive(run,'更新文件，補測試');
+  assert.match(intakeContext(multi,'更新文件，補測試'),/派工前.*共 2 項.*part:1,link/);
+  assert.throws(()=>f.w.routeRequest(run,multi.id,[],'已答',true),/待核對 1、2.*"part":1/);
+  f.w.routeRequest(run,multi.id,[],'',false,[{part:1,result:'完成文件'}]);
+  assert.throws(()=>f.w.routeRequest(run,multi.id,[],'已答',true,[{item:2}]),/待核對 2.*"part":2/);
 });
 
 test('intake masks credentials and paginates without deduplicating repeated instructions', t => {

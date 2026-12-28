@@ -1,4 +1,4 @@
-import { toolResult, withoutWake, wakeContext } from '../skills/edict/hooks/output.js';
+import { toolResult, withoutWake, wakeContext, intakeContext } from '../skills/edict/hooks/output.js';
 import fs from 'node:fs';
 import { createInterface } from 'node:readline';
 import { access, coordinateResponse } from '../src/coordinator.mjs';
@@ -7,7 +7,7 @@ import { Workflow } from '../src/workflow.mjs';
 
 const tool = {
   name: 'coordinate',
-  description: 'Edict 太子協調工具。session 填 init/交棒的 Edict ID。action 填 Edict 子命令，例如 team send、team ensure、work add、work show、board、sync、control pause、off。target 填成員或角色，options 放不含 -- 的參數，spec 放 JSON 物件。inbox 收信，reply 回覆，長結果用 action=result、target=結果編號，options.field 指定欄位、page 指定頁碼。guide 讀指引。',
+  description: 'Edict 太子協調工具。session 填 init/交棒的 Edict ID。action 填 Edict 子命令，例如 team send、team ensure、work check（新增寫入前查授權）、work add、work show、board、sync、control pause、off。target 填成員或角色，options 放不含 -- 的參數，spec 放 JSON 物件。inbox 收信，reply 回覆，長結果用 action=result、target=結果編號，options.field 指定欄位、page 指定頁碼。guide 讀指引。',
   inputSchema: { type: 'object', required: ['session', 'action'], additionalProperties: false, properties: {
     session: { type: 'string' }, action: { type: 'string' }, target: { type: 'string' },
     options: { type: 'object' }, spec: { type: 'object' },
@@ -64,7 +64,7 @@ if (process.argv[2] === 'receive') {
       if (role === 'owner' && run) {
         const receipt = prompt.trim() && new Workflow(session).receive(run, prompt);
         console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit',
-          additionalContext: !receipt ? wakeContext : `[edict] 已收件 ${receipt.id}，共 ${receipt.pending} 則待核對。部分處理用 remind link，整則都有去向才用 remind resolve。以 remind requests 查漏。` } }));
+          additionalContext: !receipt ? wakeContext : intakeContext(receipt, prompt) } }));
       }
     }
   } catch (error) {
