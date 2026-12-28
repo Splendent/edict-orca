@@ -223,9 +223,9 @@ export class NativeRuntime {
   // worker is live, and no update, selection or approval prompt is visible. The prompt text is never sent again.
   submitDraft(runId, dispatchId, expectedDraft) {
     const now = this.stallEvidence(runId, dispatchId);
-    if (now.liveness !== 'live') throw new Error(`送出前 liveness=${now.liveness}；未送出`);
-    if (now.draft !== expectedDraft) throw new Error('送出前輸入框內容已改變；未送出');
-    if (now.updatePrompt || now.menu || now.agentWait) throw new Error('送出前畫面有更新、選單或待人工回應的提示；未送出');
+    if (now.liveness !== 'live') throw Object.assign(new Error(`送出前 liveness=${now.liveness}；未送出`), {code:'EDICT_DRAFT_NOT_SENT'});
+    if (now.draft !== expectedDraft) throw Object.assign(new Error('送出前輸入框內容已改變；未送出'), {code:'EDICT_DRAFT_NOT_SENT'});
+    if (now.updatePrompt || now.menu || now.agentWait) throw Object.assign(new Error('送出前畫面有更新、選單或待人工回應的提示；未送出'), {code:'EDICT_DRAFT_NOT_SENT'});
     this.call(['terminal', 'send', '--terminal', now.handle, '--text', '\r']);
     return { sent: true, handle: now.handle };
   }

@@ -9,7 +9,7 @@ import { configure } from './configure.mjs';
 import { dispatchArgs, taskArgs, continueArgs, orcaCommand, runOrca, printResult } from './orca.mjs';
 import { ROOT, home, atomicJSON, activate, bindCodexThread, context, deactivate, readSession, requireActive, sessionId, writeSession, recordDispatch, recordTask, recordContinuation, taskBinding, saveDispatchReceipt } from './session.mjs';
 import { updateInstallation } from './update.mjs';
-import { Workflow, handoffFrozen, coordinatorEpoch, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
+import { Workflow, pendingRework, unusedGrants, handoffFrozen, coordinatorEpoch, assertWorkflowOwner, setWorkflowEnabled, workflowStatus, workflowBoard, capacityLimits, setExecutorLimit } from './workflow.mjs';
 import { renderBoard, briefOf, checkText } from './board.mjs';
 import { runRelay } from './relay.mjs';
 import { reviewUrl } from './review-server.mjs';
@@ -43,7 +43,8 @@ const HELP = `Edict：手動啟用目前對話的三省六部團隊協作（新�
 init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。安裝不啟用對話。
 
 設定與查詢：
-  edict init --yes --session <ID> --agent <claude|codex|cursor> [--model <ID>]
+  edict init --yes --session <ID> --agent <claude|codex|cursor> [--model <ID>] [--project <專案路徑>]
+  edict init --yes --session <ID> --project <專案路徑>  沿用已選代理與模型
   edict status|context|off --session <ID>
   edict board --session <ID> [--run <RunID>] [--all] [--page <待答頁碼，每頁 3 題>]
     （文字表格：太子目前等待或待處理的事項、各部官員的任務與狀態、工作項目狀態；只讀已保存的狀態，不呼叫 Orca。
@@ -69,11 +70,11 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
 頭領與執行代理的工作操作：
   edict work add --run <RunID> --spec-file <JSON|-> --session <ID>
   edict work amend --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
-    （僅原協調者；JSON 為 {generation, resources?, reads?, extraReads?, reason}：resources 整份取代，
-     reads／extraReads 只能擴大，writes 不能修訂；新的 resources 不再涵蓋方案時才清除方案與核可）
+    （僅原協調者；JSON 為 {generation, resources?, reads?, extraReads?, acceptance?, userQuote?, reason}：resources 整份取代，
+     reads／extraReads 只能擴大，writes 不能修訂。刪改驗收條件須附使用者原話，另行授權綁定的條件不能改。新條件或資源與原案不符時須重新審核）
   edict work plan --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
-  edict work show --run <RunID> [--work <W-ID>] [--full] --session <ID>
-    （--work 把 items、operations、messages、decisions 與 hierarchy 縮小到該工作項目；members、history 等其餘欄位不變）
+  edict work show --run <RunID> [--work <W-ID>] [--full | --page <頁碼>] --session <ID>
+    （--work 顯示單項工作、相關決定與交付目錄統計。超過 50 檔用 --work 搭配 --page 逐頁核對同一 digest，--full 查看原始紀錄）
   edict team ensure <角色> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict delegate <角色> --run <RunID> --work <W-ID> --spec-file <JSON|-> --session <ID>
   edict delegate hanlin --run <RunID> --spec-file <JSON|-> --session <ID>   （翰林學士派待詔，不帶工作項目；writes 最多 3 個檔案）
@@ -96,7 +97,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
     spec.brief = {"background":"背景","proposal":"當前內容與影響"}，只有真正比較方案時才加 options（每項 label、effect）
     kind 可用 clarification、discussion、report、proposal、question、artifact、authorization。授權另附 execution={title,requirement,writes,acceptance}。
   edict remind reply --run <RunID> --id Q1 --text <答覆> [--spec-file <JSON檔>] --session <ID>
-  edict remind withdraw --run <RunID> --id Q1 --reason <原因> --session <ID>  撤回待答題目，保留工作，不代答
+  edict remind withdraw --run <RunID> --id Q1 --reason <原因> --session <ID>  撤回待答題目或未使用授權，保留工作，不代答
   edict remind web --run <RunID> --session <ID>                    取得本機審查連結（限本人）
     登記等待使用者回答的問題，每次登記一題，看板每頁 3 題，可指定任一待答題號作答；--blocks 列出等這個回答的工作項目，太監不催這些項目（僅太子）
   edict remind answer --run <RunID> --user-quote "A1: 答案" --session <ID>        傳入完整原話，每則回答一題，內容可換行（此例為 Q1）
@@ -104,7 +105,7 @@ init 先完成代理與模型選擇；Cursor 協調者須確認原生模式。�
   edict remind log --run <RunID> [--limit <筆數，預設10>] --session <ID>            列出太監最近的檢查結果（含沒寄信的檢查）
   edict remind requests --run <RunID> --session <ID> [--page N | --id R編號]  待太子核對的輸入，每頁 10 則
   edict remind link --run <RunID> --session <ID> --id R編號 --links W-001,Q1  部分處理，保留原訊息
-  edict remind resolve --run <RunID> --session <ID> --id R編號 --reason <處理結果> [--links W-001,Q1]
+  edict remind resolve --run <RunID> --session <ID> --id R編號 --reason <處理結果> [--links W-001,Q1] [--spec-file <逐項 coverage、keep、supersede JSON>]
   edict remind list --run <RunID> --session <ID>                   列出額外提醒、離開狀態、待答問題與上次寄信紀錄
   edict remind show --run <RunID> --session <ID>                   預覽太監提醒內容（不送出）
     （太監每個間隔檢查一次，只在有事卡住時寄信：等待太子處理的事在上次檢查時就已存在且沒人在處理，
@@ -148,7 +149,20 @@ commit、merge 等寫入 git 中繼資料的操作宣告資源 git:<git rev-pars
 此版本不轉換舊資料，請使用新的對話狀態；不會清除既有資料。
 `;
 
-function print(value) { console.log(JSON.stringify(value, null, 2)); }
+// A whole-run inspection is an index. Keep historical payloads behind explicit --full.
+function runIndex(view) {
+  if (JSON.stringify(view).length <= 8192) return view;
+  const {id, enabled, paused, cancelled, items, stops, restored, presentations, relay} = view;
+  return {id, enabled, paused, cancelled, stops, restored, relay, resting:view.resting,
+    presentationCount:presentations?.length,
+    detail:'work show --work <W-ID> 查看單一工作。完整紀錄用 work show --full。',
+    items:items.map(({id,title,status,generation,revision})=>({id,title,status,generation,revision}))};
+}
+// Internal file-conflict ranges can include the entire project for one active dispatch.
+function withoutGeometry(key, value) {
+  return (key === 'physicalReads' || key === 'physicalWrites') && Array.isArray(value?.ranges) ? undefined : value;
+}
+function print(value, full = false) { console.log(JSON.stringify(value, full ? null : withoutGeometry, 2)); }
 function settings(config, role, options) {
   if (!ROLES[role]) throw new Error(`未知角色：${role}`);
   if (options.model !== undefined && options['clear-model']) throw new Error('--model 不能與 --clear-model 同用');
@@ -419,7 +433,8 @@ async function executeCommand(options, command, sub, role) {
     if (sub === 'requests') { print(workflow.requests(options.run, options.id, page)); return 0; }
     if (sub === 'link' || sub === 'resolve') {
       const links = options.links?.split(',').map(x => x.trim()) || [];
-      print(workflow.routeRequest(options.run, options.id, links, options.reason, sub === 'resolve')); return 0;
+      const spec = options['spec-file'] ? input() : {};
+      print(workflow.routeRequest(options.run, options.id, links, options.reason, sub === 'resolve', spec.coverage, spec.keep, spec.supersede)); return 0;
     }
     if (sub === 'add') { if (!options.text) throw new Error('必須指定 --text'); print(workflow.remindAdd(options.run, options.text)); return 0; }
     if (sub === 'remove') { if (!options.id) throw new Error('必須指定 --id'); print(workflow.remindRemove(options.run, options.id)); return 0; }
@@ -444,7 +459,7 @@ async function executeCommand(options, command, sub, role) {
       console.log(workflow.checks(options.run, limit).map(x => `${x.at}｜${checkText(x)}${x.stuck?.length ? `\n${x.stuck.map(y => `  - ${y.text}`).join('\n')}` : ''}`).join('\n') || '尚無太監檢查紀錄');
       return 0;
     }
-    if (sub === 'list') { const run = workflow.run(options.run); print({ feedback: (run.feedback || []).slice(-10), reminders: run.reminders || [], resting: run.resting || null, userQuestion: run.userQuestion || null, laterQuestions: run.laterQuestions || [], last: run.taijian || null }); return 0; }
+    if (sub === 'list') { const run = workflow.run(options.run); print({ pendingRework:pendingRework(run).map(({number,question,reason,blocks})=>({number,question,reason,blocks})), unusedGrants: unusedGrants(run), feedback: (run.feedback || []).slice(-10), reminders: run.reminders || [], resting: run.resting || null, userQuestion: run.userQuestion || null, laterQuestions: run.laterQuestions || [], last: run.taijian || null }); return 0; }
     if (sub === 'show') { const { previous, ...reminder } = workflow.taijian(options.run); print(reminder); return 0; }
     throw new Error('用法：remind add --text <內容> | remove --id <ID> | rest | back | ask --text <單行問題> --spec-file <JSON檔> [--file <方案檔>] [--blocks <W-ID,...>] | answer --user-quote <原話> | withdraw --id Q1 --reason <原因> | reopen | log [--limit N] | list | show');
   }
@@ -456,12 +471,16 @@ async function executeCommand(options, command, sub, role) {
   function input() {
     if (!options['spec-file']) throw new Error('須指定 --spec-file <JSON檔案|->');
     const raw = fs.readFileSync(options['spec-file'] === '-' ? 0 : options['spec-file'], 'utf8');
-    const data = JSON.parse(raw);
+    const data = JSON.parse(raw.replace(/^\uFEFF/, ''));
     if (!data || Array.isArray(data) || typeof data !== 'object') throw new Error('工作輸入必須是 JSON 物件');
     return data;
   }
   if (command === 'work') {
-    if (sub === 'show') { print(workflow.show(options.run, options.work, { full: options.full === true })); return 0; }
+    if (sub === 'show') {
+      const view = workflow.show(options.run, options.work, { full: options.full === true, page: options.page === undefined ? undefined : page });
+      print(options.work !== undefined || options.full === true ? view : runIndex(view), options.full === true);
+      return 0;
+    }
     if (sub === 'add') { print(workflow.add(options.run, input(), { requireRoute: true })); return 0; }
     if (sub === 'plan') {
       if (!options.work) throw new Error('必須指定 --work');
@@ -531,7 +550,7 @@ async function executeCommand(options, command, sub, role) {
   if (command === 'control') {
     print(workflow.control(options.run, sub, options.work)); return 0;
   }
-  if (command === 'sync') { print(workflow.sync(options.run)); return 0; }
+  if (command === 'sync') { print(runIndex(workflow.sync(options.run))); return 0; }
   if (command === 'revive') { const result = workflow.revive(options.run); print(result); return result.members.some(x => x.state === 'failed') ? 1 : 0; }
   if (command === 'handoff') {
     if (sub === 'cancel') { print(workflow.handoffCancel(options.run)); return 0; }

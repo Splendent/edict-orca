@@ -147,12 +147,24 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
           if (!row.findings.length && !row.unstick) continue;
           // An unchanged stall (same findings, draft and CR outcome) is logged once per process.
           const outcome = row.unstick?.sent === true ? 'sent' : row.unstick?.reason || row.unstick?.error || '';
-          const episode = `${row.dispatchId}\n${row.findings.join(',')}\n${row.draft ?? ''}${row.idleSince ? `\n${row.idleSince}` : ''}`;
-          const seen = `${episode}\n${outcome}`, forget = () => reportedStalls.delete(seen);
+          const episode = `${row.dispatchId}\n${row.findings.join(',')}\n${row.draftId ?? row.draft ?? ''}${row.idleSince ? `\n${row.idleSince}` : ''}`;
+          const seen = `${episode}\n${row.replacementResult ?? ''}\n${outcome}`, forget = () => reportedStalls.delete(seen);
           if (reportedStalls.has(seen)) continue;
           reportedStalls.add(seen);
           emit({ type: 'stall', ...row });
           if (!row.findings.length || row.unstick?.sent === true) continue;
+          if (row.replacementResult) {
+            try {
+              if (workflow.notifyReplacement(runId, row)) {
+                emit({ type: 'replacement-delivered', work: row.work, operationId: row.replacementResult });
+                continue;
+              }
+            } catch (error) {
+              emit({ type: 'replacement-notice-failed', work: row.work, error: error.message });
+            }
+            alert('stall', episode, `接替成員已交付 ${row.work} 成果 ${row.replacementResult}，但主管 ${who} 尚未輸出。請核對 work show 與主管收件狀態，依原交接路徑接續驗收，勿重派或重做。`, forget);
+            continue;
+          }
           if (row.findings.includes('idle')) {
             alert('stall', episode, `派工閒置：${who} 自 ${row.idleSince} 起沒有輸出，派工未結束，也沒有它發出且仍在進行的下屬派工。常見原因是它在等一個已結束的指令；請讀該終端，必要時請它重新執行該指令或回報。`, forget);
             continue;

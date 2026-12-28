@@ -55,7 +55,8 @@ export function rootActivity(run) {
   const activity = waiting.length ? `待處理：${waiting.join('、')}`
     : run.pending.inFlight.length ? `等待下屬回報（${run.pending.inFlight.length} 個在途操作）`
     : open ? `沒有在途工作，${open} 項未完成待推進`
-    : run.items.length ? '全部工作項目已結案' : '尚未建立工作項目';
+    : run.items.some(item => item.status === 'Done') ? '團隊工作已結案'
+    : run.items.length ? '全部工作已取消' : '尚未建立工作項目';
   return run.paused ? `已暫停（不准入新派工）；${activity}` : activity;
 }
 
@@ -99,11 +100,20 @@ function questionPage(run, requested) {
   const start = (page - 1) * PAGE_SIZE;
   const rows = start ? later.slice(start - 1, start + PAGE_SIZE - 1) : [run.userQuestion, ...later.slice(0, PAGE_SIZE - 1)];
   const first = rows[0];
-  const lines = rows.flatMap(({ number, question, file, withdrawalRequest }) => [
-    'Q' + (number || 1) + (withdrawalRequest ? ' 等待太子處理撤回要求 · ' : ' ') + question, ...(file ? ['方案檔：' + file] : []),
+  const status = q => q.withdrawalRequest ? '等待太子處理撤回要求'
+    : q.parts?.some(p => p.waiting) ? '待太子回覆'
+    : q.execution ? '請在審查頁授權，文字回覆僅供討論'
+    : ['discussion','clarification'].includes(q.kind) ? '審查頁討論'
+    : q.parts?.length > 1 || ['proposal','report','artifact'].includes(q.kind) ? '審查頁處理' : '';
+  const lines = rows.flatMap(q => [
+    'Q' + (q.number || 1) + (count > 1 && status(q) ? ' ' + status(q) + ' · ' : ' ') + q.question, ...(q.file ? ['方案檔：' + q.file] : []),
   ]);
-  const waiting = [run.userQuestion, ...later].filter(x => x.withdrawalRequest).length;
-  const label = waiting ? `待答 ${count-waiting} 題，待太子處理撤回 ${waiting} 題，第 ${page}/${pages} 頁` : count === 1
+  const all = [run.userQuestion, ...later];
+  const waiting = all.filter(status).length;
+  const groups = [...new Set(all.map(status))].map(label => (label || '待答') + ' ' + all.filter(q => status(q) === label).length + ' 題');
+  const label = waiting && all.some(q => status(q) && !q.withdrawalRequest)
+    ? count === 1 ? 'Q' + (first.number || 1) + ' ' + status(first) : groups.join('，') + '，第 ' + page + '/' + pages + ' 頁'
+    : waiting ? `待答 ${count-waiting} 題，待太子處理撤回 ${waiting} 題，第 ${page}/${pages} 頁` : count === 1
     ? `Q${first.number || 1}，請輸入 A${first.number || 1}: 答案，待答 1 題`
     : `待答 ${count} 題，第 ${page}/${pages} 頁，任選一題，例 A${first.number || 1}: 答案`;
   return { first, page, pages, lines, label, count, waiting };

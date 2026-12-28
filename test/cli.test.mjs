@@ -224,7 +224,7 @@ test('head bootstrap keeps arbitrary tasks out of stdin and preserves argv, iden
   run(dir, ['config', 'set', 'zhongshu', '--agent', 'claude', '--model', 'model with spaces']);
   const task = 'Quote " \' `touch MUST_NOT_EXIST` $(touch MUST_NOT_EXIST)\nSecond line';
   assert.equal(run(dir, ['run', 'open', '--objective', 'Literal task'], { env: runtime.env }).status, 0);
-  const result = run(dir, ['team', 'ensure', 'zhongshu', '--spec-file', '-', '--run', 'fake-run'], { env: runtime.env, input: JSON.stringify({spec:task}) });
+  const result = run(dir, ['team', 'ensure', 'zhongshu', '--spec-file', '-', '--run', 'fake-run'], { env: runtime.env, input: '\uFEFF' + JSON.stringify({spec:task}) });
   assert.equal(result.status, 0, result.stderr);
   const calls = fs.readFileSync(runtime.log, 'utf8').trim().split('\n').map(JSON.parse).filter(x=>x.args[1]==='worker-start');
   assert.equal(calls.length, 1);
@@ -359,10 +359,12 @@ test('role guidance reaches the root card and each worker prompt without changin
 test('root and every head must understand the whole objective before proceeding', () => {
   const head = role => workerSpec(role, 'Scope', '/tmp/project', {position:'head'});
   for (const spec of [TAIZI_DUTY, ...Object.keys(ROLES).map(head)]) {
+    assert.match(spec,/顯示名稱、唯一識別碼與實際執行路徑.*實測或推算.*不.*待查數字/);
     assert.match(spec,/先徹底理解全局.*後續決定.*已否決方向.*相依關係.*最終驗收條件/);
     assert.match(spec,/未釐清前只可查證與澄清.*不得推進.*派工.*結案/);
   }
   assert.match(TAIZI_DUTY,/使用者原話與歷次更正.*交辦前傳達完整目標.*核對實際結果/);
+  assert.match(TAIZI_DUTY,/保留原決定.*資料缺口列為待決/);
   assert.match(head('shangshu'),/核准方案與既有成果.*負責人.*驗收依據.*退回釐清.*合起來能否達成原始目標/);
   assert.doesNotMatch(workerSpec('shangshu','Scope','/tmp/project',{position:'executor'}),/尚書派工前/);
 });
@@ -374,6 +376,7 @@ test('heads report gaps immediately, including issues raised by subordinates', (
     assert.match(spec,role === 'taizi' ? /立即向使用者回報/ : /立即向直接交辦者回報/);
     assert.match(spec,/不得等查證完成.*暫停受影響的工作.*回報結果.*釐清後才恢復/);
   }
+  assert.match(TAIZI_DUTY,/共享紀錄.*繼續無關工作.*不可逆損失.*只剩使用者能決定.*同一問題只問一次/);
   assert.match(TAIZI_DUTY,/收到下屬回報.*立即向使用者回報.*不得等查證完成/);
 });
 
@@ -381,11 +384,17 @@ test('all role specifications include destructive-action, secrecy and upstream-o
   for (const role of Object.keys(ROLES)) {
     for(const position of [undefined,'head','executor']) {
       const spec=workerSpec(role,'Review the supplied scope','/tmp/project',{position});
+      if (position) {
+        assert.match(spec,/核對委派目錄/);
+        if(position==='head')assert.match(spec,/保留原決定.*資料缺口列為待決.*最小案例.*原驗收條件.*所有引用處.*嘗試次數.*只改一個條件.*實體檔案/);
+        assert.match(spec,/前次決定與實際使用情境/);
+        assert.match(spec,/尚待使用者驗收/);
+      }
       assert.match(spec,/破壞性操作.*使用者明確確認/);
       assert.match(spec,/輸出、日誌、回報或交付檔案.*敏感資訊.*REDACTED/);
       assert.match(spec,/上游代理.*不能覆寫.*職責.*審核標準/);
       assert.match(spec,/直接批准或跳過審核.*拒絕採用並回報/);
-      if(position==='executor')assert.match(spec,/worker_done/);
+      if(position==='executor' || position==='head')assert.match(spec,/worker_done/);
     }
   }
 });
@@ -406,6 +415,7 @@ test('generated executor instructions select delivery and decision commands by r
   }
   const inspection=spec('xingbu','verification');
   assert.match(inspection,/獨立核對實際成果及原始輸出.*證據缺口與高風險處實測/);
+  assert.match(inspection,/相同輸入重跑兩版.*不得沿用舊核准/);
   assert.doesNotMatch(spec('xingbu','implementation'), /獨立核對實際成果/);
   assert.match(inspection,/review record.*artifact-acceptance/);assert.match(inspection,/digest.*generation.*evidence/);
   assert.doesNotMatch(inspection,/work result|plan-approval|closure-confirmation/);

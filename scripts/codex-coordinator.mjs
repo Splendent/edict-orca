@@ -1,12 +1,13 @@
+import { toolResult } from '../skills/edict/hooks/output.js';
 import fs from 'node:fs';
 import { createInterface } from 'node:readline';
-import { access, coordinate } from '../src/coordinator.mjs';
+import { access, coordinateResponse } from '../src/coordinator.mjs';
 import { codexSession } from '../src/session.mjs';
 import { Workflow } from '../src/workflow.mjs';
 
 const tool = {
   name: 'coordinate',
-  description: 'Edict 太子協調工具。session 填 init/交棒的 Edict ID。action 填 Edict 子命令，例如 team send、team ensure、work add、work show、board、sync、control pause、off。target 填成員或角色，options 放不含 -- 的參數，spec 放 JSON 物件。inbox 收信，reply 回覆，guide 讀指引。',
+  description: 'Edict 太子協調工具。session 填 init/交棒的 Edict ID。action 填 Edict 子命令，例如 team send、team ensure、work add、work show、board、sync、control pause、off。target 填成員或角色，options 放不含 -- 的參數，spec 放 JSON 物件。inbox 收信，reply 回覆，長結果用 action=result、target=結果編號，options.field 指定欄位、page 指定頁碼。guide 讀指引。',
   inputSchema: { type: 'object', required: ['session', 'action'], additionalProperties: false, properties: {
     session: { type: 'string' }, action: { type: 'string' }, target: { type: 'string' },
     options: { type: 'object' }, spec: { type: 'object' },
@@ -37,10 +38,15 @@ function rpc({ id, method, params }) {
   else if (method === 'tools/call' && params?.name === tool.name) {
     try {
       const request = params.arguments;
-      const text = coordinate(request.session, request);
-      response.result = { content: [{ type: 'text', text }] };
+      const text = toolResult(coordinateResponse(request.session, request), request);
+      if (request.action === 'inspect') {
+        const {preview}=JSON.parse(text);
+        const data=new Workflow(request.session).mediaPreview(access(request.session).run,preview,true,true);
+        const mimeType=/png$/i.test(preview)?'image/png':/webp$/i.test(preview)?'image/webp':'image/jpeg';
+        response.result={content:[{type:'text',text:/\.(mp4|gif|webm)$/i.test(request.options.file)?'影片只抽樣前 4 秒，每秒 4 幀。':'圖片預覽'},{type:'image',mimeType,data}]};
+      } else response.result = { content: [{ type: 'text', text }] };
     } catch (error) {
-      response.result = { isError: true, content: [{ type: 'text', text: error.message }] };
+      response.result = { isError: true, content: [{ type: 'text', text: error.message.slice(0,4096) }] };
     }
   } else response.error = { code: -32601, message: 'Method not found' };
   return response;

@@ -194,7 +194,8 @@ export async function startReviewServer(workflow, runId, epoch) {
         return stream.on('error',()=>res.destroy()).pipe(res);
       }
       if (req.method !== 'POST' || req.url !== '/feedback') return json(404,{error:'無此操作'});
-      if (req.headers.origin !== origin || req.headers['content-type'] !== 'application/json') return json(403,{error:'來源不符'});
+      if (req.headers.origin !== origin) return json(403,{error:'來源不符'});
+      if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(req.headers['content-type'] || '')) return json(415,{error:'請使用 UTF-8 JSON'});
       let body='';
       req.setEncoding('utf8');
       for await (const chunk of req) {
@@ -204,7 +205,8 @@ export async function startReviewServer(workflow, runId, epoch) {
       const id = workflow.reviewFeedback(runId, epoch, JSON.parse(body));
       let notified = false;
       try { notified = workflow.notifyFeedback(runId, epoch, id); } catch { /* The relay retries the persisted notification. */ }
-      json(200,{saved:true,notified});
+      const stale = current().feedback?.find(event => event.id === id)?.stale;
+      json(200,{saved:true,notified,...(stale ? {stale:true} : {})});
     } catch (err) {
       if (!res.headersSent) json(409,{error:err.code ? '服務或附件暫時無法讀取，請重新整理' : err.message});
     }

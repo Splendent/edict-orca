@@ -98,3 +98,21 @@ test('only a verified owner may coordinate, without changing session, run or spe
     });
   assert.equal(result, 'queued');
 });
+
+import {toolResult} from '../skills/edict/hooks/output.js';
+test('snapshot pages bound output and read the same result only in the same scope',()=>{
+  const scope='one', value='字'.repeat(2999)+'😀'+'x'.repeat(5000);
+  const text=JSON.stringify({items:[{id:'W-053',value}],history:['A'.repeat(100000)]});
+  const first=toolResult({scope,text},{action:'work show'});
+  assert.ok(first.length<=4096 && first.includes('W-053'));
+  const target=first.match(/target=(\S+)/)[1];
+  const request={action:'result',target,options:{field:'items.0.value'}};
+  assert.throws(()=>toolResult({scope:'other'},request),/找不到/);
+  let result='';
+  for(let page=1;page<=3;page++){
+    request.options.page=page;
+    result+=toolResult({scope},request).split('\n')[1];
+  }
+  assert.equal(result,value);
+  assert.throws(()=>toolResult({scope},{...request,options:{field:'constructor'}}),/欄位/);
+});

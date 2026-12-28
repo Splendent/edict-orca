@@ -143,11 +143,11 @@ test('perf links committed queue, execution and answer events without user conte
     f.as(f.bingbu);
     const started = f.w.startQueued(run, next.queueId);
     settle(f, started.member.dispatchId);
-    f.w.remindAsk(run, 'private question', undefined, [work], {kind:'proposal',brief:{background:'pending',proposal:'review'}});
+    f.w.remindAsk(run, 'private question', undefined, [work], {kind:'question',brief:{background:'pending',proposal:'review'}});
     assert.throws(() => f.w.remindAnswer(run, 'A2: invalid'));
-    f.w.remindAnswer(run, 'A1: private answer');
+    f.w.remindAnswer(run, 'A1: 決定：private answer');
     f.w.remindReopen(run);
-    f.w.remindAnswer(run, 'A1: replacement answer');
+    f.w.remindAnswer(run, 'A1: 決定：replacement answer');
     return 0;
   });
   const { timeline, works: [stats] } = report(home, run, work);

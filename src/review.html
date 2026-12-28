@@ -91,11 +91,16 @@ section :focus{scroll-margin-top:74px}
 a,.local{color:#94cbff}.local{background:none;border:0;padding:0;text-decoration:underline;text-align:left;font-size:inherit;min-height:0}
 @media(pointer:coarse){button,summary{min-height:44px}}
 @media(max-width:600px){body>header{padding:0 2px}nav button[data-number]{padding-inline:9px}main,#status{padding-inline:9px}button{padding-inline:7px}}
+#stale,#recovery:not(:empty){padding:6px 16px;background:#392b18;color:#ffda92;border-left:4px solid #ffb34d}
+#stale:not([hidden])~div{display:none}
+#stale .buttons{position:sticky;top:0;background:#392b18}
+#stale pre,#recovery pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;color:#fff}
 </style>
 <header><button id="prev" aria-label="前面的議題" hidden>‹</button><nav aria-label="議題"></nav><button id="next" aria-label="後面的議題" hidden>›</button><button id="refresh" aria-label="重新整理" title="重新整理">↻</button></header>
 <div id="reader"><p id="status" role="status">正在讀取…</p>
-<main></main></div>
+<div id="recovery"></div><main></main></div>
 <footer hidden>
+<div id="stale" role="alert" hidden></div>
 <div id="dockhead"><select id="item" aria-label="回覆項目"></select></div>
 <div id="composer"><div id="editors"></div><div class="buttons"><button id="reply">回覆</button><button id="decide">決定</button><button id="withdraw">要求撤回</button><small id="draft" role="status"></small></div></div></footer>
 <dialog aria-labelledby="confirmTitle"><h2 id="confirmTitle"></h2><pre></pre>
@@ -291,13 +296,17 @@ function linkedText(parent,text,history=false) {
     rest=rest.slice(first+raw.length)
   }
 }
+const selectedFiles=new Map()
 function materials(parent,files,label='附件') {
   if(!files.length) return
   const area=add(parent,'details'); area.className='attachments'
   add(area,'summary',label+'（'+files.length+'）')
   const tabs=add(area,'div'); tabs.className='buttons'
   const panels=[]
+  const slot=JSON.stringify([state.runId,q.number,label])
+  const fileKey=p=>JSON.stringify([p.ref.index,p.ref.file.name,p.ref.file.type])
   function select(panel) {
+    selectedFiles.set(slot,fileKey(panel))
     for(const p of panels) {
       p.box.hidden=p!==panel
       p.tab.setAttribute('aria-pressed',p===panel)
@@ -316,7 +325,14 @@ function materials(parent,files,label='附件') {
     panel.tab=button(tabs,kind+' '+name,()=>select(panel))
     panels.push(panel)
   }
-  area.ontoggle=()=>{if(area.open){area.ontoggle=null;select(panels[0])}}
+  area.ontoggle=()=>{
+    if(!area.open)return
+    area.ontoggle=null
+    const saved=selectedFiles.get(slot)
+    const panel=panels.find(p=>fileKey(p)===saved)
+    if(saved && !panel) add(tabs,'small','原附件已變更')
+    select(panel||panels[0])
+  }
 }
 const targets=new Map()
 function editItem(index) {
@@ -331,40 +347,115 @@ $('#item').onchange=()=>{
 }
 const pending = ['回覆','提問','要求修改','要求補充','退回重做','暫緩']
 const needsText = ['回覆','回答','提問','要求修改','要求補充','退回重做']
+function outdated() {
+  return latest && latest.questions.find(x=>x.number===q?.number)?.revision!==q?.revision
+}
 function updateSubmit() {
+  if(outdated()){
+    const box=$('#stale')
+    if(!box.hidden)return
+    box.hidden=false
+    const updated=latest.questions.find(x=>x.number===q.number)
+    const bar=add(box,'div')
+    bar.className='buttons'
+    add(bar,'strong','Q'+q.number+(updated && !updated.withdrawalRequest?' 已更新，請核對新版':' 已移出待答')+' · 已停止輸入')
+    button(bar,updated?'重新整理':'返回待答',refresh)
+    displayDraft(box,bar,Object.values(changes))
+    for(const el of document.querySelectorAll('#composer button,main .options button,main .quote')) el.disabled=true
+    for(const el of document.querySelectorAll('#editors textarea')) el.readOnly=true
+    $('footer').scrollTop=0
+    return
+  }
   const rows=Object.values(changes).filter(c=>c.action||c.text.trim())
   const incomplete=!rows.length || rows.some(c=>needsText.includes(c.action)&&!c.text.trim())
-  const selected=$('.options button[data-choice][aria-pressed=true]')
+  const selected=q.items.length===1 && $('.options button[data-choice][aria-pressed=true]')
   $('#decide').textContent=selected?'決定選'+selected.dataset.choice:'決定'
   $('#reply').toggleAttribute('data-option',!!selected)
   $('#reply').textContent='回覆'
   const explicit=rows.some(c=>!pending.includes(c.action))
   $('#reply').hidden=explicit
   $('#reply').disabled=incomplete || explicit
-  $('#decide').hidden=!explicit && (q.kind!=='question' || q.items.every(row=>row.waiting))
-  if(explicit) $('#decide').textContent=rows.length===1?'確認'+(q.kind==='git'?(rows[0].action==='甲'?'提交':'保留'):rows[0].action):'確認決定'
+  $('#decide').hidden=!explicit && (q.kind!=='question' || q.items.length>1 || q.items.every(row=>row.waiting))
+  if(explicit) $('#decide').textContent=rows.length>1?'預覽 '+rows.length+' 項':'確認'+(q.kind==='git'?(rows[0].action==='甲'?'提交':'保留'):rows[0].action)
   $('#decide').disabled=incomplete || (!explicit && q.kind!=='question') ||
-    rows.some(c=>q.kind==='question' && q.items[c.index]?.waiting && c.action==='回覆')
+    rows.some(c=>q.items[c.index]?.waiting && (!pending.includes(c.action) || q.kind==='question' && q.items.length===1))
 }
 function save() {
   updateSubmit()
   try {
-    localStorage.setItem(key,JSON.stringify(changes))
-    localStorage.setItem(draftPointer(),key)
-    $('#draft').textContent=''
+    for(const change of Object.values(changes)){
+      const row=q.items[change.index]
+      change.version=row.version
+      change.logLength=row.log.length
+    }
+    const data=JSON.stringify(changes)
+    const sources=draftSources()
+    for(const row of Object.values(changes)) sources[row.index]=key
+    fallback.set(key,data)
+    fallback.set(draftPointer(),JSON.stringify(sources))
+    localStorage.setItem(key,data)
+    localStorage.setItem(draftPointer(),fallback.get(draftPointer()))
+    fallback.delete(key)
+    fallback.delete(draftPointer())
+    if(!outdated()) $('#draft').textContent=''
   } catch { $('#draft').textContent='無法儲存草稿，請複製備份' }
 }
-function draftPointer(){
-  return ['edict',state.runId,q.number,'lastDraft'].join(':')
+function displayDraft(box,bar,rows){
+  const text=rows.map(row=>row.text).filter(Boolean).join('\n\n')
+  if(!text)return
+  add(box,'pre',text)
+  const copy=button(bar,'複製草稿',async()=>{
+    try { await navigator.clipboard.writeText(text); copy.textContent='已複製' }
+    catch { copy.textContent='請選取下方文字複製' }
+  })
 }
-function previousDraft(){
+const fallback=new Map()
+function readDraft(id){
+  if(fallback.has(id))return fallback.get(id)
+  try { return localStorage.getItem(id) } catch { return null }
+}
+function removedDrafts(){
+  const box=$('#recovery')
+  box.replaceChildren()
+  const prefix='edict:'+state.runId+':'
+  const ids=new Set(fallback.keys())
+  try { for(let i=0;i<localStorage.length;i++)ids.add(localStorage.key(i)) } catch {}
+  for(const id of ids){
+    if(!id?.startsWith(prefix) || !/^\d+:lastDraft$/.test(id.slice(prefix.length)))continue
+    const number=Number(id.split(':').at(-2))
+    if(state.questions.some(x=>x.number===number && !x.withdrawalRequest))continue
+    const rows=previousDraft(number,true)
+    if(!rows?.some(row=>row.text))continue
+    const details=add(box,'details')
+    add(details,'summary','Q'+number+' 已移出待答 · 查看未送出的草稿')
+    displayDraft(details,add(details,'div'),rows)
+  }
+}
+function draftPointer(number=q.number){
+  return ['edict',state.runId,number,'lastDraft'].join(':')
+}
+function draftSources(number=q.number){
+  const raw=readDraft(draftPointer(number))
+  if(!raw)return {}
+  // Migrate the former question-wide pointer on first save.
+  if(raw.startsWith(['edict',state.runId,number,''].join(':')))
+    return Object.fromEntries(Object.keys(JSON.parse(readDraft(raw)||'{}')).map(i=>[i,raw]))
+  return JSON.parse(raw)
+}
+function previousDraft(number=q.number,includeCurrent=false){
   try {
-    const old=localStorage.getItem(draftPointer())
-    if(!old || old===key || !old.startsWith(['edict',state.runId,q.number,''].join(':'))) return
-    const rows=JSON.parse(localStorage.getItem(old)||'{}')
-    return Object.values(rows).filter(r=>r.action==='回覆' && r.text.trim())
+    const prefix=['edict',state.runId,number,''].join(':')
+    const cache=new Map(), rows=[]
+    for(const [index,source] of Object.entries(draftSources(number))){
+      if((!includeCurrent && source===key) || !source.startsWith(prefix))continue
+      if(!cache.has(source))cache.set(source,JSON.parse(readDraft(source)||'{}'))
+      const row=cache.get(source)[index]
+      if(row && (row.text?.trim() || row.action))rows.push(row)
+    }
+    return rows
   } catch { return }
 }
+
 function heading(question) {
   return question.title.split('\n',1)[0]
 }
@@ -388,7 +479,7 @@ $('#next').onclick=()=>nav.scrollBy({left:nav.clientWidth*.8})
 nav.onscroll=scrollState
 if(typeof ResizeObserver!=='undefined') new ResizeObserver(fitTabs).observe($('body>header'))
 function renderTabs(questions,counts){
-  const signature=JSON.stringify(questions.map(x=>[x.number,heading(x),!!x.withdrawalRequest,x.items.some(r=>r.waiting),counts.get(x.number),q?.number===x.number]))
+  const signature=JSON.stringify(questions.map(x=>[x.number,heading(x),!!x.withdrawalRequest,x.items.map(r=>[!!r.waiting,!!r.decision]),counts.get(x.number),q?.number===x.number]))
   if(nav.dataset.signature===signature)return
   const focus=document.activeElement && nav.contains(document.activeElement)
   nav.dataset.signature=signature
@@ -397,9 +488,12 @@ function renderTabs(questions,counts){
     const selected=q?.number===x.number
     const tab=button(nav,'Q'+x.number,()=>selectQuestion(x.number),selected)
     tab.dataset.number=x.number
-    const status=x.withdrawalRequest?'withdraw':x.items.some(r=>r.waiting)?'waiting':['discussion','clarification'].includes(x.kind)?'discussion':'decision'
+    const ready=x.items.filter(r=>!r.waiting&&!r.decision).length
+    const waiting=x.items.filter(r=>r.waiting).length
+    const status=x.withdrawalRequest?'withdraw':!ready && waiting?'waiting':['discussion','clarification'].includes(x.kind)?'discussion':'decision'
     tab.dataset.state=status
     tab.title=heading(x)+' · '+({withdraw:'待撤回確認',waiting:'等太子回覆',discussion:'討論中',decision:'待你決定'})[status]
+    if(ready && waiting && !x.withdrawalRequest) tab.title+=' '+ready+' 項，等太子回覆 '+waiting+' 項'
     const count=counts.get(x.number)
     if(count)tab.dataset.new=count
     tab.setAttribute('aria-label','Q'+x.number+' '+tab.title+(count?'，未讀 '+count+' 則':''))
@@ -456,20 +550,10 @@ async function checkReplies() {
     const updated=snapshot.questions.find(x=>x.number===q?.number)
     if(!q && snapshot.questions.length){state=snapshot; show(snapshot.questions[0])}
     else if(q && (!updated || updated.revision!==q.revision)) {
-      const typing=Object.values(changes).every(c=>c.action==='回覆')
-      const same=updated && !updated.withdrawalRequest && updated.items.length===q.items.length &&
-        updated.items.every((r,i)=>r.version===q.items[i].version && r.decision===q.items[i].decision)
-      if(same && typing && !$('dialog[open]') && !composing) {
-        const active=document.activeElement
-        const index=targets.get(key)??0
-        const focus=active?.tagName==='TEXTAREA'
-        const draft=changes
-        state=snapshot
-        show(updated,currentOffset,draft,index)
-        const field=$('#editors [data-index="'+index+'"] textarea')
-        if(focus && field){field.focus({preventScroll:true});field.setSelectionRange(active.selectionStart,active.selectionEnd)}
-      } else if(Object.keys(changes).length || $('dialog[open]') || composing) {
-        $('#draft').textContent='有更新，重新整理後可取回舊稿。決定須重新確認。'
+      if(composing)return
+      if(Object.keys(changes).length || $('dialog[open]')) {
+        if($('dialog[open]')) $('dialog').close()
+        updateSubmit()
       } else {
         state=snapshot
         show(updated||snapshot.questions[0])
@@ -486,7 +570,7 @@ function selectQuestion(number) {
   show(state.questions.find(item=>item.number===number)||state.questions[0])
   $('nav [aria-pressed=true]')?.focus({preventScroll:true})
 }
-function show(question,offset,draft,target) {
+function show(question,offset) {
   if(q)positions.set(q.number,{
     offset:currentOffset,y:$('#reader').scrollTop,
     open:[...document.querySelectorAll('main details')].map(d=>d.open),
@@ -499,6 +583,10 @@ function show(question,offset,draft,target) {
   const main=$('main')
   main.replaceChildren()
   q=question
+  $('#stale').hidden=true
+  $('#stale').replaceChildren()
+  $('#withdraw').disabled=false
+  removedDrafts()
   $('footer').hidden=!q || !!q.withdrawalRequest
   $('#editors').replaceChildren()
   $('#item').replaceChildren()
@@ -512,15 +600,21 @@ function show(question,offset,draft,target) {
   const nextKey=['edict',state.runId,q.number,q.revision].join(':')
   if(key!==nextKey) {
     key=nextKey; changes={}
-    try { changes=JSON.parse(localStorage.getItem(key)||'{}') } catch {}
+    try { changes=JSON.parse(readDraft(key)||'{}') } catch {}
   }
-  if(draft && Object.keys(draft).length){changes=draft; targets.set(key,target); save()}
+  const prior=previousDraft()
+  if(!q.withdrawalRequest && prior){
+    for(const change of prior){
+      const row=q.items[change.index]
+      if(!changes[change.index] && row && !row.decision && row.version===change.version && row.log.length===change.logLength)
+        changes[change.index]=change
+    }
+  }
   $('#draft').textContent=Object.keys(changes).length?'已載入草稿，尚未送出':q.items.length>1?'只送出已選動作的項目':''
   const sent=state.feedback.filter(x=>x.number===q.number)
   say(sent.some(x=>!x.sentAt)?'已存入 Edict，等待重試通知太子':'')
   add(main,'h1',heading(q))
   const single=q.items.length===1
-  const prior=previousDraft()
   const brief=q.brief
   const dl=add(main,'dl'); dl.className='brief'
   function line(label,text){
@@ -557,8 +651,13 @@ function show(question,offset,draft,target) {
   const lines=q.title.split('\n').slice(1)
   const options=[]
   if(q.blocks?.length) line('範圍',q.blocks.join('、'))
-  if(!q.withdrawalRequest && q.items.some(row=>row.waiting)) line('進度',sent.some(x=>!x.sentAt)?'已存入，等待重試通知太子':'已送出，等待太子回覆')
-  if(brief && q.kind==='question' && single && !q.withdrawalRequest && !q.items[0].waiting && !q.items[0].decision)
+  const waiting=q.items.filter(r=>r.waiting).length
+  const ready=q.items.filter(r=>!r.waiting&&!r.decision).length
+  if(!q.withdrawalRequest && waiting) {
+    const status=sent.some(x=>!x.sentAt)?'已存入，等待重試通知太子':single?'已送出，等待太子回覆':'等太子回覆 '+waiting+' 項'
+    line('進度',ready?(['discussion','clarification'].includes(q.kind)?'可回覆 ':'待你決定 ')+ready+' 項 · '+status:status)
+  }
+  if(brief && q.kind==='question' && !q.withdrawalRequest && (!single || !q.items[0].waiting && !q.items[0].decision))
     options.push(...brief.choices.map((text,i)=>'甲乙丙丁戊己庚辛壬癸'[i]+'：'+text))
   if(q.kind==='git' && lines.length) {
     if(lines.at(-1)==='甲：交工部 commit。乙：留在本機，不提交。') lines.pop()
@@ -643,29 +742,40 @@ function show(question,offset,draft,target) {
     if(!single) button(el,'回覆第 '+(index+1)+' 項',()=>{editItem(index); input.focus()})
     const bar=single?picker:add(el,'div'); bar.className='options'
     const change=changes[index] || {index,action:'',text:''}
-    if(q.kind==='question' && change.action==='回答') change.action='回覆'
+    if(single && q.kind==='question' && change.action==='回答') change.action='回覆'
     const input=add(editor,'textarea'); input.rows=2; input.maxLength=16000; input.value=change.text
     input.setAttribute('aria-label','第 '+(index+1)+' 項回覆')
+    const decideItem=!single && q.kind==='question' && !row.waiting && button(editor,'這項記為決定',()=>choose(change.action==='回答'?'回覆':'回答'))
     const hint=add(editor,'small')
     const old=prior?.find(r=>r.index===index)
     if(old && !change.text && !change.action && !row.log.some(log=>log.action==='回覆' && log.text===old.text.trim())){
-      const recover=button(editor,'取回舊稿',()=>{
-        if(input.value || change.action)return
-        input.value=old.text
-        input.oninput()
-        input.focus()
-        recover.remove()
-      })
-      recover.className='more'
-      input.addEventListener('input',()=>recover.remove(),{once:true})
+      if(!old.text.trim()) add(editor,'small','本項已更新，請重新核對決定。')
+      else if(old.choice || /^[甲乙丙丁戊己庚辛壬癸]$/.test(old.text.trim())){
+        add(editor,'small','舊稿選了「'+(old.choice||old.text)+'」，請核對新版後重新選擇。')
+      } else {
+        const recover=button(editor,'取回舊稿',()=>{
+          if(input.value || change.action)return
+          input.value=old.text
+          input.oninput()
+          input.focus()
+          recover.remove()
+        })
+        recover.className='more'
+        input.addEventListener('input',()=>recover.remove(),{once:true})
+      }
     }
-    const picks=options.map(line=>{
+    const picks=(row.waiting?[]:options).map(line=>{
       const key=line[0]
-      const b=button(picker,brief?line.slice(2).trim().split(' · ')[0]:line.slice(2).trim(),()=>{
+      const b=button(bar,brief?line.slice(2).trim().split(' · ')[0]:line.slice(2).trim(),()=>{
         if(input.value.trim() && !options.some(x=>x[0]===input.value.trim())) {
           hint.textContent='已有草稿，請先清空回覆再改選。'; input.focus(); return
         }
         input.value=input.value.trim()===key?'':key
+        if(!single) {
+          editItem(index)
+          change.choice=undefined
+          change.action=input.value?'回答':''
+        }
         input.oninput()
       })
       b.dataset.choice=key
@@ -699,6 +809,8 @@ function show(question,offset,draft,target) {
       if(!input.disabled) input.focus()
     }
     function sync() {
+      if(decideItem) decideItem.setAttribute('aria-pressed',change.action==='回答')
+      change.choice=options.find(line=>line[0]===input.value.trim())
       picks.forEach(b=>b.setAttribute('aria-pressed',input.value.trim()===b.dataset.choice))
       for(const b of buttonList) b.setAttribute('aria-pressed',b.dataset.action===change.action)
       input.disabled=q.kind==='git' && ['甲','乙'].includes(change.action)
@@ -706,6 +818,7 @@ function show(question,offset,draft,target) {
       hint.textContent=change.action==='授權執行'?'確認後可依上述範圍建立工作。':change.action==='回覆'?'回覆會繼續討論，不授權執行。':!change.action?'':pending.includes(change.action)?'送出後保留原題。':'送出後記錄這項決定。'
     }
     input.oninput=()=>{
+      if(change.action==='回答' && change.choice && input.value.trim()!==change.choice[0]) change.action='回覆'
       if(!change.action || change.action==='回覆' || change.action==='授權執行') change.action=input.value.trim()?'回覆':''
       change.text=input.value
       if(!change.action && !change.text.trim()) delete changes[index]
@@ -740,13 +853,14 @@ async function refresh() {
   } catch(e) { say('讀取失敗，請使用看板最新連結。'+e.message) }
 }
 function prepare(deciding) {
+  if(outdated())return
   const rows=Object.values(changes).filter(c=>c.action||c.text.trim()).map(c=>
-    deciding && q.kind==='question' && c.action==='回覆'?{...c,action:'回答'}:c)
+    ({index:c.index,text:c.text,action:deciding && q.items.length===1 && q.kind==='question' && c.action==='回覆'?'回答':c.action}))
   if (!rows.length || rows.some(c=>!c.action || needsText.includes(c.action)&&!c.text.trim())) {
     say('請選擇動作並填妥必要內容，未決定的項目請留白。'); $('#reader').scrollTop=0; return
   }
   payload={number:q.number,revision:q.revision,changes:rows}
-  const lines=rows.map(c=>(c.index+1)+'. '+(q.kind==='git'?heading(q):q.items[c.index].title)+' · '+c.action+' '+c.text)
+  const lines=rows.map(c=>(c.index+1)+'. '+(q.kind==='git'?heading(q):q.items[c.index].title)+' · '+c.action+' '+(changes[c.index].choice||c.text))
   const simple=q.items.length===1 && ['回答','甲','乙'].includes(rows[0].action) && !rows[0].text.includes('\n') && (!rows[0].text || rows[0].action==='回答')
   return simple?'A'+q.number+': '+(rows[0].action==='回答'?rows[0].text:rows[0].action):
     'Q'+q.number+' 審查回覆\n'+lines.join('\n')
@@ -788,19 +902,28 @@ function confirmReply(text) {
 $('#back').onclick=()=>$('dialog').close()
 $('#submit').onclick=transmit
 async function transmit(){
-  if($('#submit').disabled) return
+  if($('#submit').disabled || outdated()) return
   $('#submit').disabled=true
   document.body.inert=true
   const sentKey=key
   say('傳送中…')
   try {
-    if(payload.requestWithdrawal) payload.reason=$('#reason').value
+    if(payload.requestWithdrawal && payload.reason!==$('#reason').value){payload.reason=$('#reason').value;delete payload.messageId}
+    payload.messageId ??= crypto.randomUUID()
     const result=await api('/feedback',payload)
-    try { localStorage.removeItem(sentKey) } catch {}
+    if(result.stale){
+      await refresh()
+      say('題目已變更，文字已交太子核對，未採用舊選項。')
+      return
+    }
+    if(!payload.requestWithdrawal){
+      fallback.delete(sentKey)
+      try { localStorage.removeItem(sentKey) } catch {}
+    }
     changes={}
     const outcome=payload.requestWithdrawal?'已要求撤回，等太子確認':
       payload.changes.every(c=>c.action==='回覆')?'已送出，等太子回覆':
-      payload.changes.every(c=>!pending.includes(c.action))?'已記錄決定':'已送出意見'
+      payload.changes.every(c=>!pending.includes(c.action))?'已記錄決定':payload.changes.some(c=>!pending.includes(c.action))?'已分別記錄決定與回覆':'已送出意見'
     const receipt='Q'+payload.number+' '+(result.notified?outcome:'已儲存，等待重試通知太子')
     const refreshed=await refresh()
     say(receipt+(refreshed && q?.number===payload.number?'':'。'+(refreshed && q?'目前顯示 Q'+q.number:$('#status').textContent)))

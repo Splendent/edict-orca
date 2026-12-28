@@ -1,3 +1,4 @@
+import { Workflow } from './workflow.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -30,9 +31,21 @@ const withSpec = new Set(['team ensure', 'team send', 'team replace', 'work add'
 const noRun = new Set(['help', 'context', 'status', 'off', 'update', 'config', 'config set', 'limits', 'run open']);
 
 export function coordinate(session, request, runtime = new NativeRuntime(), execute = spawnSync) {
+  return coordinateResponse(session, request, runtime, execute).text;
+}
+
+export function coordinateResponse(session, request, runtime = new NativeRuntime(), execute = spawnSync) {
   const { role, run } = access(session, runtime);
-  const { action, target, options = {}, spec } = request;
   if (role !== 'owner') throw new Error('未確認太子身分，請確認 Edict 對話與 Orca 連線');
+  return {scope:JSON.stringify([session,run]), text:request.action === 'result' ? '' : invoke(session,request,runtime,execute,run)};
+}
+
+function invoke(session, request, runtime, execute, run) {
+  const { action, target, options = {}, spec } = request;
+  if (action === 'inspect' && run) {
+    const preview = new Workflow(session,runtime).inspectMedia(run,options.file);
+    return JSON.stringify({preview,notice:'請用 Read 查看此預覽。'+(/\.(mp4|gif|webm)$/i.test(options.file)?'影片只抽樣前 4 秒，每秒 4 幀。':'')});
+  }
   if (action === 'guide') {
     if (!['SKILL', 'active', 'workflow', 'scheduling'].includes(target)) throw new Error('請指定 Edict 指引名稱');
     return fs.readFileSync(path.join(ROOT, 'skills/edict', target === 'SKILL' ? 'SKILL.md' : 'references/' + target + '.md'), 'utf8');
@@ -59,7 +72,7 @@ export function coordinate(session, request, runtime = new NativeRuntime(), exec
     else if (typeof value === 'string') args.push('--' + key + '=' + value);
     else throw new Error('參數需為字串或 true');
   }
-  if (withSpec.has(action) || (spec && ['remind ask', 'remind reply'].includes(action))) {
+  if (withSpec.has(action) || (spec && ['remind ask', 'remind reply', 'remind link', 'remind resolve'].includes(action))) {
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('請提供 spec 物件');
     args.push('--spec-file', '-');
   }

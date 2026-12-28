@@ -27,8 +27,10 @@ test('table pads cells to the widest display width and keeps pipes and line brea
 });
 
 test('root activity reflects control state, pending work for the root and in-flight operations', () => {
+  const grant = run({ userQuestion: { number: 2, question: '允許寫入？', execution: { writes: ['a.ts'] } } });
+  assert.match(briefLine(grant), /Q2 請在審查頁授權，文字回覆僅供討論/);
   assert.equal(rootActivity(run()), '尚未建立工作項目');
-  assert.equal(rootActivity(run({ items: [{ id: 'W-001', status: 'Done' }] })), '全部工作項目已結案');
+  assert.equal(rootActivity(run({ items: [{ id: 'W-001', status: 'Done' }] })), '團隊工作已結案');
   assert.equal(rootActivity(run({ items: [{ id: 'W-001', status: 'Todo' }] })), '沒有在途工作，1 項未完成待推進');
   assert.equal(rootActivity(run({ items: [{ id: 'W-001', status: 'WIP' }], pending: { ownerRequired: [], unknown: [], inFlight: [{}, {}] } })), '等待下屬回報（2 個在途操作）');
   const waiting = run({ paused: true, items: [{ id: 'W-001', status: 'Review' }], pending: { ownerRequired: [{ messageId: 'm1' }], unknown: [{ operationId: 'o1', role: 'bingbu', position: 'executor' }], inFlight: [{}] } });
@@ -127,5 +129,5 @@ test('cancelled work is closed: not counted as unfinished, and left off the boar
   assert.doesNotMatch(board, /W-001/);
   assert.match(board, /另有 1 項已取消的工作未列出（--all 顯示全部）/);
   assert.match(renderBoard([run({ items })], { now, all: true }), /\| W-001 \| 特效 \| Cancelled/);
-  assert.equal(rootActivity(run({ items: [items[0]] })), '全部工作項目已結案');
+  assert.equal(rootActivity(run({ items: [items[0]] })), '全部工作已取消');
 });
