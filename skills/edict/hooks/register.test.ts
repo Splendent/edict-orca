@@ -16,11 +16,14 @@ test('the Edict session comes from the --session of an edict command, not from o
 })
 
 test('the coordinator uses only Edict while a worker retains ordinary tools', async ($, on) => {
-  let role = 'inactive', hits = 0
+  let role = 'inactive', hits = 0, opened = 0
   on('session.id', () => ({ value: 'abc' }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: 'C:/skills/edict' } }))
   on('process.run', (_, e) => {
-    const stdout = e.argv[1].endsWith('coordinate.mjs') ? (e.argv[3] || role) : '[]'
+    if (e.argv[3] === '--opened-preview') opened++
+    if (e.argv[3] === '--check-preview' && e.argv[4] !== 'media-preview/registered.png')
+      return { value: { exitCode: 1, stdout: '', stderr: 'invalid preview' } } as never
+    const stdout = e.argv[1].endsWith('coordinate.mjs') ? (e.argv[3] ? JSON.stringify({scope:'fixture',text:e.argv[3]}) : role) : '[]'
     return { value: { exitCode: 0, stdout, stderr: '' } } as never
   })
   on('tool.call', () => { hits++; return { result: 'called' } })
@@ -38,11 +41,17 @@ test('the coordinator uses only Edict while a worker retains ordinary tools', as
   role = 'inactive'
   await $.tool.call({ tool: 'Bash', command: 'echo test' })
   expect(hits).toBe(3)
+  role = 'owner'
+  const image = (name:string) => $.tool.call({ tool: 'Read', file_path: 'media-preview/'+name } as never)
+  expect(!!(await image('other.png')).deny).toBe(true)
+  expect(opened).toBe(0)
+  expect((await image('registered.png')).result).toBe('called')
+  expect(opened).toBe(1)
 })
 
 test('an Orca wake line is not the user speaking', async () => {
   expect(isOrcaWake('You have 1 orchestration message. Run `orca orchestration check --run run_x`')).toBe(true)
-  expect(isOrcaWake('\nYou have 3 orchestration messages. Run ...')).toBe(true)
+  expect(isOrcaWake('\nYou have 3 orchestration messages. Run orca orchestration check --run run_x')).toBe(true)
   expect(isOrcaWake('我回來了，繼續')).toBe(false)
   expect(isOrcaWake('為什麼 You have 1 orchestration message 會出現？')).toBe(false)
 })
@@ -193,13 +202,15 @@ test('only explicit answers in the root conversation go to Edict', async ($, on)
   await $.tool.call({ tool: 'Bash', command: 'node C:/x/scripts/edict.mjs sync --session claude:57e1 --run run_x' })
   await new Promise(resolve => setTimeout(resolve, 10))
   await $.prompt.submit({ text: 'You have 1 orchestration message. Run orca orchestration check', asUser: true })
+  expect(seen.at(-1)?.some(note=>note.includes('不回覆使用者'))).toBe(true)
+  expect(received).toEqual([])
   await $.prompt.submit({ text: '甲', asUser: true })
-  await $.prompt.submit({ text: '為什麼？', asUser: true })
+  await $.prompt.submit({ text: 'You have 1 orchestration message. Run orca orchestration check\n為什麼？', asUser: true })
   expect(calls.some(c => c[1] === 'answer')).toBe(false)
   await $.prompt.submit({ text: ' A1: 甲 ', asUser: true })
-  expect(received).toEqual(['甲', '為什麼？'])
+  expect(received).toEqual(['甲', '為什麼？', ' A1: 甲 '])
   expect(calls.find(c => c[1] === 'answer')).toEqual(['remind', 'answer', '--session', 'claude:57e1', '--run', 'run_x', '--user-quote', 'A1: 甲'])
-  expect(seen.at(-1)?.some(note => note.includes('已自動記錄 Q1') && note.includes('甲或乙') && note.includes('任選一題回答。例如 Q2') && note.includes('丙或丁') && note.includes('不等其他題'))).toBe(true)
+  expect(seen.at(-1)?.some(note => note.includes('已自動記錄 Q1') && note.includes('甲或乙') && note.includes('下一題 Q2') && !note.includes('A2: 答案') && note.includes('丙或丁') && note.includes('不等其他題'))).toBe(true)
   expect(toasts.some(t => t.includes('已記錄 Q1 的回答'))).toBe(true)
   await new Promise(resolve => setTimeout(resolve, 10))
 })

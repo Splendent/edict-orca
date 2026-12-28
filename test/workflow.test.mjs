@@ -18,7 +18,7 @@ import { measure, report } from '../src/performance.mjs';
 import { saveNativeReceipt, nativeReceipts } from '../src/workflow-receipts.mjs';
 import { beat, relayBlocks, relayStatus, codeStamp } from '../src/relay-heartbeat.mjs';
 
-function fixture(t) {
+function fixture(t, initial = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edict-workflow-'));
   const previous = process.env.EDICT_HOME;
   process.env.EDICT_HOME = path.join(dir, 'state');
@@ -52,7 +52,7 @@ function fixture(t) {
   const root = () => { runtime.actor = { owner: true }; };
   const as = member => { runtime.actor = { owner: false, dispatchId: member.dispatchId }; };
   const add = (id = 'W-001', options = {}) => w.add('run-test', { id, title: id, requirement: 'Implement in assigned scope', reads: ['src'], writes: ['src'], resources: [], acceptance: ['Check actual output'], ...options });
-  add();
+  add('W-001',initial);
   const head = (role, work = 'W-001') => w.launch('run-test', role, 'head', role === 'zhongshu' ? undefined : work, { spec: 'Perform only assigned role', generation: 1 }).member;
   const zhongshu = head('zhongshu'); as(zhongshu);
   root(); w.launch('run-test', 'menxia', 'head', undefined, { spec: 'Wait for an authorized plan handoff' });
@@ -75,8 +75,107 @@ import { coordinatorEpoch } from '../src/workflow.mjs';
 
 const brief = {background:'需要選擇',proposal:'更新商店',options:[{label:'改',effect:'顯示全文'},{label:'保留',effect:'維持原樣'}]};
 function askReview(w, id, title, file, blocks, spec={}) {
-  return w.remindAsk(id,title,file,blocks,{brief:spec.kind ? {background:'研究結束',proposal:'檢查結論'} : brief,...spec});
+  return w.remindAsk(id,title,file,blocks,{brief:{background:'研究結束',proposal:'檢查結論'},...spec});
 }
+
+test('carry preserves run controls and cannot overwrite a newer item', t => {
+  const f=fixture(t), id='run-test';
+  f.root();
+  f.runtime.open=()=> 'run-next';
+  f.w.control(id,'pause');
+  const next=f.w.open('Next',id);
+  assert.equal(next.paused,true);
+  assert.throws(()=>f.w.add('run-next',{title:'x',requirement:'x',acceptance:['x']}),/暫停/);
+  f.w.control('run-next','resume');
+  f.w.control('run-next','cancel');
+  assert.throws(()=>f.w.open('Again','run-next'),/取消/);
+});
+
+test('pending work has an exclusive id across carry', t=>{
+  const f=fixture(t), id='run-test', next='run-next';
+  const running=f.launch();
+  f.root();
+  f.runtime.open=()=>next;
+  f.w.open('Next',id);
+  const data={title:'Second',requirement:'new',acceptance:['new test']};
+  assert.throws(()=>f.w.add(next,{...data,id:'W-001'}),/等待搬入/);
+  const added=f.w.add(next,data);
+  assert.equal(added.id,'W-002');
+  f.runtime.rows.find(x=>x.dispatchId===running.member.dispatchId).state='succeeded';
+  f.w.sync(id);f.w.carry(id);
+  assert.deepEqual(f.w.run(next).items[added.id].acceptance,['new test']);
+  assert.equal(f.w.run(next).items['W-001'].title,'W-001');
+});
+
+test('unknown executor left in source Run receives one reminder on destination',t=>{
+  const f=fixture(t);
+  f.runtime.start=()=>{throw Error('response lost')};
+  assert.throws(()=>f.launch(),/response lost/);
+  f.root(); f.runtime.open=()=> 'run-next';
+  f.w.open('Next','run-test');
+  const check=()=>!!f.w.remind('run-next',{interval:0});
+  assert.deepEqual([check(),check(),check()],[false,true,false]);
+  assert.match(f.w.taijian('run-next').body,/舊 Run run-test W-001.*unknown/);
+});
+
+test('numbered follow-up stays in the thread without turning into a decision',t=>{
+  const f=fixture(t),id='run-test'; f.root();
+  askReview(f.w,id,'採用嗎？',null,[],{kind:'proposal'});
+  assert.equal(f.w.remindAnswer(id,'A1: 還有哪些問題？').discussion,true);
+  const part=f.w.run(id).userQuestion.parts[0];
+  assert.equal(part.waiting,'回覆');
+  assert.equal(part.decision,undefined);
+});
+
+test('a later instruction or existing assignment prevents duplicate direct work',t=>{
+  const f=fixture(t),id='run-test'; f.root();
+  const requirement='現在修正 src/c.js 的 null 輸入',userQuote=requirement+'，另研究空字串選項';
+  f.w.receive(id,userQuote);
+  const spec={title:'null',userQuote,requirement,acceptance:['null'],writes:['src/c.js']};
+  const add=extra=>f.w.add(id,{...spec,...extra},{requireRoute:true});
+  add();
+  assert.throws(()=>add({directPart:1}),/交辦/);
+  f.w.receive(id,userQuote);
+  askReview(f.w,id,'方向？',null,[],{kind:'discussion'});
+  const later=f.w.receive(id,'先不要動檔案');
+  assert.throws(()=>f.w.routeRequest(id,later.id,[],'已確認',true),/先核對/);
+  const refs=f.w.requests(id,later.id).rows[0].check;
+  assert.ok(refs.includes('W-002'));
+  f.w.routeRequest(id,later.id,[],'撤回原交辦',true,[],refs.filter(r=>r.startsWith('W')),refs.filter(r=>r.startsWith('R')));
+  assert.throws(()=>add({directPart:1}),/交辦/);
+});
+
+test('partial intake stays open and unrelated review preserves a prior direct instruction',t=>{
+  const f=fixture(t), id='run-test';f.root();
+  const requirement='現在修正 src/c.js 的 null 輸入',userQuote=requirement+'，另研究空字串選項';
+  const receipt=f.w.receive(id,userQuote);
+  askReview(f.w,id,'研究？',null,[],{kind:'discussion'});
+  f.w.remindWithdraw(id,'Q1','已釐清');
+  const data={requirement,userQuote,title:'null',directPart:1,writes:['src/c.js'],acceptance:['null']};
+  const add=extra=>f.w.add(id,{...data,...extra},{requireRoute:true});
+  assert.throws(()=>add({writes:['src']}),/交辦/);
+  assert.throws(()=>add({directPart:2}),/交辦/);
+  add();
+  assert.throws(()=>add(),/交辦/);
+  assert.throws(()=>f.w.routeRequest(id,receipt.id,[],'已修正',true),/未核對/);
+  assert.equal(f.w.requests(id).rows[0].parts[1].outcome,undefined);
+  assert.equal(f.w.routeRequest(id,receipt.id,[],'已核對',true,[{part:2,link:'Q1'}],['W-001']).pending,0);
+});
+
+test('board and watchdog follow the owner of the next reply',t=>{
+  const f=fixture(t),id='run-test'; f.root();
+  const {number,revision}=askReview(f.w,id,'方向？',null,['W-001'],{kind:'discussion'}).userQuestion;
+  const status=()=>briefOf(workflowBoard(f.w.session,id)[0]).line;
+  assert.match(status(),/審查頁討論/);
+  const epoch=coordinatorEpoch(f.w.run(id));
+  const event=f.w.reviewFeedback(id,epoch,{number,revision,changes:[{index:0,action:'回覆',text:'為什麼？'}]});
+  f.w.notifyFeedback(id,epoch,event);
+  assert.match(status(),/待太子回覆/);
+  const check=()=>!!f.w.remind(id,{interval:0});
+  assert.deepEqual([check(),check(),check()],[false,true,false]);
+  f.w.reviewReply(id,'Q1','已有結果');
+  assert.equal(check(),false);
+});
 
 test('Q80–83: discuss, revise and withdraw without granting project writes', t => {
   const f=fixture(t), id='run-test';
@@ -102,6 +201,9 @@ test('Q80–83: discuss, revise and withdraw without granting project writes', t
   send('採用');
   assert.throws(()=>add({authorization:'Q2'}),/授權/);
   ask('authorization');
+  const retry=f.w.remindAsk(id,'提示怎麼寫？',null,[],{kind:'authorization',brief:{background:'舊存檔',proposal:'存檔不支援'},execution:work});
+  assert.equal(retry.reused,true);
+  assert.match(retry.next,/審查頁.*文字只能討論/);
   assert.throws(()=>f.w.remindAnswer(id,'A3: 授權執行'),/審查頁/);
   assert.throws(()=>send('授權執行','但先不要改'),/附帶/);
   assert.throws(()=>f.w.reviewReply(id,'Q3','擴大',{content:'改全部'}),/不可改寫/);
@@ -216,6 +318,9 @@ test('review web saves decisions, retries notice, validates files, origin and re
     const html=await page.text();
     assert.match(html,/id="reply">回覆<.*id="decide">決定<.*id="withdraw">要求撤回</);
     assert.doesNotMatch(html,/id="extra"|收合回覆/);
+    assert.match(html,/id="stale" role="alert"[\s\S]*id="composer"/);
+    assert.match(html,/id="recovery"[\s\S]*查看未送出的草稿/);
+    assert.match(html,/el.readOnly=true/);
     assert.match(html,/button\(nav,'Q'\+x.number/);
     assert.match(html,/tab.dataset.new=count/);
     assert.doesNotMatch(html,/id="news"|add\(tab,'span'/);
@@ -231,7 +336,8 @@ test('review web saves decisions, retries notice, validates files, origin and re
     const remind = f.runtime.remind;
     f.runtime.remind = () => { throw Error('offline'); };
     const ask = {index:1,action:'要求補充',text:'補數字'};
-    assert.deepEqual(await (await send(q,[done,ask])).json(),{saved:true,notified:false});
+    assert.equal((await send(q,[done],{...headers,'content-type':'text/plain'})).status,415);
+    assert.deepEqual(await (await send(q,[done,ask],{...headers,'content-type':'application/json; charset=UTF-8'})).json(),{saved:true,notified:false});
     assert.equal((await send(q,[done])).status,409);
     const saved = new Workflow(f.w.session,f.runtime).run(id);
     assert.equal(saved.userQuestion.parts[0].decision,'結束研究');
@@ -367,7 +473,7 @@ test('intake survives restart and partial routing without exposing prompts to ag
   f.root();
   assert.equal(f.w.receive(run, 'You have 1 orchestration message. Run orca orchestration check'), null);
   const prompt = '查 Starglade，整理採用選項，再比較成本';
-  const { id } = f.w.receive(run, prompt);
+  const { id } = f.w.receive(run, 'You have 1 orchestration message. Run `orca orchestration check --run run_x --terminal term_x`.\r\n' + prompt);
   const reopened = new Workflow('codex:workflow', f.runtime);
   assert.equal(reopened.requests(run).rows[0].text, prompt);
   assert.equal(briefOf(workflowBoard('codex:workflow', run)[0]).requestCount, 1);
@@ -383,7 +489,7 @@ test('intake survives restart and partial routing without exposing prompts to ag
   assert.throws(() => reopened.routeRequest(run, id, [], '', true), /處理結果/);
   assert.deepEqual(reopened.requests(run, id).rows[0].links, ['W-001']);
   askReview(reopened, run, '要採用哪些？');
-  assert.deepEqual(reopened.routeRequest(run, id, ['Q1'], '已交付比較，採用待決定', true).links, ['W-001', 'Q1']);
+  assert.deepEqual(reopened.routeRequest(run, id, ['Q1'], '已交付比較，採用待決定', true, [{part:1,link:'W-001'},{part:2,link:'Q1'},{part:3,link:'W-001'}],['W-001']).links, ['W-001', 'Q1']);
   assert.equal(reopened.requests(run).total, 0);
   assert.equal(reopened.run(run).userQuestion.number, 1);
   reopened.receive(run, 'A1: 甲');
@@ -412,14 +518,21 @@ test('intake works through Codex stdin and Claude CLI with a simulated Orca owne
   };
   const send = prompt => invoke(['scripts/codex-coordinator.mjs', 'receive'],
     JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'workflow', prompt }));
-  assert.equal(send('You have 1 orchestration message. Run orca orchestration check'), null);
-  assert.match(send('first').hookSpecificOutput.additionalContext, /已收件 R/);
+  assert.match(send('You have 1 orchestration message. Run orca orchestration check').hookSpecificOutput.additionalContext,/不回覆使用者/);
+  assert.match(send('You have 2 new orchestration messages.\nfirst').hookSpecificOutput.additionalContext, /已收件 R/);
   const cli = ['skills/edict/scripts/edict.mjs', 'remind'];
   const run = ['--session', 'codex:workflow', '--run', 'run-test'];
   const received = invoke([...cli, 'receive', ...run], '', { EDICT_INCOMING_TEXT: 'second' });
   assert.equal(received.pending, 2);
   assert.deepEqual(invoke([...cli, 'requests', ...run]).rows.map(r => r.text), ['first', 'second']);
-  assert.equal(invoke([...cli, 'resolve', ...run, '--id', received.id, '--links', 'W-001', '--reason', 'registered']).pending, 1);
+  assert.equal(invoke([...cli, 'resolve', ...run, '--id', received.id, '--links', 'W-001', '--reason', 'registered','--spec-file','-'],JSON.stringify({keep:['W-001']})).pending, 1);
+  const multi = invoke([...cli,'receive',...run],'',{EDICT_INCOMING_TEXT:'Fix X AND fix Y, add regression tests for both'});
+  const args = [...run,'--id',multi.id,'--spec-file','-'];
+  invoke([...cli,'link',...args],JSON.stringify({coverage:[{part:1,link:'W-001'}]}));
+  const row = invoke([...cli,'requests',...run,'--id',multi.id]).rows[0];
+  assert.equal(row.parts[0].outcome.link,'W-001');
+  assert.equal(row.parts.filter(p=>!p.outcome).length,2);
+  assert.equal(invoke([...cli,'resolve',...args,'--reason','all tracked'],JSON.stringify({keep:['W-001'],coverage:[{part:2,link:'W-001'},{part:3,result:'verified'}]})).pending,1);
 });
 
 test('intake masks credentials and paginates without deduplicating repeated instructions', t => {
@@ -1020,6 +1133,9 @@ test('stalls sends one CR only for a live draft of this Dispatch with no prompt 
   assert.match(target({ unstick: true }).unstick.reason, /送過一次 CR/);
   const refusals = [
     { draft: 'half typed by a human' },
+    { draft: '# Edict my unsent private draft' },
+    { draft: 'private ' + evidence.draft },
+    { draft: evidence.draft + ' stop' },
     { draft: 'You are working inside Orca.\nTask: ...', updatePrompt: true },
     { draft: 'You have 1 orchestration message. Run `orca orchestration check`.', menu: 'Would you like to run the following command?' },
     { agentWait: { evidence: 'hook' } },
@@ -1034,7 +1150,7 @@ test('stalls sends one CR only for a live draft of this Dispatch with no prompt 
   }
   assert.equal(target().draftMatches, true);
   evidence.draft = 'You are working inside Orca. Dispatch preamble';
-  assert.equal(target().draftMatches, true);
+  assert.equal(target().draftMatches, false);
   evidence.updatePrompt = true;
   assert.deepEqual(target().findings, ['draft', 'update-prompt']);
   assert.equal(sent.length, 1);
@@ -1116,6 +1232,28 @@ test('stalls reports a live agent idle past the threshold with no in-flight work
     assert.deepEqual(target().findings, [], JSON.stringify(change));
     Object.assign(evidence, saved);
   }
+  // The owner started the replacement; the supervisor has not seen the result.
+  const original = f.w.run.bind(f.w);
+  const item = {generation:1,revision:2,result:{contributions:[{operationId:'replacement'}]}};
+  const op = {id:'replacement',operationKind:'replacement',actorId:'root',memberId:'child',state:'settled',work:'W-001',generation:1,revision:2,
+    result:{at:new Date(now-61000).toISOString()}};
+  f.w.run = id => {
+    const r=original(id);
+    r.items['W-001']=item;
+    r.operations[started.operation.id].position='head';
+    r.members.child={supervisor:started.member.id};
+    r.operations.replacement=op;
+    return r;
+  };
+  assert.equal(target({idleMinutes:15}).replacementResult,'replacement');
+  for(const key of ['paused','cancelled','done']) {
+    item[key]=true;
+    assert.deepEqual(target({idleMinutes:15}).findings,[]);
+    item[key]=false;
+  }
+  op.revision=1;
+  assert.deepEqual(target({idleMinutes:15}).findings,[]);
+  f.w.run=original;
   // A head waiting on a subordinate it launched is not idle.
   const run = f.w.run.bind(f.w);
   f.w.run = runId => { const snapshot = run(runId); return { ...snapshot, operations: { ...snapshot.operations,
@@ -1649,6 +1787,15 @@ test('a design-only item closes on its approved plan without an implementation r
   assert.throws(() => f.w.review('run-test', 'W-002', { generation: 1, kind: 'closure-confirmation', digest: proposal.digest, verdict: 'approved', evidence: [f.proof] }), /設計型工作缺少已核可的方案/);
   f.w.review('run-test', 'W-002', { generation: 1, kind: 'plan-approval', digest: proposal.digest, verdict: 'approved', evidence: [f.proof] });
   assert.throws(() => f.w.review('run-test', 'W-002', { generation: 1, kind: 'closure-confirmation', digest: 'wrong', verdict: 'approved', evidence: [f.proof] }), /摘要不符/);
+  f.root();
+  const receipt = f.w.receive('run-test', 'W-002 的方案有涵蓋三種技能嗎？');
+  f.as(f.menxia);
+  assert.throws(() => f.w.review('run-test', 'W-002', { generation: 1, kind: 'closure-confirmation', digest: proposal.digest, verdict: 'approved', evidence: [f.proof] }), /核對後續交辦/);
+  f.root();
+  const pending = f.w.requests('run-test', receipt.id).rows[0];
+  assert.ok(pending.check.includes('W-002'));
+  f.w.routeRequest('run-test', receipt.id, ['W-002'], '已說明涵蓋三種技能，原範圍不變', true, [], pending.check);
+  f.as(f.menxia);
   f.w.review('run-test', 'W-002', { generation: 1, kind: 'closure-confirmation', digest: proposal.digest, verdict: 'approved', evidence: [f.proof] });
   assert.equal(f.w.run('run-test').items['W-002'].done, true);
   // An item that authorizes writes still needs a delivered result.
@@ -1671,6 +1818,17 @@ test('native-bound head hierarchy completes plan, independent acceptance and Men
   assert.throws(() => f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'approved', evidence: [f.proof] }), /職權/);
   const step = () => f.w.taijian('run-test').attention.find(x => x.key === 'review:W-001').text;
   f.root(); assert.match(step(), /等待門下結案確認$/);
+  const check=path.join(f.dir,'test.log');
+  fs.writeFileSync(check,'PASS');
+  f.as(f.xingbu);
+  f.w.review('run-test','W-001',{generation:1,kind:'artifact-acceptance',digest:result.digest,verdict:'approved',evidence:[check]});
+  for (const value of ['FAIL',null]) {
+    if (value) fs.writeFileSync(check,value); else fs.unlinkSync(check);
+    f.as(f.menxia);
+    assert.throws(()=>f.w.review('run-test','W-001',{generation:1,kind:'closure-confirmation',digest:result.digest,verdict:'approved',evidence:[f.proof]}),/獨立驗收/);
+    f.root(); assert.match(step(),/刑部驗收/);
+  }
+  fs.writeFileSync(check,'PASS');
   // A rejected closure names 尚書 as the next actor instead of leaving the item waiting on 門下.
   f.as(f.menxia); f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'rejected', evidence: [f.proof], reason: 'missing integration note' });
   f.root(); assert.match(step(), /等待尚書依門下退回意見修正/);
@@ -2001,7 +2159,7 @@ test('root amends requirement resources, keeping a covered plan and clearing an 
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], reason: 'port' }), /只有原對話/);
   f.root();
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 2, resources: ['vite-5217'], reason: 'port' }), /工作世代不符/);
-  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], title: 'x', reason: 'port' }), /只接受 generation、resources、reads、extraReads、acceptance、userQuote、reason/);
+  assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'], title: 'x', reason: 'port' }), /只接受 generation、resources、reads、extraReads、acceptance、requirement、basis、userQuote、reason/);
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, reason: 'nothing' }), /至少須提供 resources、reads、extraReads 或 acceptance/);
   assert.throws(() => f.w.amend('run-test', 'W-001', { generation: 1, resources: ['vite-5217'] }), /缺少 reason/);
   // The plan uses no resource, so it still fits and keeps its approval.
@@ -2058,6 +2216,12 @@ test("root amends acceptance: dropping or rewording needs the user's words, addi
   const dropped = f.w.amend('run-test', 'W-001', { generation: 1, acceptance: ['Build passes'], userQuote: quote, reason: 'user dropped it' });
   assert.deepEqual(dropped.amendment.changes.acceptance, { from: ['Check actual output', 'Build passes'], to: ['Build passes'] });
   assert.equal(f.w.run('run-test').history.at(-1).userQuote, quote);
+  const current = f.w.show('run-test','W-001').items[0];
+  assert.equal(current.acceptanceUpdated.sequence, dropped.amendment.sequence);
+  assert.equal(current.originalTitle, f.w.run('run-test').items['W-001'].title);
+  assert.match(current.title, /user dropped it/);
+  assert.equal(workflowBoard('codex:workflow','run-test')[0].items[0].title,current.title);
+  assert.deepEqual(current.acceptance,['Build passes']);
   f.as(f.zhongshu);
   assert.deepEqual(f.w.plan('run-test', 'W-001', { generation: 1, description: 'after amend', reads: ['src'], writes: ['src'], acceptance: ['Build passes'] }).acceptance, ['Build passes']);
 });
@@ -2112,7 +2276,12 @@ test('root changes the Run objective with the user\'s words; the reminder and ha
   assert.throws(() => f.w.setObjective('run-test', 'New goal', 'Do the new goal'), /只有目前協調此 Run 的對話/);
   f.root();
   assert.throws(() => f.w.setObjective('run-test', 'New goal'), /使用者原話/);
+  assert.equal(f.w.show('run-test','W-001').objective,'Test independent work');
   const changed = f.w.setObjective('run-test', 'New goal', 'Do the new goal');
+  const scoped = f.w.show('run-test','W-001');
+  assert.equal(scoped.objective,'New goal');
+  assert.ok(Date.parse(scoped.objectiveUpdatedAt));
+  assert.ok(!JSON.stringify(scoped).includes('Do the new goal'));
   assert.equal(changed.objective, 'New goal');
   assert.throws(() => f.w.setObjective('run-test', 'New goal', 'again'), /相同/);
   assert.equal(f.w.taijian('run-test').objective, 'New goal');
@@ -2947,6 +3116,25 @@ test('a worker knowing the coordinator session cannot change session-wide author
   assert.equal(f.w.run('run-test').enabled,true);
 });
 
+test('Windows lock creation retries a transient denial but preserves permanent EPERM', {skip:process.platform !== 'win32'}, t => {
+  const f=fixture(t); f.root();
+  const exited=spawnSync(process.execPath,['-e','']);
+  assert.equal(exited.status,0);
+  const lock=path.join(process.env.EDICT_HOME,'workflow.lock');
+  fs.writeFileSync(lock,JSON.stringify({pid:exited.pid,host:os.hostname()}));
+  const open=fs.openSync, denial=Object.assign(new Error('sharing violation'),{code:'EPERM'});
+  let attempts=0, denied=false;
+  t.mock.method(fs,'openSync',function(file,flags,...rest) {
+    if(flags==='wx' && ((file===lock+'.recovery' && ++attempts===1) || (file===lock && denied))) throw denial;
+    return open.call(this,file,flags,...rest);
+  });
+  f.add('W-002');
+  assert.equal(attempts,2);
+  denied=true;
+  assert.throws(()=>f.add('W-003'),e=>e===denial);
+  assert.ok(!f.w.run('run-test').items['W-003']);
+});
+
 test('two dead-lock recoverers cannot remove a newly acquired live lock', async t => {
   const f=fixture(t), exited=spawnSync(process.execPath,['-e','']);
   assert.equal(exited.status,0);
@@ -3251,7 +3439,7 @@ test('while the user rests taijian sends nothing; an open question holds back on
   assert.equal(f.w.remindRest('run-test', true).released, undefined);
   assert.equal(check(), null); assert.equal(check(), null);
   assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /使用者休息中（剛剛開始）/);
-  assert.match(f.w.sync('run-test').resting.note, /remind back/);
+  assert.match(f.w.sync('run-test').resting.note, /例行進度.*不向使用者發訊息.*可交付成果.*remind back/);
   assert.deepEqual(f.w.remindRest('run-test', false), { resting: null, released: true, tellUser: '已解除休息模式，太監恢復提醒' });
   assert.equal(f.w.remindRest('run-test', false).released, undefined);
   assert.equal(f.w.sync('run-test').resting, null);
@@ -3295,10 +3483,10 @@ test('while the user rests taijian sends nothing; an open question holds back on
   assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待答 2 題.*\nQ5 丙或丁？\nQ6 戊或己？/);
   assert.equal(askReview(f.w, 'run-test', '庚或辛？').total, 4, 'a question asked while others wait joins the same set');
   // A message recorded as an answer that was not one: reopen puts the question back in front with its number.
-  f.w.remindAnswer('run-test', 'A5: 等一下，先看圖');
-  assert.deepEqual(f.w.remindReopen('run-test').voided, '等一下，先看圖');
+  f.w.remindAnswer('run-test', 'A5: 丁');
+  assert.deepEqual(f.w.remindReopen('run-test').voided, '丁');
   assert.match(renderBoard(workflowBoard(f.w.session, 'run-test')), /待答 3 題.*\nQ5 丙或丁？\nQ6 戊或己？\nQ7 庚或辛？/);
-  assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer-void').userQuote, 'A5: 等一下，先看圖');
+  assert.equal(f.w.run('run-test').history.findLast(x => x.action === 'user-answer-void').userQuote, 'A5: 丁');
   for (const answer of ['A5: 丙', 'A6: 戊', 'A7: 庚']) f.w.remindAnswer('run-test', answer);
   assert.equal(f.w.run('run-test').userQuestion, null);
   assert.equal(askReview(f.w, 'run-test', '新的一題？').position, 1, 'a new set starts at 1');
@@ -3661,4 +3849,613 @@ test('root recovers a lost send only after its original head has ended', t => {
   assert.equal(f.w.run('run-test').operations[op.id].state, 'refused');
   assert.equal(f.w.run('run-test').operations[op.id].resolution.by, 'root');
   assert.ok(resolved);
+});
+
+test('chat retains follow-ups, deferral and secondary requests', t=>{
+  const f=fixture(t), id='run-test', w=f.w; f.root();
+  askReview(w,id,'採用嗎？',null,['W-001'],{kind:'proposal'});
+  for(const msg of ['暫緩','還有哪些問題？請先說明。','等一下，先看圖','為什麼']) {
+    assert.equal(w.remindAnswer(id,'A1: '+msg).discussion,true);
+    assert.deepEqual(w.run(id).userQuestion.blocks,['W-001']);
+  }
+  w.reviewReply(id,'Q1','已補圖',{stillValid:true});
+  assert.equal(w.remindAnswer(id,'A1: 採用').answer,'採用');
+  askReview(w,id,'選哪個？');
+  const quote='A2: 甲，另請修正 src/c.js';
+  w.receive(id,quote);
+  w.remindAnswer(id,quote);
+  const row=w.requests(id).rows.find(r=>r.answerTo==='Q2');
+  assert.equal(row.parts[1].text,'另請修正 src/c.js');
+  assert.throws(()=>w.routeRequest(id,row.id,[],'處理完',true),/未核對/);
+  const more=w.receive(id,'修正登入並補測試');
+  assert.throws(()=>w.routeRequest(id,more.id,[],'已說明登入',true),/未核對/);
+});
+
+test('reordered choices reject stale ordinal, identical item keeps decision', t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  askReview(w,id,'採用？',null,[],{brief});
+  assert.throws(()=>w.remindAnswer(id,'A1: 丙'),/選項已更新或不存在/);
+  for (const answer of ['還沒決定','可以先查一下成本嗎']) assert.ok(w.remindAnswer(id,'A1: '+answer).discussion);
+  w.reviewReply(id,'Q1','改順序',{brief:{...brief,options:[...brief.options].reverse()}});
+  assert.throws(()=>w.remindAnswer(id,'A1: 甲'),/選項已更新/);
+  w.remindWithdraw(id,'Q1','已取代');
+  const q=askReview(w,id,'逐項',null,[],{items:[{title:'a'},{title:'b'}]}).userQuestion;
+  w.reviewFeedback(id,coordinatorEpoch(w.run(id)),{number:2,revision:q.revision,changes:[{index:1,action:'回答',text:'甲'}]});
+  w.reviewReply(id,'Q2','補充',{item:2,content:'',files:[]});
+  assert.equal(w.run(id).userQuestion.parts[1].decision,'甲');
+  w.reviewReply(id,'Q2','內容變更',{item:2,content:'變更'});
+  assert.equal(w.run(id).userQuestion.parts[1].decision,undefined);
+});
+
+test('later instructions block unconsumed grants and dispatch, unrelated ones can be resolved', t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  const execution={title:'改字',requirement:'更新文字',writes:['src/message.js'],acceptance:['顯示完整']};
+  const {number,revision}=w.remindAsk(id,'是否執行？',null,[],{kind:'authorization',brief:{background:'現況',proposal:'修改'},execution}).userQuestion;
+  w.reviewFeedback(id,coordinatorEpoch(w.run(id)),{number,revision,changes:[{index:0,action:'授權執行'}]});
+  assert.ok(w.taijian(id).attention.some(x=>x.key==='grant:Q1'));
+  const add=(extra={})=>w.add(id,{...execution,authorization:'Q1',reason:'修改文字',...extra},{requireRoute:true});
+  assert.throws(()=>add({commitFiles:execution.writes}),/移除 commitFiles/);
+  assert.throws(()=>add({title:'改動'}),/核對 title/);
+  const next=w.receive(id,'進度如何？');
+  assert.throws(add,/核對後續/);
+  assert.throws(()=>w.routeRequest(id,next.id,[],'已回報',true),/先核對/);
+  w.routeRequest(id,next.id,[],'已回報',true,[],['Q1','W-001']);
+  const work=add();
+  assert.equal(work.basis.grant.id,'Q1');
+  assert.deepEqual(work.basis.grant.execution.writes,execution.writes);
+  w.receive(id,'先不要改檔案');
+  f.as(f.shangshu);
+  assert.throws(()=>f.head('bingbu',work.id),/核對後續/);
+});
+
+test('only retry a draft when the native preflight positively refused it',t=>{
+  const f=fixture(t),start=f.launch(),id='run-test';f.root();
+  let calls=0;
+  f.runtime.stallEvidence=(_,dispatchId)=>({liveness:'live',draft:dispatchId===start.member.dispatchId?start.operation.spec:null});
+  f.runtime.submitDraft=()=>{if(++calls===1) throw Object.assign(Error('menu'),{code:'EDICT_DRAFT_NOT_SENT'});return {sent:true}};
+  for(let i=0;i<3;i++)f.w.stalls(id,{unstick:true});
+  assert.equal(calls,2);
+});
+
+test('new instructions follow both ordinary project tasks and busy tasks during carry',t=>{
+  const f=fixture(t),w=f.w,id='run-test';
+  const start=f.launch();
+  f.root();
+  f.runtime.open=()=> 'run-next';
+  w.open('next',id);
+  const r=w.receive('run-next','先不要改任何檔案');
+  assert.deepEqual(w.requests('run-next').rows[0].check,['W-001']);
+  assert.throws(()=>w.routeRequest('run-next',r.id,[],'ok',true),/先核對/);
+  w.control('run-next','pause','W-001');
+  w.routeRequest('run-next',r.id,[],'paused',true);
+  f.runtime.rows.find(x=>x.dispatchId===start.member.dispatchId).state='succeeded';
+  w.sync(id); w.carry(id);
+  assert.equal(w.run('run-next').items['W-001'].paused,true);
+});
+test('an explicit withdrawal removes an unused grant and reminder',t=>{
+  const f=fixture(t),w=f.w,id='run-test';f.root();
+  const execution={title:'改字',requirement:'更新文字',writes:['src/message.js'],acceptance:['顯示完整']};
+  const {number,revision}=w.remindAsk(id,'是否執行？',null,[],{kind:'authorization',brief:{background:'現況',proposal:'修改'},execution}).userQuestion;
+  w.reviewFeedback(id,coordinatorEpoch(w.run(id)),{number,revision,changes:[{index:0,action:'授權執行'}]});
+  const r=w.receive(id,'撤回 Q1 授權');
+  const add=()=>w.add(id,{...execution,authorization:'Q1',reason:'修改文字'},{requireRoute:true});
+  assert.throws(add,/核對後續/);
+  w.remindWithdraw(id,'Q1','撤回授權');
+  w.routeRequest(id,r.id,[],'已撤回',true,[],['W-001']);
+  assert.throws(add,/授權/);
+  assert.ok(!w.taijian(id).attention.some(x=>x.key==='grant:Q1'));
+});
+
+test('all project write routes hold dispatch until later messages are reconciled',t=>{
+  const f=fixture(t),w=f.w,id='run-test'; f.root();
+  for (const route of [{reason:'修正程式'},{userQuote:'更新顯示'}])
+    w.add(id,{title:'改字',requirement:'更新文字',writes:['src/message.js'],acceptance:['顯示完整'],...route},{requireRoute:true});
+  const r=w.receive(id,'先不要修改檔案');
+  const refs=w.requests(id,r.id).rows[0].check;
+  assert.deepEqual(refs,['W-001','W-002','W-003']);
+  f.as(f.bingbu);
+  assert.throws(()=>f.launch(),/核對後續/);
+  f.root();
+  for(const ref of refs)w.control(id,'pause',ref);
+  w.routeRequest(id,r.id,[],'已暫停',true);
+  f.as(f.bingbu);
+  assert.throws(()=>f.launch(),/暫停/);
+});
+test('conditional instructions and directories cannot use single-file permission',t=>{
+  const f=fixture(t),id='run-test';f.root();
+  for(const [file,note] of [['src',''],['src/c.js','，僅供討論'],['src/c.js','，等我同意才動手']]){
+    const requirement='現在修正 '+file+' 的錯誤',userQuote=requirement+note;
+    f.w.receive(id,userQuote);
+    assert.throws(()=>f.w.add(id,{title:'修正',userQuote,requirement,writes:[file],acceptance:['測試'],directPart:1},{requireRoute:true}),/交辦/);
+  }
+});
+
+test('alignment: ten discussion turns keep the stop and never grant a decision',t=>{
+  const f=fixture(t), id='run-test', w=f.w; f.root();
+  askReview(w,id,'方向？');
+  for(let n=0;n<10;n++){
+    const quote='A1: '+(n===9?'先不要修改任何檔案':'我想先了解兩個做法的差別 '+n);
+    const {id:receipt}=w.receive(id,quote);
+    const result=w.remindAnswer(id,quote);
+    assert.equal(result.discussion,true);
+    assert.equal(result.pendingRequest,receipt);
+    assert.equal(w.requests(id,receipt).rows[0].text,quote);
+    if(n<9){
+      w.reviewReply(id,'Q1','補充 '+n);
+      w.routeRequest(id,receipt,[],'已回覆，原任務不變',true,[],['W-001']);
+    }
+  }
+  assert.equal(w.run(id).userQuestion.parts[0].log.length,19);
+  f.as(f.bingbu);
+  assert.throws(()=>f.launch(),/核對後續/);
+});
+
+test('alignment: stale web choice retains the accompanying stop once',t=>{
+  const f=fixture(t), id='run-test', w=f.w; f.root();
+  const {number,revision}=askReview(w,id,'位置？',null,[],{brief}).userQuestion;
+  const request={number,revision,messageId:'original',changes:[{index:0,action:'回答',text:'乙，先別發布'}]};
+  const epoch=coordinatorEpoch(w.run(id));
+  w.reviewReply(id,'Q1','已換方案',{title:'新版',brief:{...brief,options:[...brief.options].reverse()}});
+  const event=w.reviewFeedback(id,epoch,request);
+  assert.equal(w.reviewFeedback(id,epoch,request),event);
+  assert.equal(w.requests(id).total,1);
+  assert.equal(w.run(id).userQuestion.parts[0].decision,undefined);
+  assert.equal(w.run(id).feedback.at(-1).stale,true);
+  f.as(f.bingbu);
+  assert.throws(()=>f.launch(),/核對後續/);
+});
+
+test('alignment: a blocking question and web follow-up each hold dispatch',t=>{
+  const f=fixture(t), id='run-test', w=f.w; f.root();
+  const {number,revision}=askReview(w,id,'是否繼續？',null,['W-001']).userQuestion;
+  f.as(f.bingbu);assert.throws(()=>f.launch(),/待處理/);
+  f.root();
+  w.reviewFeedback(id,coordinatorEpoch(w.run(id)),{number,revision,changes:[{index:0,action:'回覆',text:'先停手'}]});
+  w.remindWithdraw(id,'Q1','不再重問');
+  f.as(f.bingbu); assert.throws(()=>f.launch(),/核對後續/);
+});
+
+test('alignment: stop after preparation wins before native start',t=>{
+  const f=fixture(t),id='run-test',w=f.w;
+  const prepared=w.prepare(id,'bingbu','executor','W-001',{generation:1,spec:'Write assigned file'});
+  const count=f.runtime.calls.length;
+  f.root();w.receive(id,'先不要動檔案');f.as(f.bingbu);
+  assert.throws(()=>w.startPrepared(id,prepared),/核對後續/);
+  assert.equal(f.runtime.calls.length,count);
+  assert.equal(w.run(id).operations[prepared.operation.id].state,'refused');
+});
+
+test('alignment: an approval condition cannot be dropped by changing the route',t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  const requirement='現在修正 src/c.js 的錯誤',userQuote=requirement+'，先提方案，收到我的許可再實作';
+  w.receive(id,userQuote);
+  for(const route of [{userQuote,directPart:1},{userQuote},{reason:'需要程式修改'}])
+    assert.throws(()=>w.add(id,{title:'改字',requirement,writes:['src/c.js'],acceptance:['確認文字'],...route},{requireRoute:true}),/交辦/);
+});
+
+test('alignment: explicit file scopes and conditional commands stay distinct',t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  const add=(requirement,writes)=>w.add(id,{title:'修正',requirement,userQuote:requirement,writes,acceptance:['核對結果']},{requireRoute:true});
+  for(const suffix of ['之前先讓我看計畫','會影響資料嗎','的錯誤要等主管點頭才能開始','的錯誤但請勿動手']){
+    const quote='修正 src/a.js '+suffix;
+    const {id:ref}=w.receive(id,quote);
+    assert.throws(()=>add(quote,['src/a.js']),/交辦/);
+    w.routeRequest(id,ref,[],'已回應',true,[],['W-001']);
+  }
+  const quote='修正 src/a.js 和 src/b.js 的錯誤';
+  w.receive(id,quote);
+  assert.throws(()=>add(quote,['src/a.js','src/c.js']),/交辦/);
+  const direct=add(quote,['src/a.js','src/b.js']);
+  assert.equal(direct.id,'W-002');
+  assert.equal(direct.basis.sources[0].text,quote);
+});
+
+test('alignment: a later stop also holds Hanlin delegation',t=>{
+  const f=fixture(t),id='run-test',w=f.w; f.root();
+  const head=w.launch(id,'hanlin','head',undefined,{spec:'待命'}).member;
+  w.receive(id,'先不要改任何檔案');
+  f.as(head);
+  assert.throws(()=>w.launch(id,'hanlin','executor',undefined,{spec:'改字',writes:['src/a.js']}),/核對後續/);
+});
+
+test('alignment: a paused instruction requires a new scoped release',t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  const r=w.receive(id,'先停手 等我點頭才能恢復');
+  w.control(id,'pause','W-001');
+  w.routeRequest(id,r.id,[],'已暫停',true);
+  assert.throws(()=>w.control(id,'resume','W-001'),/恢復指令/);
+  w.receive(id,'恢復 W-002');
+  assert.throws(()=>w.control(id,'resume','W-001'),/恢復指令/);
+  w.receive(id,'恢復 W-001');
+  w.control(id,'resume','W-001');
+  assert.equal(w.run(id).items['W-001'].paused,false);
+});
+
+test('alignment: ordinal with a follow-up question remains open',t=>{
+  const f=fixture(t),id='run-test'; f.root(); askReview(f.w,id,'下一步？');
+  assert.equal(f.w.remindAnswer(id,'A1: 甲\n這樣會更快嗎？').discussion,true);
+  assert.equal(f.w.run(id).userQuestion.number,1);
+});
+
+test('alignment: resolving all receipts cannot revive an older permission',t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  const requirement='請修正 src/c.js 的 null 輸入';
+  const a=w.receive(id,requirement),b=w.receive(id,'先不要改檔');
+  w.routeRequest(id,b.id,[],'已取代',true,[],['W-001'],[a.id]);
+  w.routeRequest(id,a.id,[],'已作廢',true,[],['W-001']);
+  assert.equal(w.requests(id).total,0);
+  assert.throws(()=>w.add(id,{title:'修改',requirement,userQuote:requirement,writes:['src/c.js'],acceptance:['核對']},{requireRoute:true}),/交辦/);
+  askReview(w,id,'研究方向？',null,[],{kind:'discussion'});
+  w.remindWithdraw(id,'Q1','已釐清');
+  w.receive(id,requirement);
+  assert.equal(w.add(id,{title:'修改',requirement,userQuote:requirement,writes:['src/c.js'],acceptance:['核對']},{requireRoute:true}).id,'W-002');
+});
+
+test('alignment: resolving the newest stop first cannot restore an older resume',t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  const r=w.receive(id,'停手');
+  w.control(id,'pause','W-001');w.routeRequest(id,r.id,[],'暫停',true);
+  w.receive(id,'恢復 W-001');
+  const later=w.receive(id,'打錯了先別恢復');
+  w.routeRequest(id,later.id,[],'維持暫停',true);
+  assert.throws(()=>w.control(id,'resume','W-001'),/恢復指令/);
+});
+
+test('alignment: identical text can express a newer intent, retries cannot',t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  const {number,revision}=askReview(w,id,'下一步？').userQuestion;
+  const post=(messageId,text)=>w.reviewFeedback(id,coordinatorEpoch(w.run(id)),{messageId,number,revision,changes:[{index:0,action:'回覆',text}]});
+  const a=post('one','先不要動'); post('two','可以繼續');
+  const b=post('three','先不要動');
+  assert.notEqual(a,b);assert.equal(post('three','先不要動'),b);
+  assert.throws(()=>post('three','可以繼續'),/訊息編號/);
+  assert.equal(w.requests(id).total,3);
+});
+
+test('alignment: a new Hanlin cannot bypass an earlier pending instruction',t=>{
+  const f=fixture(t),id='run-test',w=f.w; f.root();
+  w.receive(id,'先不要改任何檔案');
+  const head=w.launch(id,'hanlin','head',undefined,{spec:'待命'}).member;
+  f.as(head);
+  assert.throws(()=>w.hanlinClaim(id,['src/a.js']),/核對後續/);
+  assert.throws(()=>w.launch(id,'hanlin','executor',undefined,{spec:'改字',writes:['src/a.js']}),/核對後續/);
+});
+test('alignment: complete ordinary requests enter planning once, including tests',t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  for(const [requirement,writes] of [
+    ['修正登入錯誤，更新使用文件，並確認安裝步驟可用。',['src/login.js','README.md']],
+    ['請修正 src/a.js 的登入錯誤並確認測試通過。',['src/a.js']],
+    ['請修正 src/b.js 的錯誤並執行測試',['src/b.js']],
+    ['請修好登入逾時，補上測試並更新說明。',['src/login.js','test/login.js','README.md']]
+  ]){
+    const receipt=w.receive(id,requirement);
+    const add=()=>w.add(id,{title:'修正',requirement,userQuote:requirement,writes,acceptance:['驗證']},{requireRoute:true});
+    assert.equal(add().route.intake,receipt.id);
+    assert.throws(add,/交辦/);
+  }
+});
+test('alignment: pre-existing changes never enter an automatic Git job',t=>{
+  const f=fixture(t); f.root();
+  execFileSync('git',['-C',f.project,'init','-q']);
+  fs.writeFileSync(path.join(f.project,'src','local.txt'),'local edit');
+  assert.throws(()=>f.add('W-002',{commitFiles:['src/local.txt']}),/已有未提交/);
+});
+
+test('alignment: verified scopes cover the full request without granting release',t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  for(const [requirement,writes,allowed] of [
+    ['更新文件就好',['src/billing.js'],false],
+    ['請新增忘記密碼功能',['src/reset.js'],true],
+    ['請修正登入時無法連線',['src/login.js'],true],
+    ['請修正登入錯誤，請勿提交',['src/login.js'],true],
+    ['修正登入錯誤，確認我同意後才可修改及測試',['src/login.js'],false],
+    ['修正登入錯誤，確認先不要修改只做測試',['src/login.js'],false],
+    ['修正登入錯誤只限前端',['backend/login.js'],false],
+    ['修正登入錯誤前先問我',['src/login.js'],false],
+    ['修改登入頁的文字須經我看過才可以動手',['src/login.js'],false],
+    ['請修改登入頁但須待我點頭才可動手',['src/login.js'],false],
+    ['請修正 src/a.js 的錯誤並更新 src/b.js',['src/a.js'],false],
+    ['請修正 src/a.js 的錯誤並更新 src/b.js',['src/a.js','src/b.js'],true],
+    ['修正登入錯誤，更新使用文件，並確認安裝步驟可用。\n請列出各項交付物和驗證結果。對外發布前先問我。',['src/login.js','README.md'],true]
+  ]){
+    const r=w.receive(id,requirement);
+    const add=()=>w.add(id,{title:'修改',requirement,userQuote:requirement,writes,acceptance:['測試']},{requireRoute:true});
+    if(allowed) assert.equal(add().route.intake,r.id);
+    else assert.throws(add,/交辦/);
+  }
+  askReview(w,id,'怎麼做？');
+  assert.equal(w.remindAnswer(id,'A1: 甲\n能否先解釋差異').discussion,true);
+});
+
+test('alignment: one pending clarification survives restart without blocking unrelated work',t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  f.add('W-002'); f.add('W-003');
+  const ask=client=>askReview(client,id,'尚缺使用者的交付偏好',null,['W-002'],{kind:'clarification'});
+  const first=ask(w);
+  const restored=new Workflow(w.session,f.runtime);
+  const second=ask(restored);
+  assert.equal(second.reused,true);
+  assert.equal(second.userQuestion.number,first.userQuestion.number);
+  assert.equal(restored.run(id).history.filter(e=>e.action==='user-question').length,1);
+  f.as(f.bingbu);assert.ok(f.launch().member.dispatchId);
+  f.as(f.zhongshu);assert.ok(f.plan('W-003').digest);
+});
+
+test('alignment: every requested deliverable must appear in scope and survive planning',t=>{
+  const f=fixture(t),id='run-test',w=f.w;f.root();
+  const add=(requirement,writes)=>w.add(id,{title:'修正',requirement,userQuote:requirement,writes,acceptance:['測試']},{requireRoute:true});
+  for(const [quote,writes] of [
+    ['修正登入錯誤會不會造成其他問題',['src/login.js']],
+    ['修正 src/a.js 的錯誤會不會造成問題',['src/a.js']],
+    ['請修正登入錯誤',['src/billing.js','.github/workflows/deploy.yml']],
+    ['修正登入錯誤，更新使用文件，並確認安裝步驟可用。',['README.md']],
+    ['修正 src/login.js 的錯誤，補上測試',['src/login.js']]
+  ]){
+    w.receive(id,quote);
+    assert.throws(()=>add(quote,writes),/交辦/);
+  }
+  const label='請把登入頁按鈕改成「送出」';
+  w.receive(id,label);
+  assert.ok(add(label,['src/login.js']).route.intake);
+  const quote='請幫我修好登入逾時並補回歸測試。';
+  w.receive(id,quote);
+  const item=add(quote,['src/login.js','test/login.js']);
+  assert.ok(item.acceptance.includes('補回歸測試'));
+  f.as(f.zhongshu);
+  const plan={description:'處理逾時',generation:1,writes:['src/login.js']};
+  assert.throws(()=>w.plan(id,item.id,plan),/漏列/);
+  const all={...plan,writes:item.writes,description:'src/login.js：修正登入逾時'};
+  assert.throws(()=>w.plan(id,item.id,all),/選檔依據.*test\/login/);
+  assert.ok(w.plan(id,item.id,{...all,description:all.description+'\ntest/login.js：驗證逾時重試'}).digest);
+});
+
+test('alignment: explicit local-only choice survives closure and reload without a Git question',t=>{
+  const f=fixture(t,{requirement:'修正登入錯誤，請勿提交'}),id='run-test';
+  execFileSync('git',['-C',f.project,'init','-q']);
+  f.as(f.zhongshu);
+  const plan=f.w.plan(id,'W-001',{generation:1,description:'Write src/result.txt',reads:['src'],writes:['src'],acceptanceBy:'menxia'});
+  f.as(f.menxia); f.approve(plan.digest);
+  f.as(f.bingbu); const started=f.launch();
+  const file=path.join(f.project,'src/result.txt');
+  fs.writeFileSync(file,'deliver');
+  f.as(started.member);
+  const {result}=f.w.result(id,started.operation.id,{files:[file]});
+  f.runtime.rows.find(x=>x.dispatchId===started.member.dispatchId).state='succeeded';
+  f.root(); f.w.sync(id); f.as(f.menxia);
+  f.w.review(id,'W-001',{generation:1,kind:'closure-confirmation',digest:result.digest,verdict:'approved',evidence:[f.proof]});
+  f.root();
+  const run=new Workflow('codex:workflow',f.runtime).run(id);
+  assert.deepEqual(run.items['W-001'].gitLinks,[{local:true,reason:'請勿提交'}]);
+  assert.ok(!run.userQuestion && !run.items['W-002']);
+});
+
+test('returned proposal leaves review immediately while the original work stays gated',t=>{
+  const f=fixture(t),w=f.w,id='run-test'; f.root();
+  f.add('W-002');
+  const old=askReview(w,id,'舊圖？',null,['W-001'],{kind:'proposal'}).userQuestion;
+  w.reviewFeedback(id,coordinatorEpoch(w.run(id)),{number:1,revision:old.revision,changes:[{index:0,action:'回覆',text:'畫面不一致，請重做'}]});
+  assert.throws(()=>w.reviewReply(id,'Q1','這版不用了'),/rework/);
+  assert.equal(w.reviewReply(id,'Q1','重做中',{rework:true}).left,0);
+  const fresh=new Workflow('codex:workflow',f.runtime);
+  const r=fresh.run(id);
+  assert.equal(r.userQuestion,null);
+  assert.equal(r.reviewArchive[0].parts[0].log.at(-1).text,'畫面不一致，請重做');
+  assert.equal(r.items['W-002'].cancelled,false);
+  assert.throws(()=>fresh.remindAnswer(id,'A1: 採用'));
+  assert.throws(()=>fresh.remindWithdraw(id,'Q1','再撤一次'),/仍待新版/);
+  const [entry] = fresh.show(id,'W-001').reviews[0].discussion;
+  assert.equal(entry.excerpt,'畫面不一致，請重做');
+  assert.equal(entry.action,'回覆');
+  assert.ok(entry.at);
+  f.as(f.bingbu);
+  assert.ok(!('discussion' in fresh.show(id,'W-001').reviews[0]));
+  f.root();
+  assert.deepEqual(fresh.show(id,'W-001').pendingRework,[1]);
+  const held=fresh.show(id,'W-001').items[0];
+  assert.equal(held.status,'Blocked');
+  assert.match(held.blockedReason,/Q1.*等待新版/);
+  assert.deepEqual(fresh.show(id,'W-002').pendingRework,[]);
+  const receipt=fresh.requests(id).rows[0];
+  fresh.routeRequest(id,receipt.id,[],'已交重做',true,receipt.parts.map((p,i)=>({part:i+1,link:'W-002'})),receipt.check);
+  f.as(f.bingbu); assert.throws(()=>f.launch(),/等待新版/); f.root();
+  const next=askReview(fresh,id,'新版圖？',null,[],{kind:'proposal',replaces:'Q1'}).userQuestion;
+  assert.equal(next.number,2);
+  assert.deepEqual(next.blocks,['W-001']);
+  assert.equal(fresh.run(id).reviewArchive[0].replacedBy,'Q2');
+  assert.equal(fresh.show(id,'W-002').history.find(x=>x.id===receipt.id).sourceId,receipt.id);
+  assert.equal(fresh.requests(id,receipt.id).resolved.text,'畫面不一致，請重做');
+  f.as(f.bingbu); assert.throws(()=>fresh.requests(id,receipt.id),/太子/); f.root();
+  assert.equal(fresh.show(id,'W-001').reviews[0].replacedBy,'Q2');
+  assert.throws(()=>askReview(fresh,id,'另一版？',null,[],{kind:'proposal',replaces:'Q1'}),/待重做/);
+  f.as(f.bingbu); assert.throws(()=>f.launch(),/審奏問題/);
+});
+
+test('scoped compact work query omits unrelated review history and obsolete settled payloads',t=>{
+  const f=fixture(t),w=f.w,id='run-test'; f.root();
+  w.mutate(id,r=>{
+    r.reviewArchive=[{number:97,question:'unrelated'.repeat(10000)}];
+    r.operations.old={id:'old',work:'W-001',generation:0,revision:0,state:'settled',spec:'old'.repeat(10000)};
+    r.messages.push({id:'old',work:'W-001',generation:0,state:'delivered',body:'old'.repeat(10000)});
+  });
+  f.as(f.bingbu);
+  const active=f.launch();
+  f.root();
+  const view=w.show(id,'W-001');
+  const dispatch=view.operations[active.operation.id];
+  assert.ok(dispatch && !('physicalReads' in dispatch) && !('physicalWrites' in dispatch));
+  assert.ok(w.show(id,'W-001',{full:true}).operations[active.operation.id].physicalReads);
+  assert.ok(!view.reviewArchive && !view.operations.old);
+  assert.deepEqual(view.omitted,{operations:1,messages:1});
+  assert.ok(w.show(id,'W-001',{full:true}).operations.old.spec.length>1000);
+});
+
+test('alignment: a replacement preserves the full amendment and cannot widen a cancelled scope',t=>{
+  const f=fixture(t),w=f.w,id='run-test'; f.root();
+  const writes=['total.mjs','total.test.mjs','README.md'];
+  f.add('W-002',{writes,requirement:'先扣退款，不提交'});
+  const change='退款不要扣總額，另列退款合計。保留原本 paid 與 pending 的總額，更新 total.mjs、total.test.mjs、README.md，CLI 不改。';
+  const add=(requirement,files=writes)=>w.add(id,{title:'退款另計',requirement,userQuote:requirement,writes:files,replaces:'W-002',acceptance:['核對金額']},{requireRoute:true});
+  w.receive(id,change);
+  assert.throws(()=>add(change),/改版/);
+  w.control(id,'cancel','W-002');
+  for (const text of [change+'先暫停',change+'可以嗎？',change.replace('README.md','cli.mjs')]) {
+    w.receive(id,text);
+    assert.throws(()=>add(text,text.includes('cli.mjs')?[...writes.slice(0,2),'cli.mjs']:writes),/改版/);
+  }
+  assert.throws(()=>add(change),/改版/);
+  const latest=w.receive(id,change);
+  const item=add(change);
+  assert.equal(item.route.intake,latest.id);
+  assert.equal(item.localOnlyQuote,'不提交');
+  assert.ok(item.acceptance.includes('CLI 不改'));
+  assert.equal(w.run(id).items['W-002'].replacedBy,item.id);
+  assert.throws(()=>add(change),/改版/);
+});
+
+test('work manifest pages preserve the exact delivery and scope', t=>{
+  const f=fixture(t), w=f.w,id='run-test';f.root();
+  f.add('W-002');
+  const files=Array.from({length:101},(_,i)=>({file:path.join(f.project,'src',String(i)),digest:'abc'}));
+  const run=w.run(id);
+  run.items['W-002'].result={files,digest:'version'};
+  w.run=()=>run;
+  const page=n=>w.show(id,'W-002',{page:n});
+  assert.deepEqual([1,2,3].flatMap(n=>page(n).files),files);
+  assert.equal(page(3).digest,'version');
+  assert.throws(()=>page(4),/頁數/);
+  f.as(f.bingbu);
+  assert.throws(()=>page(1),/範圍/);
+});
+
+test('relay resumes the actual supervisor once after owner replacement delivery', async t => {
+  const f = fixture(t), id = 'run-test', started = f.launch();
+  const finish = member => {
+    f.runtime.rows.find(x => x.dispatchId === member.dispatchId).state = 'succeeded';
+    f.root();
+    f.w.sync(id);
+  };
+  finish(started.member);
+  const next = f.w.replace(id, started.member.id, {spec:'Continue implementation', generation:1}, {revive:true});
+  f.as(next.member);
+  const file = path.join(f.project, 'src/result.txt');
+  fs.writeFileSync(file, 'replacement-result');
+  f.w.result(id, next.operation.id, {files:[file]});
+  finish(next.member);
+  const supervisor = f.bingbu.dispatchId;
+  const now = Date.now();
+  f.runtime.stallEvidence = (_, dispatch) => ({ liveness:'live', activity:dispatch === supervisor ? 'idle' : 'working', lastOutputAt:now-5000 });
+  const stalls = f.w.stalls.bind(f.w);
+  f.w.stalls = (run, options) => stalls(run, {...options,now:now+61000});
+  const out = [];
+  for (let i=0;i<2;i++) await runRelay(f.w,id,{once:true,remindInterval:0,output:row=>out.push(row)});
+  const notices = f.runtime.calls.filter(x=>x.body?.includes(next.operation.id));
+  assert.deepEqual(notices.map(x=>x.dispatchId),[supervisor],JSON.stringify(out));
+  assert.equal(f.w.run(id).messages.filter(m=>m.replacementResult===next.operation.id).length,1);
+  assert.equal(f.runtime.calls.some(x=>x.remind?.includes('接替成員')),false);
+});
+
+test('research basis keeps source words separate and invalidates corrected plans', t=>{
+  const f=fixture(t), w=f.w, id='run-test'; f.root();
+  const quote='統一呈現，不可擠壓現有內容', r=w.receive(id,quote);
+  const basis={sources:[r.id],assumptions:['相同尺寸']};
+  const create=basis=>w.add(id,{id:'W-002',title:'版面研究',requirement:'同尺寸',writes:['results'],acceptance:['比較版面'],reason:'研究',basis},{requireRoute:true});
+  assert.throws(()=>create(undefined),/basis/);
+  assert.throws(()=>create({...basis,sources:['R999']}),/交辦原文/);
+  const item=create(basis);
+  assert.equal(item.basis.sources[0].text,quote);
+  f.as(f.zhongshu);
+  const plan=w.plan(id,item.id,{generation:1,description:'比較版面',writes:['results']});
+  f.as(f.menxia);
+  const review={generation:1,kind:'plan-approval',digest:plan.digest,verdict:'approved',evidence:[f.proof]};
+  assert.throws(()=>w.review(id,item.id,review),/basisReview/);
+  assert.throws(()=>w.review(id,item.id,{...review,basisReview:'已核對 R9999'}),/引用/);
+  w.review(id,item.id,{...review,verdict:'rejected',reason:'沒有要求同尺寸'});
+  f.root();
+  const corrected=w.amend(id,item.id,{generation:1,reason:'移除預設結論',requirement:'比較呈現方式',basis:{sources:[r.id],assumptions:[]}});
+  assert.equal(corrected.item.plan,null);
+  assert.equal(corrected.amendment.changes.requirement.from,'同尺寸');
+  assert.equal(corrected.item.requirement,'比較呈現方式');
+  f.as(f.menxia);
+  assert.throws(()=>w.review(id,item.id,{...review,basisReview:r.id+' 核對原文'}),/方案版本/);
+});
+
+test('media review requires opening a matching preview and comparing original sources',t=>{
+  const f=fixture(t),w=f.w,id='run-test'; f.root();
+  const file=path.join(f.project,'screen.png');
+  fs.writeFileSync(file,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+  const basis={sources:[w.receive(id,'不要擠壓').id],assumptions:[],comparison:'對照原畫面'};
+  const submit=basis=>askReview(w,id,'驗收？',file,[],{kind:'artifact',basis});
+  askReview(w,id,'先討論？',file,[],{kind:'discussion'});
+  assert.throws(()=>submit(basis),/inspect/);
+  f.as(f.bingbu);
+  assert.throws(()=>w.inspectMedia(id,file),/太子/);
+  f.root();
+  const preview=w.inspectMedia(id,file);
+  assert.throws(()=>submit(basis),/inspect/);
+  assert.throws(()=>w.mediaPreview(id,file,true),/無效/);
+  assert.equal(w.mediaPreview(id,preview,true,true),fs.readFileSync(file).toString('base64'));
+  fs.appendFileSync(preview,'tamper');
+  assert.throws(()=>w.mediaPreview(id,preview,true),/預覽已變更/);
+  assert.throws(()=>submit(),/basis/);
+  assert.throws(()=>submit({...basis,comparison:''}),/comparison/);
+  const q=submit(basis).userQuestion;
+  assert.equal(q.mediaReview.sources[0].text,'不要擠壓');
+  fs.appendFileSync(file,'changed');
+  assert.throws(()=>w.reviewReply(id,'Q'+q.number,'修訂',{files:[file],basis}),/inspect/);
+  if (spawnSync('ffmpeg',['-version'],{windowsHide:true}).status===0) {
+    const video=path.join(f.project,'review.mp4');
+    execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc=size=128x64:rate=8','-t','10','-movflags','+faststart',video],{windowsHide:true});
+    const sheet=w.inspectMedia(id,video);
+    assert.equal(fs.readFileSync(sheet).subarray(0,3).toString('hex'),'ffd8ff');
+    const submitVideo=()=>askReview(w,id,'影片驗收？',video,[],{kind:'artifact',basis});
+    w.mediaPreview(id,sheet,true);
+    assert.throws(submitVideo,/inspect/);
+    const second=w.inspectMedia(id,video,true);
+    assert.match(second.notice,/從 4 秒/);
+    w.mediaPreview(id,second.preview,true);
+    assert.throws(submitVideo,/inspect/);
+    const last=w.inspectMedia(id,video,true);
+    assert.match(last.notice,/從 8 秒.*片尾/);
+    w.mediaPreview(id,last.preview,true);
+    assert.ok(submitVideo().userQuestion);
+  }
+  assert.throws(()=>askReview(w,id,'新驗收？',file,[],{kind:'artifact',basis}),/inspect/);
+});
+
+test('review wakes a typing client on withdrawal and keeps its draft origin across restarts',async t=>{
+  const f=fixture(t),id='run-test'; f.root();
+  askReview(f.w,id,'確認？');
+  const epoch=coordinatorEpoch(f.w.run(id));
+  let close=await startReviewServer(f.w,id,epoch);
+  t.after(()=>close());
+  const url=new URL(reviewUrl(id,f.w.session));
+  const headers={authorization:'Bearer '+url.hash.slice(1),connection:'close'};
+  const state=await (await fetch(url.origin+'/state',{headers})).json();
+  assert.ok(state.since);
+  const poll=fetch(url.origin+'/changes?since='+state.since,{headers,signal:AbortSignal.timeout(3500)});
+  await new Promise(resolve=>setTimeout(resolve,100));
+  f.w.remindWithdraw(id,'Q1','重做');
+  assert.equal((await (await poll).json()).changed,true);
+  close();
+  close=await startReviewServer(f.w,id,epoch);
+  const next=new URL(reviewUrl(id,f.w.session));
+  assert.equal(next.origin,url.origin);
+  assert.notEqual(next.hash,url.hash);
+  assert.equal((await fetch(next.origin+'/state',{headers})).status,403);
+  headers.authorization='Bearer '+next.hash.slice(1);
+  const fresh=await (await fetch(next.origin+'/state',{headers})).json();
+  assert.deepEqual(fresh.questions,[]);
+});
+
+test('omitting a source and supplying empty sources both require an independent original',t=>{
+  const f=fixture(t),w=f.w,id='run-test';f.root();
+  const item=w.add(id,{title:'釐清範圍',requirement:'先查證',reason:'研究',acceptance:['交付出處'],writes:['results'],basis:{sources:[],assumptions:[]}},{requireRoute:true});
+  assert.equal(item.basis.unverified,true);
+  f.as(f.zhongshu);
+  const plan=w.plan(id,item.id,{generation:1,description:'查證',writes:['results']});
+  f.as(f.menxia);
+  const review={generation:1,kind:'plan-approval',digest:plan.digest,verdict:'approved',evidence:[f.proof],basisReview:'僅限查證'};
+  assert.throws(()=>w.review(id,item.id,review),/originalSource/);
+  const source='交接記錄第 2 行「先查證」';
+  assert.equal(w.review(id,item.id,{...review,originalSource:source}).originalSource,source);
 });

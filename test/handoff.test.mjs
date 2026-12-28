@@ -250,3 +250,21 @@ else out({ code: 'unsupported', message: args.join(' ') }, false);
   assert.notEqual(cli('term-old', ['control', 'pause', '--run', 'run-1']).status, 0);
   assert.equal(cli('term-new', ['control', 'pause', '--run', 'run-1']).status, 0);
 });
+
+test('recover lost takeover response only after owner changed, without another takeover', t => {
+  const f=fixture(t), packet=f.w.handoffExport(f.run);
+  const takeover=f.runtime.takeover.bind(f.runtime);
+  f.runtime.caller='new';
+  f.runtime.takeover=(...args)=>{takeover(...args);throw Error('lost reply')};
+  assert.equal(f.w.handoffAccept(packet).handoff.state,'accepted');
+  assert.equal(f.runtime.takeovers.length,1);
+  assert.throws(()=>f.w.handoffAccept(packet),/已完成/);
+});
+
+test('handoff cannot archive another run with outstanding intake', t => {
+  const f=fixture(t);
+  f.w.control(f.run,'cancel','W-001');
+  f.w.receive(f.run,'請補測試');
+  const next=f.w.open('new').id;
+  assert.throws(()=>f.w.handoffExport(next),/另有未結束/);
+});

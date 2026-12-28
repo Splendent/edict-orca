@@ -18,6 +18,25 @@ export const actions = {
   git: ['甲','乙','回覆','提問','暫緩']
 };
 const open = new Set(['回覆','提問','要求修改','要求補充','退回重做','暫緩']);
+// Chat cannot grant permission. Structured decisions must match the current choices.
+export function chatChange(q, answer) {
+  const kind = q.gitJob ? 'git' : q.kind || 'question';
+  const reply = { index:0, action:'回覆', text:answer };
+  if (q.execution) required(!answer.startsWith('授權執行'), '請在審查頁確認執行範圍後授權');
+  if (actions[kind].includes(answer) && (!open.has(answer) && answer !== '回答' || answer === '暫緩'))
+    return { index:0, action:answer };
+  if (kind === 'git') required(/[?？]/.test(answer), '請明確選擇甲（commit）或乙（留在本機）');
+  if (kind !== 'question') return reply;
+  if (/[?？]|(?:先別|先不|先停|暫停|請勿|還沒|再決定|討論|為什麼|嗎|如何|能否|可否|是否|先解釋|先說明|先了解)/.test(answer)) return reply;
+  const options = q.brief?.options;
+  if (options) {
+    const ordinal = [...'甲乙丙丁戊己庚辛壬癸'].indexOf(answer);
+    if (ordinal >= 0) {
+      required(q.parts[0].version === 1 && options[ordinal], '選項已更新或不存在，請在審查頁核對選項與影響');
+    } else if (!options.some(option => option.label === answer)) return reply;
+  } else if (!/^(?:[甲乙丙丁戊己庚辛壬癸A-Z](?:\r?\n[\s\S]+)?|yes|no|好|不用|續修|同意|不同意|可以|不可以|確定|取消|決定[：:]\s*\S[\s\S]*)$/i.test(answer)) return reply;
+  return { index:0, action:'回答', text:answer };
+}
 export function reviewType(file) {
   const ext = path.extname(file).toLowerCase();
   return types[ext] || (['.json','.log','.csv'].includes(ext) ? 'text/plain' : null);
@@ -144,12 +163,13 @@ export function replyReview(q, body, spec = {}) {
   const nextKind = spec.kind ?? q.kind;
   if (nextKind !== q.kind) required(['discussion','clarification','proposal','report','question'].includes(q.kind) &&
     ['discussion','clarification','proposal','report','question'].includes(nextKind) && spec.brief, '轉換審奏類型需完整 brief，不能轉為授權');
-  const changing = spec.brief !== undefined || spec.title !== undefined;
-  required(!q.execution || !(changing || spec.files !== undefined || spec.content !== undefined), '授權範圍不可改寫，請撤題後重新提出');
+  const submitted = spec.brief !== undefined || spec.title !== undefined;
+  required(!q.execution || !(submitted || spec.files !== undefined || spec.content !== undefined), '授權範圍不可改寫，請撤題後重新提出');
+  required(!submitted || !q.gitJob, 'Git 題目不可改寫');
+  const title = spec.title ?? q.question;
+  const next = submitted ? briefFor(title, nextKind || 'question', spec.brief) : q.brief;
+  const changing = nextKind !== q.kind || title !== q.question || JSON.stringify(next) !== JSON.stringify(q.brief);
   if (changing) {
-    required(!q.gitJob, 'Git 題目不可改寫');
-    const title = spec.title ?? q.question;
-    const next = briefFor(title, nextKind || 'question', spec.brief);
     required(!q.parts.some(part => part.decision), '已有部分決定，不可更換整題方案');
     const previous = displayBrief(q, q.kind);
     const snapshot = previous ? [q.question, previous.background, previous.proposal, ...previous.choices].join('\n') : q.question;
@@ -162,11 +182,13 @@ export function replyReview(q, body, spec = {}) {
     q.question = title;
     q.brief = next;
   }
-  if (changing || spec.content !== undefined || spec.files !== undefined) {
+  const nextFiles = spec.files === undefined ? row.files : files(spec.files);
+  const refreshed = (submitted || spec.files !== undefined || spec.content !== undefined) && q.attachment && !currentFile(q.attachment);
+  if (changing || refreshed || (spec.content !== undefined && spec.content !== row.content) || JSON.stringify(nextFiles) !== JSON.stringify(row.files)) {
     required(spec.content === undefined || typeof spec.content === 'string', '內容需為文字');
     if (row.content) row.log.push({ action:'舊版', text:row.content, version:row.version, at:new Date().toISOString() });
     if (spec.content !== undefined) row.content = spec.content;
-    if (spec.files !== undefined) row.files = files(spec.files);
+    row.files = nextFiles;
     if (q.attachment && !currentFile(q.attachment)) {
       required(q.parts.length === 1, '共用附件變更請另開新版審查');
       q.attachment = files([q.file])[0];

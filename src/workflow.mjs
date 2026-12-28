@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { setupReview, version as reviewVersion, pendingQuestions, applyFeedback, replyReview } from './review.mjs';
+import { setupReview, version as reviewVersion, pendingQuestions, chatChange, applyFeedback, replyReview } from './review.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -47,7 +47,7 @@ function memberSummary(run, member) {
   const nativeOperation = operations.findLast(x => x.dispatchId && x.dispatchId === member.dispatchId);
   const op = operations.findLast(x => x.dispatchId && x.dispatchId === member.dispatchId || x.state === 'message-delivered') || operations.at(-1);
   const item = run.items[op?.work], supervisor = run.members[member.supervisor];
-  const assignment = displayText(op?.title || item?.title || (member.id === 'root' ? '需求與工作控制' : '協調與交接'));
+  const assignment = displayText((item && amendedTitle(run, item)?.title) || op?.title || item?.title || (member.id === 'root' ? '需求與工作控制' : '協調與交接'));
   const title = member.title || ROLES[member.role]?.name || member.role;
   const label = `${title}｜${op?.work ? `${displayText(op.work)} ` : ''}${assignment}${supervisor ? `｜←${supervisor.title || ROLES[supervisor.role]?.name}` : ''}｜${member.id.slice(0, 8)}`;
   return { memberId: member.id, role: member.role, position: member.position, title, label, assignment,
@@ -102,10 +102,74 @@ function archivable(run) {
   return { operations, messages };
 }
 const archiveFile = runId => path.join(home(), 'archive', `${encodeURIComponent(runId)}.jsonl`);
+function recentDiscussion(q) {
+  const latest = new Map();
+  for (const [index, part] of (q.parts || []).entries()) for (const e of part.log || []) {
+    if (!['回覆','提問','要求修改','要求補充','退回重做','代理回覆'].includes(e.action) || !e.text) continue;
+    const agent = e.action === '代理回覆';
+    if ((latest.get(agent)?.at || '') > (e.at || '')) continue;
+    latest.set(agent, {part:index + 1, version:e.version, at:e.at, action:e.action,
+      excerpt:e.text.length > 240 ? e.text.slice(0,240) + '…' : e.text});
+  }
+  return [...latest.values()].sort((a,b) => (b.at || '').localeCompare(a.at || ''));
+}
+// Never promote a coordinator's paraphrase to a recorded user instruction.
+function verifyMedia(run, db, q, spec) {
+  if (['discussion','clarification'].includes(q.kind)) { delete q.mediaReview; return; }
+  const media = [q.attachment, ...q.parts.flatMap(p=>p.files)].filter(a=>/^(image|video)\//.test(a?.type));
+  if (!media.length) { delete q.mediaReview; return; }
+  const receipts = media.map(a=>{
+    const receipt = run.mediaChecks?.[hash(a.file)];
+    if (!receipt?.opened || receipt.more || (a.type.startsWith('video/') && !receipt.segment) || receipt.digest !== mediaDigest(a.file))
+      fail('請先用 inspect 搭配 options.file 逐一查看本版媒體，再附 spec.basis.sources、assumptions 與 comparison：'+a.name);
+    return receipt.digest;
+  });
+  const basis = workBasis(db.intake?.[run.id],spec?.basis);
+  if (!basis.sources.length) fail('媒體送審需指定原始交辦 R 編號');
+  q.mediaReview = {...basis, comparison:text(spec.basis.comparison,'basis.comparison（來源比對或不適用原因）'),receipts};
+}
+function mediaBytes(file) {
+  const stat = fs.statSync(file);
+  if (!stat.isFile() || stat.size>128*1024*1024) fail('查驗限 128 MiB 內的媒體檔');
+  return fs.readFileSync(file);
+}
+function mediaDigest(file) { return createHash('sha256').update(mediaBytes(file)).digest('hex'); }
+
+function workBasis(entries, basis, previous = []) {
+  if (!Array.isArray(basis?.sources)) fail('請用 basis.sources 列出原始交辦 R 編號，basis.assumptions 列出團隊假設，無假設填 []');
+  const sources = list(basis.sources, 'basis.sources').map(id => {
+    const source = entries?.find(x => x.id === id && !x.viaHanlin) ?? previous.find(x => x.id === id);
+    if (!source || source.text === '<REDACTED>' || source.text.endsWith('…（已截短）')) fail('找不到完整交辦原文 ' + id);
+    return {id, text:source.text};
+  });
+  if (!sources.length && entries?.some(x => !x.viaHanlin && x.text !== '<REDACTED>' && !x.text.endsWith('…（已截短）'))) fail('請指定相關原始交辦 R 編號，不可拿團隊假設代替原話');
+  return {sources, assumptions:list(basis.assumptions, 'basis.assumptions'), ...(!sources.length ? {unverified:true} : {})};
+}
+
+function workContext(run, item, owner) {
+  const related = q => q.blocks?.includes(item.id) || q.gitJob?.source === item.id;
+  const questions = [...run.reviewArchive || [], ...run.answeredQuestions || [], ...pendingQuestions(run)].filter(related);
+  const ids = new Set([item.id, ...questions.map(q => 'Q'+q.number)]);
+  const history = run.history.filter(x => x.work === item.id || x.links?.some(id => ids.has(id)))
+    .map(x => x.action === 'request-resolved' ? {...x,sourceId:x.sourceId ?? null} : x);
+  const reviews = questions.map(q => ({
+    ...(owner && q.parts?.length && {discussion:recentDiscussion(q)}),
+    number:q.number, title:(q.question || '').split('\n')[0], at:q.at, answer:q.answer, userQuote:q.userQuote,
+    withdrawnAt:q.withdrawnAt, reason:q.reason, replaces:q.replaces, replacedBy:q.replacedBy,
+    ...(q.gitJob && {fileCount:q.gitJob.files.length})
+  }));
+  const folders = new Map();
+  for (const {file} of item.result?.files || []) {
+    const dir = path.dirname(path.relative(run.project,file));
+    folders.set(dir,(folders.get(dir) || 0)+1);
+  }
+  return {history,reviews,deliveryByFolder:Object.fromEntries(folders),
+    ...(folders.size && {fileDigestFormat:'SHA-256(JSON.stringify(Buffer))'})};
+}
 function compactView(view, { files }) {
   const bodies = new Map(view.messages.map(m => [m.id, m.body]));
   const operations = Object.fromEntries(Object.entries(view.operations).map(([id, op]) => {
-    const { receiptHistory, rawReceipt, recovery, deliveryCheck, receipt, native, spec, result, ...rest } = op;
+    const { physicalReads, physicalWrites, receiptHistory, rawReceipt, recovery, deliveryCheck, receipt, native, spec, result, ...rest } = op;
     const inMessage = spec !== undefined && bodies.get(op.id) === spec;
     return [id, { ...rest,
       ...(receipt !== undefined ? { receipt: receiptIds(receipt) } : {}),
@@ -236,6 +300,13 @@ function executionScope(data) {
   const writes = safeRanges(data?.writes, 'writes'), acceptance = list(data.acceptance, 'acceptance');
   if (!writes.length || writes.includes('*') || !acceptance.length) fail('執行授權需具體寫入範圍及驗收條件');
   return { title:text(data.title, 'title'), requirement:text(data.requirement, 'requirement'), writes, acceptance };
+}
+
+const unusedGrant = q => q.execution && q.answer === '授權執行' && !q.withdrawnAt && !q.usedBy;
+export function unusedGrants(run) {
+  return [...run.answeredQuestions || [], ...run.reviewArchive || []]
+    .filter(unusedGrant)
+    .map(({number, execution}) => ({ authorization:'Q' + number, ...execution }));
 }
 
 function needsGrant(run, writes) {
@@ -395,12 +466,22 @@ function deadLock(snapshot) {
   if (owner.host !== os.hostname() || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) return false;
   try { process.kill(owner.pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; }
 }
+function openLock(file) {
+  // Windows can deny exclusive creation while the previous lock is being deleted.
+  for (let attempt = 0; ; attempt++) {
+    try { return fs.openSync(file, 'wx', 0o600); }
+    catch (error) {
+      if (process.platform !== 'win32' || error.code !== 'EPERM' || attempt >= 2) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+}
 function recoverLock(file) {
   const original = lockSnapshot(file);
   if (!deadLock(original)) return false;
   const recovery = file + '.recovery';
   let fd;
-  try { fd = fs.openSync(recovery, 'wx', 0o600); }
+  try { fd = openLock(recovery); }
   catch (error) { if (error.code === 'EEXIST') return false; throw error; }
   try {
     fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, host: os.hostname() }));
@@ -415,7 +496,7 @@ function acquireWorkflowLock(lock) {
   const deadline = Date.now() + 30_000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
   for (;;) {
-    try { return fs.openSync(lock, 'wx', 0o600); }
+    try { return openLock(lock); }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       if (recoverLock(lock)) continue;
@@ -467,14 +548,11 @@ function isWakeNotice(draft) {
   const command = text.replace(/^You have \d+ (?:new )?orchestration messages?\b[.!]?\s*/i, '');
   return !command || /^Run `?orca orchestration check(?: --run [\w-]+)?(?: --terminal [\w-]+)?`?\.?$/i.test(command);
 }
-function dispatchDraft(draft, specs) {
-  const text = squash(draft);
-  if (/^You are working inside Orca\b/i.test(text) || /^# Edict /u.test(text) || /^You have \d+ (new )?orchestration messages?\b/i.test(text)) return true;
-  return specs.some(spec => {
-    const body = squash(spec);
-    if (body.length < 20) return false;
-    return text.includes(body.slice(0, 80)) || text.length >= 20 && body.startsWith(text);
-  });
+function dispatchDraft(draft, specs, runId, handle) {
+  if (specs.some(spec => draft === spec)) return true;
+  if (!isWakeNotice(draft) || !/^You have \d+ (?:new )?orchestration messages?[.!]? Run .*orca orchestration check/.test(draft)) return false;
+  const run = draft.match(/--run ([\w-]+)/)?.[1], terminal = draft.match(/--terminal ([\w-]+)/)?.[1];
+  return (!run || run === runId) && (!terminal || terminal === handle);
 }
 const THREE_HEADS = ['zhongshu', 'menxia', 'shangshu'];
 function getRun(db, session, runId) {
@@ -546,6 +624,15 @@ function currentHolder(run, memberId) {
   for (const seen = new Set(); member?.retired && member.replacedBy && !seen.has(member.id);) { seen.add(member.id); member = run.members[member.replacedBy]; }
   return member;
 }
+function amendedTitle(run, item) {
+  const change = run.history.findLast(x => x.work === item.id && x.action === 'amend' && (x.changes?.acceptance || x.changes?.requirement || x.changes?.basis));
+  return change && {
+    title: '修訂 #' + change.sequence + ' · ' + displayText(change.reason),
+    originalTitle: item.title,
+    acceptanceUpdated: {sequence:change.sequence, at:change.at, reason:change.reason,
+      note:'originalTitle 保留立案標題；歷次需求見 history，現行需求見 requirement。修訂部分以目前 acceptance 及核對過的使用者更正為準。'}
+  };
+}
 function itemFor(run, id) { return run.items[id] || fail('工作項目不存在'); }
 function generationFor(item, value) { if (value !== item.generation) fail('工作世代不符或未指定；舊指令不能作用於重新授權的工作'); }
 function controlAllowed(run, item, active = true) {
@@ -564,7 +651,8 @@ function reviewStep(run, item) {
   const open = implementing(run, item).length;
   if (open) return `部門實作（${open} 項子工作還在進行）`;
   const accepted = run.decisions.findLast(x => x.kind === 'artifact-acceptance' && x.work === item.id && x.generation === item.generation && x.digest === item.result.digest);
-  if (acceptedByXingbu(item) && accepted?.verdict !== 'approved') return '刑部驗收成果';
+  if (accepted?.verdict === 'rejected') return '尚書依退回意見安排修正與重驗，超出授權或無法解決時立即回報';
+  if (acceptedByXingbu(item) && (accepted?.verdict !== 'approved' || !validEvidence(accepted.evidence))) return '刑部驗收成果';
   // A rejected closure of the current result goes back to 尚書; a changed result needs a new acceptance anyway.
   const closure = run.decisions.findLast(x => x.kind === 'closure-confirmation' && x.work === item.id && x.generation === item.generation && x.digest === item.result.digest);
   return closure?.verdict === 'rejected' ? '尚書依門下退回意見修正（成果有變更須重新經刑部驗收；只補證據時再交門下確認）' : '門下結案確認';
@@ -606,9 +694,10 @@ function readGit(root, args, input) {
   return result.stdout;
 }
 
+const workIdTaken = (run, id) => !!run.items[id] || run.reservedWorkIds?.includes(id);
 function nextWorkId(run) {
   let n = Object.keys(run.items).length + 1;
-  while (run.items['W-' + String(n).padStart(3, '0')]) n++;
+  while (workIdTaken(run, 'W-' + String(n).padStart(3, '0'))) n++;
   return 'W-' + String(n).padStart(3, '0');
 }
 
@@ -617,7 +706,7 @@ function queueCommit(run, db, job) {
   const title = '工部提交 ' + job.source + ' 的核准檔案';
   const requirement = '只在 gitJob.root 提交 gitJob.files 列出的版本。不可夾帶其他變更、推送或合併。工部以 work result 回報 commit 完整雜湊及操作成果目錄內的證據。';
   run.items[id] = { id, title, requirement, createdBy: 'root', generation: 1, revision: 0,
-    reads: ['*'], extraReads: [], writes: [], resources: [job.resource], gitJob: job,
+    reads: ['*'], extraReads: [], writes: [], resources: [job.resource], gitJob: job, instructionSequence:db.sequence,
     acceptance: ['Git commit 僅包含核准的交付檔案，版本相符'], paused: false, cancelled: false,
     done: false, plan: null, result: null, authors: [] };
   run.history.push({ action: 'git-queued', work: id, source: job.source, sequence: ++db.sequence, at: new Date().toISOString() });
@@ -702,10 +791,11 @@ function deliveryGit(run, db, actor, item, exclusions) {
   }
   if (exempt.size) fail('Git 例外只適用於本次交付的未追蹤檔案');
   for (const { authorized, job } of jobs) {
-    if (authorized) links.push({ work: queueCommit(run, db, job) });
+    if (item.localOnlyQuote) links.push({ local:true, reason:item.localOnlyQuote });
+    else if (authorized) links.push({ work: queueCommit(run, db, job) });
     else {
       const names = job.files.map(row => path.relative(job.root, row.file));
-      const body = item.id + '「' + item.title + '」已結案。要把這 ' + names.length + ' 個檔案提交至 Git 嗎？\n' +
+      const body = item.id + '「' + (amendedTitle(run, item)?.title || item.title) + '」已結案。要把這 ' + names.length + ' 個檔案提交至 Git 嗎？\n' +
         job.root + '\n' + names.join('\n') + '\n甲：交工部 commit。乙：留在本機，不提交。';
       const { userQuestion } = enqueueQuestion(run, db, actor.id, body, null, []);
       userQuestion.gitJob = job;
@@ -796,15 +886,16 @@ function evidence(paths) {
   });
 }
 function validEvidence(rows) {
-  return rows.every(x => fs.existsSync(x.file) && fileDigest(x.file) === x.digest);
+  try { return !!rows?.length && rows.every(x => fs.statSync(x.file).isFile() && fileDigest(x.file) === x.digest); }
+  catch { return false; }
 }
 function outstanding(run, item) {
   return Object.values(run.operations).filter(x => (!item || x.work === item.id && x.generation === item.generation) && ['submitted', 'unknown', 'accepted'].includes(x.state));
 }
 // Orca's run-use keeps only the Run it names, so a handoff can move one open Run; every other Run of the session
 // must already be finished and quiet, and is archived when the handoff completes.
-function runSettled(run) {
-  if (run.userQuestion?.gitJob || run.laterQuestions?.some(q => q.gitJob) || Object.values(run.items).some(item => item.gitRetry)) return false;
+function runSettled(run, db) {
+  if (db.intake?.[run.id]?.length || pendingQuestions(run).length || unusedGrants(run).length || Object.values(run.items).some(item => item.gitRetry)) return false;
   return !outstanding(run).length && !run.messages.some(x => ['submitted', 'unknown', 'forwarding', 'owner-required', 'awaiting-start'].includes(x.state)) &&
     Object.values(run.items).every(item => item.done || item.cancelled);
 }
@@ -818,8 +909,18 @@ function itemBlockers(run, id) {
 // the old Run keeps that approval (same generation, revision and digest: nothing changed since 門下 approved it),
 // recorded with its source. Delivered results stay behind and are verified again. An item still busy is held in the old
 // Run (no new work) and moves on a later call, once its executors and messages have ended.
+function checkCarrySource(run) {
+  if (run.archived) fail('舊 Run 已封存，不能搬移');
+  if (run.cancelled) fail('舊 Run 已取消，不能搬移');
+  if (run.reservedWorkIds?.length) fail('仍有工作等待搬入，請先完成原交接');
+}
 function carryItems(db, from, to) {
-  if (from.archived) fail('舊 Run 已封存，不能搬移');
+  checkCarrySource(from);
+  if (to.cancelled || to.movedTo) fail('搬入目標已取消或移轉');
+  if (!to.carriedFrom && from.paused) {
+    to.paused = true;
+    if (from.heldAt !== undefined) to.heldAt = from.heldAt;
+  }
   const at = new Date().toISOString(), moved = [], approved = [], droppedResults = [];
   const copy = (item, source) => ({ ...structuredClone(item), result: null, authors: [], carryPending: undefined, carriedFrom: { run: from.id, work: item.id, generation: item.generation, revision: item.revision, ...source } });
   const open = Object.values(from.items).filter(x => !x.done && !x.cancelled);
@@ -834,6 +935,7 @@ function carryItems(db, from, to) {
   }
   for (const item of open) {
     if (waiting.has(item.id)) { item.carryPending = to.id; continue; }
+    if (to.items[item.id]) fail(item.id + ' 搬入時編號衝突，已保留兩邊的工作');
     to.items[item.id] = copy(item);
     const decision = approval(from, item);
     if (decision) { to.decisions.push({ ...structuredClone(decision), id: randomUUID(), carriedFrom: { run: from.id, decision: decision.id } }); approved.push(item.id); }
@@ -861,6 +963,11 @@ function carryItems(db, from, to) {
     to.reminders = structuredClone(from.reminders || []);
     // Transfer the conversation once, even if some blocked work moves later.
     to.lastQuestionNumber = questionSerial(from);
+    if (from.latestIntake) to.latestIntake = from.latestIntake;
+    if (db.resolvedIntake?.[from.id]) {
+      db.resolvedIntake[to.id] = db.resolvedIntake[from.id];
+      delete db.resolvedIntake[from.id];
+    }
     if (db.intake?.[from.id]) {
       db.intake[to.id] = db.intake[from.id];
       delete db.intake[from.id];
@@ -870,6 +977,7 @@ function carryItems(db, from, to) {
       delete from[key];
     }
   }
+  to.reservedWorkIds = waiting.size ? Object.keys(from.items).filter(id => !to.items[id]) : [];
   from.movedTo = to.id; from.carryTo = waiting.size ? to.id : null;
   if (moved.length) {
     from.history.push({ action: 'carried-out', to: to.id, items: moved, sequence: ++db.sequence, actor: 'root', at });
@@ -884,7 +992,7 @@ function carryNote(carried) {
     carried.waiting.length ? `仍有在途工作的項目留在舊 Run、不再派新工作，在途工作結束後由 relay 自動搬移（或執行 edict run carry --run ${carried.from}）：${carried.waiting.map(x => x.work).join('、')}` : null].filter(Boolean).join('；');
 }
 function otherOpenRuns(db, session, runId) {
-  return Object.values(db.runs).filter(x => x.session === session && x.id !== runId && !x.archived && !runSettled(x)).map(x => x.id);
+  return Object.values(db.runs).filter(x => x.session === session && x.id !== runId && !x.archived && !runSettled(x, db)).map(x => x.id);
 }
 function handoffPending(run) {
   return {
@@ -1091,8 +1199,11 @@ function viewDigest(file) {
 }
 
 function acceptanceBlockers(run, item, checkFiles) {
-  if (item.done || item.cancelled || !item.result || !item.plan || item.result.generation !== item.generation) return [];
-  const required = requiredOperations(run, item), blockers = [];
+  if (item.done || item.cancelled) return [];
+  const blockers = pendingRework(run).filter(q => q.blocks?.includes(item.id))
+    .map(q => ({kind:'pending-rework',number:q.number}));
+  if (!item.result || !item.plan || item.result.generation !== item.generation) return blockers;
+  const required = requiredOperations(run, item);
   // The polling status bar reports recorded progress without rehashing deliveries.
   const changed = checkFiles ? item.result.files.filter(x => viewDigest(x.file) !== x.digest).map(x => x.file) : [];
   if (changed.length) {
@@ -1117,7 +1228,7 @@ function unacceptedOverlap(run, work, root, writes) {
   }).filter(Boolean);
 }
 function blockerText(item, blockers) {
-  return blockers.map(b => b.kind === 'changed-files'
+  return blockers.map(b => b.kind === 'pending-rework' ? 'Q' + b.number + ' 已退回，等待新版審查' : b.kind === 'changed-files'
     ? `成果中 ${b.files.length} 個檔案在交件後被改過（${b.files.slice(0, 3).map(x => path.basename(x)).join('、')}${b.files.length > 3 ? ' 等' : ''}${b.by.length ? `；之後由 ${b.by.slice(0, 5).join('、')} 交件修改` : ''}），刑部無法驗收原交件內容：請尚書以續辦請原作者重新提交目前版本，或此項已被其他項目取代時 edict control cancel --work ${item.id}`
     : `${b.operations.length} 筆實作嘗試未啟動或已結束但沒有成功交付（${b.operations.slice(0, 3).map(x => `${x.operationId.slice(0, 8)} ${x.nativeState || '未知'}${x.hasResult ? '' : '、無成果'}`).join('；')}${b.operations.length > 3 ? ' 等' : ''}）：由原委派頭領以新委派帶 replaces 取代該筆重試、續辦原成員，或不再需要時 edict control cancel --work ${item.id}`).join('；');
 }
@@ -1271,6 +1382,26 @@ function finalizeReceipt(db, run, operationId, receipt) {
 }
 
 // Items an open question to the user holds up (remind ask --blocks): the 太監 does not chase them while the user decides.
+function withdrawPending(run,db,actor,id,reason) {
+  const pending = pendingQuestions(run);
+  const index = pending.findIndex(q => 'Q' + (q.number || 1) === id);
+  if (index < 0) fail('找不到待答題號');
+  run.lastQuestionNumber ??= questionSerial(run);
+  const [q] = pending.splice(index, 1);
+  const number = q.number || 1, at = new Date().toISOString();
+  if (q.gitJob) {
+    const link = itemFor(run, q.gitJob.source).gitLinks?.find(x => x.question === number);
+    if (!link || link.work || link.local) fail('Git 提交狀態與待答題目不符');
+    link.withdrawn = true;
+  }
+  (run.reviewArchive ??= []).push({ ...q, withdrawnAt: at, reason: reason.trim() });
+  run.userQuestion = pending[0] || null;
+  run.laterQuestions = pending.slice(1);
+  run.history.push({ action: 'question-withdrawn', number, reason: reason.trim(), actor: actor.id, at, sequence: ++db.sequence });
+  stageEvent('question-withdrawn', { questionId: String(number), blocks: q.blocks });
+  return { withdrawn: id, reason: reason.trim(), left: pending.length };
+}
+export const pendingRework = run => (run.reviewArchive || []).filter(q => q.rework && !q.replacedBy);
 const waitingOnUser = run => new Set([run.userQuestion, ...(run.laterQuestions || [])].flatMap(q => q?.blocks || []));
 function finishQuestion(run, db, actor, rest, index, userQuote, answer) {
   const runId = run.id;
@@ -1283,10 +1414,7 @@ function finishQuestion(run, db, actor, rest, index, userQuote, answer) {
     if (answer === '甲') link.work = queueCommit(run, db, question.gitJob);
     else link.local = true;
   }
-  // Codex captures a prompt before the coordinator validates the numbered answer.
-  const entries = db.intake?.[runId];
-  const matched = entries?.findLastIndex(x => !x.viaHanlin && !x.links.length && x.text === userQuote);
-  if (matched >= 0) entries.splice(matched, 1);
+  if (question.execution) question.grantSequence = db.sequence;
   question.number = number;
   run.history.push({ action: 'user-answer', number, question: question.question, userQuote, sequence: ++db.sequence, actor: actor.id, at: answeredAt });
   run.answeredQuestions = [...(run.answeredQuestions || []), { ...question, answer, userQuote, answeredAt }];
@@ -1301,20 +1429,150 @@ function questionSerial(run) {
   return run.lastQuestionNumber ?? Math.max(last ? last.number || 1 : 0, run.history.filter(x => x.action === 'user-question').length);
 }
 const maxReminderAttempts = 3;
+function captureRemainder(db, runId, quote, answer, number, discussion) {
+  const entries = db.intake?.[runId] || [];
+  const matched = entries.findLastIndex(x => !x.viaHanlin && !x.links.length && x.text === quote);
+  if (discussion || requestParts(answer).length > 1) {
+    const id = entries[matched]?.id ?? recordIntake(db, runId, quote).id;
+    const entry = db.intake[runId].find(x => x.id === id);
+    entry.answerTo = 'Q' + number;
+    entry.beforeReview = false;
+    if (entry.parts.length && !discussion) entry.parts[0].outcome = { link:entry.answerTo };
+    entry.links.push(entry.answerTo);
+    return id;
+  }
+  if (matched >= 0) entries.splice(matched, 1);
+}
+function requestParts(text) {
+  return text.split(/(?:[\r\n；;。]+|，|,\s+|\s+and\s+|並(?:且)?(?=執行測試|補|修|更新|測試|檢查|確認|移除|新增|調整|保留|提供|實作|提交|驗證))/i)
+    .map(s => s.trim()).filter(Boolean).map(text => ({text}));
+}
+// Pending instructions are reconciled by the coordinator, never by guessing from punctuation.
+function priorPermissions(db, run, entry) {
+  if (entry.viaHanlin) return [];
+  const seq = Number(entry.id.slice(1));
+  return [
+    ...(db.intake?.[run.id] || []).filter(x => x.beforeReview && Number(x.id.slice(1)) < seq &&
+      x.parts?.some(p => !p.outcome && directInstruction(p.text))).map(x => x.id),
+    ...[...run.answeredQuestions || [], ...run.reviewArchive || []]
+      .filter(q => unusedGrant(q) && (q.grantSequence ?? 0) < seq).map(q => 'Q' + q.number),
+    ...[...Object.values(run.items), ...Object.values(db.runs[run.carriedFrom]?.items || {}).filter(x => x.carryPending === run.id)]
+      .filter(x => !x.cancelled && !x.done && !x.paused && permissionSequence(x) < seq).map(x => x.id)
+  ];
+}
+// Preserve the whole request for the normal planning route. A per-part shortcut
+// additionally needs a literal file list and cannot discard a condition elsewhere.
+// Recognize complete clauses. Unknown text stays available for planning, not implicit execution.
+const localOnly = /^(?:請)?(?:只留(?:在)?本機|(?:不要|不|勿|禁止)\s*(?:提交|commit))$/i;
+function clauseScope(value) {
+  const body = value.replace(/^(?:請)?(?:幫我)?(?:現在|立即|直接)?/, '').trim();
+  if (/^(?:對外)?(?:發[布佈]|推送|提交)前(?:請)?先問我$/.test(body)) return 'reserved';
+  if (localOnly.test(body)) return 'reserved';
+  if (/^(?:更新|修正|補上|新增|修改)(?:使用|安裝|操作)?(?:文件|說明|手冊)(?:就好)?$/.test(body)) return 'docs';
+  if (/^(?:補上|新增|更新|補)(?:單元|整合|回歸|自動化|端對端)?測試$/.test(body)) return 'tests';
+  if (/^把[\p{L}\p{N}]{1,30}(?:按鈕|標題|文字|文案)改成(?:「[^」]+」|『[^』]+』)$/u.test(body)) return 'code';
+  if (/[?？「」“”"]|不|別|勿|禁止|前提|等|如何|怎麼|可能|風險|影響|幫我看|看過|待|僅|只|範例|假設|舉例|先|再|請勿|禁止|取消|停止|等我|暫|授權|許可|同意|討論|核准|批准|須|需經|如果|除非|之後|之前|才|能否|是否|嗎|提交|發[布佈]|推送|commit|push/i.test(body)) return;
+  if (/^(?:列出|確認|檢查|驗證|執行|另研究)[\p{L}\p{N}]{0,32}(?:交付物|結果|可用|通過|測試|選項)$/u.test(body)) return 'support';
+  if (/^(?:修正|修改|修復|修好|更新|新增)[\p{L}\p{N}]{1,32}(?:錯誤|逾時|錯字|問題|排版|顯示異常|失敗|功能|文字|無法連線)$/u.test(body)) return 'code';
+  const named = /^(?:修正|修改|修復|修好|更新)\s+(.+?)(?:\s+的\s*[\p{L}\p{N}_. -]*(?:錯誤|錯字|問題|輸入|文字|顯示|排版|格式|說明|拼字|標題|註解|bug))?$/iu.exec(body);
+  if (!named) return;
+  const files = named[1].split(/\s*(?:和|與|及|、)\s*/u);
+  if (files.every(file => /^[^\s，。?!！]+[.][a-z0-9_-]+$/i.test(file))) return files;
+}
+const directInstruction = value => {
+  const scope = clauseScope(value);
+  return scope && scope !== 'support' && scope !== 'reserved';
+};
+// A revision needs a fresh, explicit file instruction. The cancelled scope is only a ceiling.
+function revisionScope(run, source, item, previous) {
+  const prior = itemFor(run, previous);
+  if (!prior.cancelled || prior.gitJob || prior.authorization || prior.replacedBy ||
+      !source?.beforeReview || source.id !== run.latestIntake || source.text !== item.requirement ||
+      Number(source.id.slice(1)) <= (prior.instructionSequence ?? 0) || needsGrant(run,item.writes) ||
+      !item.writes.length || !item.writes.every(file => prior.writes.includes(file))) return false;
+  const named = [];
+  for (const {text} of source.parts) {
+    const scope = clauseScope(text);
+    if (Array.isArray(scope)) named.push(...scope);
+    else if (!localOnly.test(text) && (!/^(?:保留|另列|維持|[\p{L}\p{N}]+不要|[\p{L}\p{N}]+\s*不改$)[\p{L}\p{N} ]*$/u.test(text) ||
+        /[?？嗎或若如等待先暫停再才別勿禁]|授權|確認|取消|提交|修改|更新|執行|發布|發佈|推送|寫入|動手|同意|核准|開工/.test(text))) return false;
+  }
+  return named.length === item.writes.length && item.writes.every(file => named.includes(file));
+}
+function matchesRequest(parts, writes, whole) {
+  const scopes = parts.map(part => clauseScope(part?.text || ''));
+  if (scopes.includes(undefined)) return false;
+  const named = scopes.filter(Array.isArray).flat();
+  if (named.some(name => !writes.includes(name))) return false;
+  if (!whole) return named.length > 0 && writes.every(file => named.includes(file));
+  const required = new Set(scopes.filter(scope => ['code','docs','tests'].includes(scope)));
+  const covered = new Set();
+  for (const file of writes) {
+    if (named.includes(file)) continue;
+    if (/(?:^|\/)(?:[.]|deploy(?:ment)?\/|infra\/|secrets\/)/i.test(file)) return false;
+    let category;
+    if (/[.](?:mdx?|rst|txt)$/i.test(file)) category = 'docs';
+    else if (/(^|\/)(?:tests?|__tests__)\/|[.](?:test|spec)[.]/i.test(file)) category = 'tests';
+    else if (/[.](?:[cm]?[jt]sx?|py|rb|php|go|rs|java|kt|swift|cs|cpp|c|h|gd|lua|html|css|vue|svelte)$/i.test(file)) category = 'code';
+    if (!required.has(category)) return false;
+    covered.add(category);
+  }
+  return covered.size === required.size;
+}
+function checkHanlin(db, run) {
+  // Starting a new head does not acknowledge outstanding instructions.
+  checkIntake(db, run, 0);
+}
+function permissionSequence(item) {
+  return item ? item.instructionSequence ?? 0 : Infinity;
+}
+function checkDependencies(run, item) {
+  if (!item) return;
+  if (pendingRework(run).some(q => q.blocks?.includes(item.id))) fail('舊方案已退回，等待新版審查');
+  if (pendingQuestions(run).some(q => q.blocks?.includes(item.id))) fail('此工作仍有待處理的審奏問題');
+  if (item.plan?.dependencies?.some(id => !run.items[id]?.done || run.items[id].cancelled)) fail('前置工作尚未結案；未送出原生派工');
+}
+function checkIntake(db, run, sequence) {
+  if (sequence === Infinity) return;
+  const newer = db.intake?.[run.id]?.find(x => !x.viaHanlin && Number(x.id.slice(1)) > sequence);
+  if (newer) fail('請太子先核對後續交辦 ' + newer.id + ' 是否影響原授權，再繼續派工');
+}
 function recordIntake(db, runId, prompt, source = {}) {
   const entries = (db.intake ??= {})[runId] ??= [];
   const id = 'R' + (++db.sequence);
+  if (!source.viaHanlin) db.runs[runId].latestIntake = id;
   const body = prompt.trim().replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
   const sensitive = /-----BEGIN [^\n]*PRIVATE KEY|(?:password|passwd|token|api[_-]?key|secret|密碼|金鑰|authorization)["']?\s*[:=：]|\b(?:sk-|ghp_|github_pat_|Bearer\s+)\S{8,}|\w{1,20}:\/\/[^/\s]+:[^/\s]+@/i.test(body);
   const excerpt = sensitive ? '<REDACTED>' : body.length > 8000 ? body.slice(0, 8000) + '…（已截短）' : body;
-  entries.push({ id, at: new Date().toISOString(), text: excerpt, links: [], ...source });
+  const parts = requestParts(excerpt);
+  const beforeReview = !source.answerTo && !source.viaHanlin && excerpt === body &&
+    (!needsGrant(db.runs[runId], ['*']) || parts.some(p => directInstruction(p.text)));
+  entries.push({ id, at: new Date().toISOString(), text: excerpt, links: [], parts, beforeReview, ...source });
   return { id, pending: entries.length };
+}
+
+const replacementNotice = Symbol('replacementNotice');
+function pendingReplacement(run, op, supervisor) {
+  const item = run.items[op?.work];
+  return run.enabled && !run.paused && !run.cancelled && item && !item.done && !item.paused && !item.cancelled &&
+    op.operationKind === 'replacement' && op.actorId === 'root' && op.state === 'settled' &&
+    op.generation === item.generation && op.revision === item.revision &&
+    run.members[op.memberId]?.supervisor === supervisor &&
+    item.result?.contributions?.some(c => c.operationId === op.id && c.digest === op.result?.digest) &&
+    !run.messages.some(m => m.replacementResult === op.id);
 }
 
 export class Workflow {
   constructor(session, runtime = new NativeRuntime()) { this.session = session; this.runtime = runtime; }
-  run(runId) { return getRun(readDb(), this.session, runId); }
+  run(runId) {
+    const db = readDb();
+    const run = getRun(db, this.session, runId);
+    run.objective ??= objectiveOf(db,runId);
+    return run;
+  }
   mutate(runId, fn, { active = true, capacity = false, preflight } = {}) {
+    const reviewKey=run=>JSON.stringify(pendingQuestions(run).map(q=>[q.number,reviewVersion(q),!!q.withdrawalRequest]));
+    let changed=false;
     const identity = this.runtime.identity(runId);
     const evidence = capacity ? prepareCapacityEvidence(readDb(), runId, this.runtime) : new Map();
     // Validate the proposed native argv against a disposable snapshot before taking the lock.
@@ -1324,12 +1582,21 @@ export class Workflow {
       if (active) requireActive(this.session);
       preflight(fn(run, memberFor(run, identity), db, evidence), run);
     }
-    return transaction(db => {
+    const result=transaction(db => {
       const run = getRun(db, this.session, runId), actor = memberFor(run, identity);
       if (run.archived) fail('此 Run 已在交棒時封存，不再接受變更；請在接手對話使用目前的 Run');
       if (active) requireActive(this.session);
-      return fn(run, actor, db, evidence);
+      const before=reviewKey(run);
+      const value=fn(run,actor,db,evidence);
+      changed=before!==reviewKey(run);
+      return value;
     });
+    // Notify after committing. Delivery is advisory, never fail a committed command.
+    if(changed) {
+      try { atomicJSON(path.join(home(),'relay',encodeURIComponent(runId)+'.review-change'),randomUUID()); }
+      catch { /* Browser polling remains available. */ }
+    }
+    return result;
   }
   // The current coordinator hands its root duties to another conversation. The packet carries a one-time token; the
   // receiving conversation proves the native takeover with run-use before Edict records the new root.
@@ -1374,26 +1641,38 @@ export class Workflow {
     if (!packet || packet.kind !== 'edict-handoff' || packet.version !== 1 || packet.session !== this.session) fail('交棒檔格式不正確或不屬於此 Edict 對話身分');
     const runId = text(packet.runId, 'runId'), token = text(packet.token, 'token');
     requireActive(this.session);
-    handoffFor(this.run(runId), packet, token);
+    const attempt = handoffFor(this.run(runId), packet, token);
     let before = null;
     try { before = this.runtime.identity(runId); } catch { /* An unbound conversation is the expected receiver. */ }
-    if (before?.owner) fail('目前對話已是此 Run 的協調者；交棒須由另一個對話接手');
-    if (before) fail('執行代理不能接手協調者職責');
+    const previousHandle = this.runtime.coordinator(runId)?.handle;
+    const recovering = before?.owner && ['accepting','unknown'].includes(attempt.state) && attempt.previousHandle &&
+      previousHandle && previousHandle !== attempt.previousHandle;
+    if (before?.owner && !recovering) fail('目前對話已是此 Run 的協調者；交棒須由另一個對話接手');
+    if (before && !recovering) fail('執行代理不能接手協調者職責');
     const current = this.runtime.currentRun();
+    if (recovering && current !== runId) fail('目前對話未綁定接手的 Run');
     if (current && current !== runId) fail(`此對話正在協調 Run ${current}；Orca run-use 會解除該綁定。請在尚未協調任何 Run 的對話接手`);
     const requestId = transaction(db => {
       const run = getRun(db, this.session, runId), handoff = handoffFor(run, packet, token);
       const others = otherOpenRuns(db, this.session, runId);
       if (others.length) fail(`本對話另有未結束的 Run：${others.join(', ')}；交棒沒有套用`);
       // A retried accept reuses the request ID so Orca deduplicates the takeover instead of applying it twice.
+      handoff.previousHandle ??= previousHandle;
       handoff.requestId ??= randomUUID(); handoff.state = 'accepting'; handoff.acceptingAt = new Date().toISOString();
       return handoff.requestId;
     });
     let receipt, owner = false;
-    try { receipt = nativeWithReceipt({ kind: 'takeover', session: this.session, runId, requestId }, () => this.runtime.takeover(runId, requestId)); owner = this.runtime.identity(runId).owner === true; }
+    try { receipt = recovering ? attempt.nativeReceipt ?? { recovered:true } : nativeWithReceipt({ kind: 'takeover', session: this.session, runId, requestId }, () => this.runtime.takeover(runId, requestId)); owner = this.runtime.identity(runId).owner === true; }
     catch (error) {
-      transaction(db => { const handoff = getRun(db, this.session, runId).handoff; handoff.state = 'unknown'; handoff.error = error.message; handoff.rawReceipt = error.receipt || null; });
-      throw error;
+      try {
+        const handle = this.runtime.coordinator(runId)?.handle;
+        owner = previousHandle && handle && handle !== previousHandle && this.runtime.identity(runId).owner && this.runtime.currentRun() === runId;
+      } catch { /* An unknown outcome remains retryable with the same request ID. */ }
+      if (!owner) {
+        transaction(db => { const handoff = getRun(db, this.session, runId).handoff; handoff.state = 'unknown'; handoff.error = error.message; handoff.rawReceipt = error.receipt || null; });
+        throw error;
+      }
+      receipt = { recovered:true };
     }
     if (!owner) {
       transaction(db => { const handoff = getRun(db, this.session, runId).handoff; handoff.state = 'unknown'; handoff.error = 'run-use 後仍未確認目前對話是此 Run 的協調者'; });
@@ -1404,7 +1683,7 @@ export class Workflow {
     const accepted = transaction(db => {
       const run = getRun(db, this.session, runId), handoff = run.handoff, at = new Date().toISOString();
       Object.assign(handoff, { state: 'accepted', acceptedAt: at, coordinator, receipt, error: null });
-      const archived = Object.values(db.runs).filter(x => x.session === this.session && x.id !== runId && !x.archived && runSettled(x));
+      const archived = Object.values(db.runs).filter(x => x.session === this.session && x.id !== runId && !x.archived && runSettled(x, db));
       for (const other of archived) other.archived = { handoff: handoff.id, at };
       run.history.push({ action: 'handoff-accept', id: handoff.id, coordinator, archivedRuns: archived.map(x => x.id), sequence: ++db.sequence, actor: 'root', at });
       return { handoff, archivedRuns: archived.map(x => x.id), pending: handoffPending(run) };
@@ -1431,7 +1710,7 @@ export class Workflow {
     const session = requireActive(this.session), id = randomUUID();
     if (from) {
       if (!this.runtime.identity(from).owner) fail('只有目前協調舊 Run 的對話可以搬移它的工作');
-      if (getRun(readDb(), this.session, from).archived) fail('舊 Run 已封存，不能搬移');
+      checkCarrySource(getRun(readDb(), this.session, from));
     }
     let carried;
     transaction(db => { db.intents[id] = { session: this.session, objective: text(objective, 'objective'), state: 'submitted' }; });
@@ -1482,7 +1761,7 @@ export class Workflow {
       if (actor.role !== 'taizi') fail('只有原對話（太子）可以建立工作項目；中書在方案的分工表內拆分子工作，需要獨立項目時以原生 ask 請 root 建立');
       isHead(actor); controlAllowed(run);
       const id = data.id || nextWorkId(run);
-      if (run.items[id]) fail('工作項目已存在，不重建');
+      if (workIdTaken(run, id)) fail('工作項目已存在或等待搬入，不重建');
       let route = null;
       if (data.viaHanlin !== undefined) {
         const op = run.operations[data.viaHanlin];
@@ -1497,22 +1776,84 @@ export class Workflow {
         reads: safeRanges(data.reads || ['*'], 'reads'), extraReads: extraReadList(data.extraReads), writes: safeRanges(data.writes || [], 'writes'), resources: resourceList(data.resources || [], 'resources'),
         acceptance: list(data.acceptance, 'acceptance'), paused: false, cancelled: false, done: false, plan: null, result: null, authors: [], ...(route ? { route } : {}) };
       if (!item.acceptance.length) fail('工作必須有驗收條件');
+      const noCommit = requestParts(route?.userQuote || item.requirement).find(p => localOnly.test(p.text));
+      if (noCommit) item.localOnlyQuote = noCommit.text;
       if (data.commitFiles !== undefined) {
+        if (data.authorization && data.commitFiles?.length) fail('執行授權不含提交。移除 commitFiles，沿用原授權建單。Git 提交另議。');
+        if (noCommit && data.commitFiles?.length) fail('僅留本機與 commitFiles 衝突');
         item.commitFiles = safeRanges(data.commitFiles, 'commitFiles');
         if (item.commitFiles.includes('*') || !subset(item.commitFiles, item.writes)) fail('commitFiles 須逐檔列出寫入範圍內的已授權路徑');
       }
-      if (data.authorization !== undefined || requireRoute && needsGrant(run, item.writes)) {
-        const grant = [...run.answeredQuestions || [], ...run.reviewArchive || []]
-          .find(q => 'Q' + q.number === data.authorization && q.execution && q.answer === '授權執行' && !q.withdrawnAt);
-        if (!grant || grant.usedBy || JSON.stringify(grant.execution) !== JSON.stringify(executionScope(item)) || item.commitFiles?.length)
-          fail('審奏後新增專案寫入需未使用且範圍相符的授權。以 kind=authorization 提供 execution 的 title、requirement、writes、acceptance，核准後 work add 帶 authorization=Q題號，提交另議');
-        grant.usedBy = id;
-        item.authorization = data.authorization;
+      if (item.commitFiles?.length) {
+        const dirty = readGit(run.project, ['--literal-pathspecs','status','--porcelain=v1','--no-renames','-z','--untracked-files=all','--',...item.commitFiles]);
+        if (dirty) fail('指定提交範圍已有未提交變更，先分離既有內容再授權提交');
       }
-      stageEvent('work-added', { work: id, role: actor.role });
       const entries = db.intake?.[runId];
       const source = route?.viaHanlin ? entries?.find(x => x.viaHanlin === route.viaHanlin)
         : route?.userQuote && entries?.findLast(x => !x.viaHanlin && x.text === route.userQuote && x.text !== '<REDACTED>');
+      const inferred = requireRoute && !subset(item.writes,['results']) && data.authorization === undefined && (run.latestIntake || entries?.some(e => !e.viaHanlin)) && (!needsGrant(run,item.writes) || source?.beforeReview);
+      const revision = data.replaces !== undefined;
+      if (revision && (!inferred || data.directPart !== undefined || !revisionScope(run,source,item,data.replaces)))
+        fail('改版需完整新交辦、明確檔名及已取消的原工作範圍');
+      if (data.directPart !== undefined || inferred) {
+        const whole = data.directPart === undefined && source && source.text === item.requirement;
+        const number = data.directPart ?? (source?.parts?.findIndex(p => p.text === item.requirement) + 1);
+        const selected = whole ? source.parts : [source?.parts?.[number - 1]];
+        if (!source?.beforeReview || source.viaHanlin ||
+            (!whole && (!Number.isInteger(number) || selected[0]?.text !== item.requirement)) ||
+            selected.some(p => !p || p.outcome) || (!revision && source.parts.some(p => !clauseScope(p.text))) ||
+            data.authorization !== undefined || item.commitFiles?.length || (!revision && !matchesRequest(selected,item.writes,whole)) ||
+            !item.writes.length || item.writes.some(file => file === '*' || fs.statSync(path.join(run.project,file), {throwIfNoEntry:false})?.isDirectory()) ||
+            source.links.some(ref => run.items[ref]?.writes.some(file => subset(item.writes,[file]) || subset([file],item.writes))))
+          fail('原始交辦需核對完整原話與寫入授權，逐項列出明確指名的檔案。條件未釐清時只可規劃，不可提交');
+        item.instructionSequence = Number(source.id.slice(1));
+        for (const part of selected) part.outcome = { link:id };
+        if (whole) {
+          if (revision) {
+            const prior = run.items[data.replaces];
+            prior.replacedBy = id;
+            route.replaces = prior.id;
+            item.localOnlyQuote ??= prior.localOnlyQuote;
+          }
+          route.intake = source.id;
+          const named = selected.map(p => clauseScope(p.text)).filter(Array.isArray).flat();
+          route.inferredWrites = item.writes.filter(file => !named.includes(file));
+          item.acceptance = [...new Set([...item.acceptance,...selected.map(p => p.text)])];
+        }
+        else route.directPart = number;
+      } else if (data.authorization !== undefined || requireRoute && needsGrant(run, item.writes)) {
+        const grant = [...run.answeredQuestions || [], ...run.reviewArchive || []]
+          .find(q => 'Q' + q.number === data.authorization && q.execution && q.answer === '授權執行' && !q.withdrawnAt);
+        if (!grant) fail('審奏後新增專案寫入需有效授權。核對授權題號與狀態，work add 帶 authorization=Q題號。');
+        if (grant.usedBy) fail(grant.usedBy + ' 已使用此授權，勿重複建單');
+        const scope = executionScope(item);
+        const changed = Object.keys(scope).filter(k => JSON.stringify(grant.execution[k]) !== JSON.stringify(scope[k]));
+        if (changed.length) fail(data.authorization + ' 授權範圍不符，請核對 ' + changed.join('、'));
+        item.instructionSequence = grant.grantSequence ?? 0;
+        grant.usedBy = id;
+        item.authorization = data.authorization;
+        item.basis = {sources:[], assumptions:[], grant:{id:data.authorization, answer:grant.answer, execution:structuredClone(grant.execution)}};
+      }
+      // Keep authoritative direct instructions and grants even when callers supply extra context.
+      if (route?.intake || route?.directPart) {
+        item.basis=workBasis(entries,{sources:[source.id],assumptions:[]});
+      }
+      if (data.basis !== undefined || (requireRoute && !item.basis && entries?.some(x=>!x.viaHanlin))) {
+        const extra=workBasis(entries,data.basis);
+        for(const original of item.basis?.sources || []) {
+          if(!extra.sources.some(x=>x.id===original.id)) extra.sources.unshift(original);
+        }
+        item.basis={...item.basis,...extra};
+        if(item.basis.grant || item.basis.sources.length) delete item.basis.unverified;
+      }
+      if (requireRoute && !item.basis) {
+        item.basis={sources:[],assumptions:[],unverified:true};
+      }
+      item.instructionSequence ??= source ? Number(source.id.slice(1)) : db.sequence;
+      if (item.writes.length) {
+        checkIntake(db, run, item.instructionSequence);
+      }
+      stageEvent('work-added', { work: id, role: actor.role });
       if (source) {
         if (source.viaHanlin && !source.links.length) entries.splice(entries.indexOf(source), 1);
         else source.links.push(id);
@@ -1527,9 +1868,9 @@ export class Workflow {
       if (actor.id !== 'root') fail('只有原對話（原協調者）可以修訂需求');
       if (!data || typeof data !== 'object' || Array.isArray(data)) fail('需求修訂輸入必須是 JSON 物件，含 generation、reason 及 resources、reads、extraReads 或 acceptance');
       if (Object.hasOwn(data, 'writes')) fail('需求的 writes 不能修訂；需要新的寫入範圍時請建立新工作項目');
-      const fields = ['resources', 'reads', 'extraReads', 'acceptance'];
+      const fields = ['resources', 'reads', 'extraReads', 'acceptance', 'requirement', 'basis'];
       const extra = Object.keys(data).filter(key => !['generation', 'reason', 'userQuote', ...fields].includes(key));
-      if (extra.length) fail(`需求修訂只接受 generation、resources、reads、extraReads、acceptance、userQuote、reason；不接受 ${extra.join(', ')}`);
+      if (extra.length) fail(`需求修訂只接受 generation、resources、reads、extraReads、acceptance、requirement、basis、userQuote、reason；不接受 ${extra.join(', ')}`);
       if (!fields.some(key => data[key] !== undefined)) fail('需求修訂至少須提供 resources、reads、extraReads 或 acceptance');
       const item = itemFor(run, work);
       if (item.done || item.cancelled || run.cancelled || run.enabled === false) fail('工作已結案、取消或停用；需求修訂沒有套用');
@@ -1538,16 +1879,24 @@ export class Workflow {
       if (data.resources !== undefined) next.resources = resourceList(data.resources, 'resources');
       if (data.reads !== undefined) next.reads = safeRanges(data.reads, 'reads');
       if (data.extraReads !== undefined) next.extraReads = extraReadList(data.extraReads);
-      if (item.authorization && data.acceptance !== undefined) fail('不能更改已授權的驗收條件');
+      if ((item.authorization || item.route?.directPart || item.route?.intake) && data.acceptance !== undefined) fail('不能更改已授權的驗收條件');
       if (data.acceptance !== undefined) { next.acceptance = list(data.acceptance, 'acceptance'); if (!next.acceptance.length) fail('工作必須有驗收條件'); }
       const same = (key, value) => key === 'extraReads' ? JSON.stringify(sortedExtra(item.extraReads)) === JSON.stringify(sortedExtra(value)) : JSON.stringify(sorted(item[key])) === JSON.stringify(sorted(value));
       for (const key of Object.keys(next)) if (same(key, next[key])) delete next[key];
+      if (data.requirement !== undefined || data.basis !== undefined) {
+        if (item.gitJob || item.authorization || item.route?.directPart || item.route?.intake || item.commitFiles?.length ||
+            !subset(item.writes, ['results'])) fail('僅限未授權實作的研究工作可修訂需求原文及依據');
+        if (!data.basis) fail("修訂研究需求須附 basis.sources 原始交辦及 basis.assumptions 團隊假設");
+        const basis = workBasis(db.intake?.[runId], data.basis, item.basis?.sources);
+        if (JSON.stringify(item.basis) !== JSON.stringify(basis)) next.basis = basis;
+        if (data.requirement !== undefined && item.requirement !== data.requirement) next.requirement = text(data.requirement, 'requirement');
+      }
       if (!Object.keys(next).length) return { item, amendment: null, next: '修訂內容與目前需求相同；未變更需求、方案或核可' };
       // Dropping or rewording a condition the user set is the user's call, so it needs their words on record.
       const removed = next.acceptance ? item.acceptance.filter(x => !next.acceptance.includes(x)) : [];
       const userQuote = removed.length ? text(data.userQuote, 'userQuote（刪除或改寫驗收條件須附使用者原話）') : data.userQuote === undefined ? null : text(data.userQuote, 'userQuote');
       // A plan that still fits the amended requirement stays approved; only a plan the amendment no longer covers is cleared.
-      const plan = item.plan, keepPlan = !plan || ((!next.resources || resourceSubset(plan.resources, next.resources)) &&
+      const plan = item.plan, keepPlan = !plan || (!next.requirement && !next.basis && (!next.resources || resourceSubset(plan.resources, next.resources)) &&
         (!next.acceptance || next.acceptance.every(x => plan.acceptance.includes(x))));
       if (!keepPlan) {
         if (outstanding(run, item).some(x => x.position === 'executor')) fail('本世代仍有在途或未確認的執行代理操作；先 sync 或等其收斂再修訂需求');
@@ -1565,14 +1914,21 @@ export class Workflow {
     });
   }
   plan(runId, work, data) {
-    return this.mutate(runId, (run, actor) => {
+    return this.mutate(runId, (run, actor, db) => {
       roleIs(actor, 'zhongshu'); isHead(actor); const item = itemFor(run, work); controlAllowed(run, item);
       generationFor(item, data.generation);
+      checkIntake(db, run, permissionSequence(item));
       if (item.gitJob && data.acceptanceBy && data.acceptanceBy !== 'menxia') fail('提交方案需指定門下驗收');
       const plan = { description: text(data.description, 'description'), reads: safeRanges(data.reads || item.reads, 'reads'),
         extraReads: data.extraReads === undefined ? item.extraReads || [] : extraReadList(data.extraReads), writes: safeRanges(data.writes || [], 'writes'),
         resources: resourceList(data.resources || (item.gitJob ? item.resources : []), 'resources'), acceptance: list(data.acceptance || item.acceptance, 'acceptance'), dependencies: list(data.dependencies || [], 'dependencies'),
         acceptanceBy: data.acceptanceBy ?? (item.gitJob ? 'menxia' : 'xingbu'), author: actor.id };
+      if (item.route?.intake && !subset(item.writes,plan.writes)) fail('方案漏列已交辦的寫入範圍');
+      for (const file of item.route?.inferredWrites || []) {
+        const prefix = file + '：';
+        if (!plan.description.split(/\r?\n/).some(line => line.trimStart().startsWith(prefix) && line.trimStart().slice(prefix.length).trim()))
+          fail('方案 description 需逐行說明選檔依據，格式為 ' + prefix + '與原需求的關係');
+      }
       if (!ACCEPTERS.includes(plan.acceptanceBy)) fail('acceptanceBy 必須為 xingbu（刑部驗收程式、素材或會被執行的設定）或 menxia（研究、方案、文件、commit、登記決定，由門下結案時核對）');
       // reads and extraReads are declarations, never passed to Orca or the agent; only writes and resources are bounded.
       if (!subset(plan.writes, item.writes) || !resourceSubset(plan.resources, item.resources)) fail('方案超出需求授權範圍（writes 或 resources）');
@@ -1603,12 +1959,25 @@ export class Workflow {
     const proof = evidence(data.evidence);
     return this.mutate(runId, (run, actor, db) => {
       const item = itemFor(run, work); controlAllowed(run, item); const kind = data.kind;
+      if (data.verdict === 'approved') {
+        checkIntake(db, run, permissionSequence(item));
+        if (kind !== 'plan-approval') checkDependencies(run, item);
+      }
       let git;
       generationFor(item, data.generation);
       if (!actor.scopes.includes('*') && !actor.scopes.includes(work)) fail('沒有此工作項目的審查委派');
       if (!['approved', 'rejected'].includes(data.verdict)) fail('verdict 必須為 approved 或 rejected');
       if (kind === 'plan-approval') {
         roleIs(actor, 'menxia'); isHead(actor);
+        if (item.basis && data.verdict === 'approved') {
+          const review=text(data.basisReview,'basisReview（對照原話、假設和反例，衝突未釐清先退回）');
+          const refs=item.basis.sources.map(x=>x.id);
+          if(item.basis.grant) refs.push(item.basis.grant.id);
+          const checked=new Set(review.match(/[RQ]\d+/g));
+          const missing=refs.filter(id=>!checked.has(id));
+          if(missing.length) fail('basisReview 請逐項記錄核對結果並引用 '+missing.join('、'));
+          if(item.basis.unverified) text(data.originalSource,'缺少原始交辦，請用 originalSource 提供可回查的來源與原話，不得用團隊推測代替');
+        }
         if (!item.plan || data.digest !== item.plan.digest) fail('方案版本或審查獨立性不成立');
       } else if (kind === 'artifact-acceptance') {
         roleIs(actor, 'xingbu');
@@ -1624,7 +1993,8 @@ export class Workflow {
         } else {
           if (!item.result || data.digest !== item.result.digest || !validEvidence(item.result.files) || !approval(run, item) || !deliveryComplete(run, item)) fail('缺少有效方案、完整交付或成果');
           const accepted = run.decisions.findLast(x => x.kind === 'artifact-acceptance' && x.work === work && x.generation === item.generation && x.digest === item.result.digest);
-          if (acceptedByXingbu(item) && accepted?.verdict !== 'approved' || outstanding(run, item).some(x => x.writes.length || x.position === 'executor')) fail('獨立驗收或在途工作尚未收斂');
+          if (accepted?.verdict === 'rejected') fail('成果驗證未通過，須由尚書安排修正與重驗');
+          if (acceptedByXingbu(item) && (accepted?.verdict !== 'approved' || !validEvidence(accepted.evidence)) || outstanding(run, item).some(x => x.writes.length || x.position === 'executor')) fail('獨立驗收或在途工作尚未收斂');
         }
         if (data.verdict === 'approved') {
           if (item.gitJob) {
@@ -1639,6 +2009,10 @@ export class Workflow {
         }
       } else fail('未知審查種類');
       const record = { id: randomUUID(), kind, work, generation: item.generation, digest: data.digest, verdict: data.verdict, actor: actor.id, evidence: proof, reason: data.reason || '', at: new Date().toISOString() };
+      if (item.basis && kind === 'plan-approval' && data.verdict === 'approved') {
+        record.basisReview = data.basisReview;
+        if(item.basis.unverified) record.originalSource=data.originalSource;
+      }
       if (git) record.git = git;
       stageEvent(kind + '-' + data.verdict, { work, role: actor.role });
       run.decisions.push(record); return record;
@@ -1647,6 +2021,7 @@ export class Workflow {
   prepare(runId, role, position, work, data) {
     return this.mutate(runId, (run, actor, db, evidence) => {
       isHead(actor); const item = work ? itemFor(run, work) : null; controlAllowed(run, item);
+      checkIntake(db, run, permissionSequence(item));
       if (item) generationFor(item, data.generation);
       if (!ROLES[role] || !['head', 'executor'].includes(position)) fail('角色或職位無效');
       const bootstrap = position === 'head' && actor.role === 'taizi' && [...THREE_HEADS, 'hanlin'].includes(role) && !work;
@@ -1675,6 +2050,7 @@ export class Workflow {
       if (position === 'executor' && !phases.includes(phase)) fail('執行階段不屬於此角色');
       if (position === 'executor' && role === 'xingbu' && phase === 'verification' && item) verifyRoundsLeft(run, item);
       const writes = position === 'executor' && role === 'hanlin' ? hanlinWrites(data.writes, run.project, run) : position === 'head' || verification || role === 'zhongshu' || role === 'shangshu' ? [] : safeRanges(data.writes || item.plan.writes, 'writes');
+      if (!item && writes.length) checkHanlin(db, run);
       const reads = position === 'head' ? [] : safeRanges(data.reads || item?.plan?.reads || item?.reads || ['*'], 'reads');
       const extraReads = position === 'head' ? [] : data.extraReads === undefined ? item?.plan?.extraReads || item?.extraReads || [] : extraReadList(data.extraReads);
       // Resources are exclusive claims, so a delegation holds only the ones it names; omission no longer inherits the plan's.
@@ -1689,8 +2065,7 @@ export class Workflow {
       // its output failed self-review); it must be able to rewrite everything the failed attempt was allowed to write.
       const failedAttempt = sameDuty && position === 'executor' && phase === 'implementation' && replaces.state === 'settled' && !delivered(replaces) && subset(replaces.writes, writes);
       if (data.replaces && !refusedNoEffect && !failedAttempt) fail('只能明確取代自己同階段、同世代的操作：原生已證明無副作用的拒絕（範圍須相同），或已結束但沒有成功交付的實作嘗試（新 writes 須涵蓋原 writes）');
-      const deps = item?.plan?.dependencies || [];
-      if (deps.some(id => !run.items[id].done)) fail('前置工作尚未結案；未送出原生派工');
+      checkDependencies(run, item);
       const worktree = data.worktree || 'current';
       if (!['current', 'new-child'].includes(worktree) && !worktree.startsWith('path:')) fail('工作樹必須為 current、new-child 或既有 path');
       const root = worktree === 'current' ? run.project : worktree.startsWith('path:') ? worktree.slice(5) : null;
@@ -1751,12 +2126,13 @@ export class Workflow {
       const work = target.position === 'executor' ? previous?.work : null;
       const item = work ? itemFor(run, work) : null;
       controlAllowed(run, item);
+      checkIntake(db, run, permissionSequence(item));
       if (target.position === 'executor') {
         if (!previous || !item) fail('找不到原執行代理已結束的委派');
         generationFor(item, data.generation);
         if (previous.generation !== item.generation || previous.revision !== item.revision) fail('換手不能跨工作世代或已變更方案；須建立新的明確委派');
         if (!['zhongshu', 'menxia'].includes(target.role) && !approval(run, item)) fail('缺少門下對目前方案的正式核可');
-        if ((item.plan?.dependencies || []).some(id => !run.items[id].done)) fail('前置工作尚未結案；未送出原生派工');
+        checkDependencies(run, item);
       }
       const scope = target.position === 'executor' ? previous : { reads: [], extraReads: [], writes: [], resources: [], worktree: 'current', root: run.project };
       const shape = operationShape(scope);
@@ -1783,11 +2159,39 @@ export class Workflow {
     const op = prepared.operation;
     preflightNative(startArgs(run.id, op.settings, { worktree: op.worktree, title: taskTitle(memberSummary(run, prepared.member).label, op.memberId) }, op.requestId));
   }
+  // Persist the dispatch order before handing control to Orca. A later stop must reconcile the in-flight receipt.
+  admitDispatch(runId, operation) {
+    const refusal = transaction(db => {
+      const run = getRun(db, this.session, runId), op = run.operations[operation.id];
+      if (!op || op.requestId !== operation.requestId || op.state !== 'submitted' || op.admittedAt) fail('派工已處理或已失效');
+      const item = op.work && itemFor(run, op.work);
+      try {
+        controlAllowed(run, item);
+        if (run.archived || run.movedTo) fail('此 Run 已交棒');
+        if (item) {
+          generationFor(item, op.generation);
+          if (item.revision !== op.revision) fail('方案已變更');
+          checkIntake(db, run, permissionSequence(item));
+          checkDependencies(run,item);
+          if (op.phase === 'implementation' && item.gitJob && !validEvidence(item.gitJob.files)) fail('交付版本已變更，禁止提交');
+        } else if (op.writes?.length) {
+          checkIntake(db, run, op.sequence);
+          checkHanlin(db,run);
+        }
+      } catch (error) {
+        return error.message;
+      }
+      op.admittedAt = ++db.sequence;
+    });
+    if (refusal) throw Object.assign(new Error(refusal), {receipt:{ok:false,error:{data:{effectsApplied:false,spawn:{processStarted:false}}}}});
+  }
   startPrepared(runId, prepared) {
     const op = prepared.operation;
     const spec = workerSpec(op.role, op.spec, this.run(runId).project, { position: op.position, session: this.session, runId, memberId: op.memberId, work: op.work || undefined, phase: op.phase, stateHome: home() });
     let receipt;
-    try { receipt = nativeWithReceipt({ kind: 'start', session: this.session, runId, operationId: op.id, requestId: op.requestId },
+    try {
+      this.admitDispatch(runId, op);
+      receipt = nativeWithReceipt({ kind: 'start', session: this.session, runId, operationId: op.id, requestId: op.requestId },
       () => this.runtime.start(runId, op.settings, spec, { worktree: op.worktree, title: taskTitle(memberSummary(this.run(runId), prepared.member).label, op.memberId) }, op.requestId)); }
     catch (error) {
       transaction(db => {
@@ -1866,6 +2270,7 @@ export class Workflow {
       if (actor.role !== 'hanlin' || actor.position !== 'head') fail('只有翰林學士可以為自己的修改登記 writes');
       const op = Object.values(run.operations).findLast(x => x.memberId === actor.id && ['submitted', 'accepted', 'unknown'].includes(x.state));
       if (!op) fail('翰林學士目前沒有進行中的交辦');
+      checkHanlin(db,run);
       const claims = { reads: [], extraReads: [], writes: hanlinWrites([...(op.writes || []), ...list(values, 'writes')], run.project, run), resources: [], root: run.project };
       const shape = operationShape(claims);
       claim(db, { runId, position: 'head', phase: op.phase, ...claims, ...shape }, actor.id, evidence);
@@ -1898,9 +2303,28 @@ export class Workflow {
     }, { active: false });
   }
   control(runId, action, work) {
+    // Until carry finishes, the original Run still owns the native dispatch.
+    if (work && ['pause','cancel'].includes(action)) {
+      const run = this.run(runId);
+      if (run.carriedFrom && !run.items[work] && this.run(run.carriedFrom).items[work]?.carryPending === runId) {
+        if (!this.runtime.identity(runId).owner) fail('只有太子可以控制搬移中的工作');
+        return this.control(run.carriedFrom, action, work);
+      }
+    }
     const result = this.mutate(runId, (run, actor, db) => {
       roleIs(actor, 'taizi'); const item = work ? itemFor(run, work) : null, target = item || run;
       if (target.done && action === 'cancel') fail('工作已結案；取消沒有套用');
+      const incoming = (db.intake?.[runId] || []).filter(e => !e.viaHanlin);
+      if (['pause','cancel'].includes(action) && (run.latestIntake || incoming.length)) target.heldAt = db.sequence;
+      if (['resume','restart'].includes(action) && target.heldAt !== undefined && !(action === 'resume' && target.cancelled)) {
+        const latest = incoming.at(-1);
+        const verb = action === 'resume' ? /^(?:請)?(?:恢復|繼續)(?:執行)?/ : /^(?:請)?(?:重新授權|重新開始)(?:執行)?/;
+        const scope = latest?.text.replace(verb,'').replace(/[。！]$/,'').trim();
+        if (!latest || latest.id !== run.latestIntake || Number(latest.id.slice(1)) <= target.heldAt ||
+            !verb.test(latest.text) || !scope || (work ? scope !== work : !['全部','所有工作'].includes(scope)))
+          fail('暫停或取消後需新收到的明確恢復指令，請核對工作範圍');
+        delete target.heldAt;
+      }
       if (action === 'pause') {
         target.paused = true;
         for (const q of run.queue || []) {
@@ -1908,7 +2332,10 @@ export class Workflow {
         }
       }
       else if (action === 'resume') { if (target.cancelled) fail('取消世代不能恢復；需明確重新授權'); target.paused = false; }
-      else if (action === 'cancel') target.cancelled = true;
+      else if (action === 'cancel') {
+        target.cancelled = true;
+        if (item?.carryPending) delete item.carryPending;
+      }
       else if (action === 'restart') {
         if (!item || !item.cancelled) fail('重新授權必須指定已取消項目');
         if (item.movedTo) fail(`此工作已移到 ${item.movedTo}；在新 Run 處理`);
@@ -1930,6 +2357,8 @@ export class Workflow {
     return result;
   }
   message(runId, targetId, work, body, forwardId, expectedGeneration, kind = 'handoff', relay = false, interrupt = false, initialGit = false) {
+    const replacement = kind === replacementNotice ? body : null;
+    if (replacement) kind = 'handoff';
     if (!['handoff', 'report', 'revive', 'swap', 'slot', 'lost'].includes(kind)) fail('訊息種類必須為 handoff 或 report');
     const revive = kind === 'revive', swap = kind === 'swap', slot = kind === 'slot', lost = kind === 'lost';
     const prepared = this.mutate(runId, (run, actor, db, evidence) => {
@@ -1945,7 +2374,10 @@ export class Workflow {
       if (lost && (actor.id !== 'root' || !Object.values(run.operations).some(x => noEffect(x) && x.resolution?.outcome === 'not-started' && currentHolder(run, x.actorId)?.id === to))) fail('只有原對話可以通知派工未啟動的頭領');
       if (slot && (actor.id !== 'root' || !(run.queue || []).some(q => currentHolder(run, q.actorId)?.id === to && q.state === 'offered'))) fail('只有原對話可以通知已保留名額的頭領');
       const item = work ? itemFor(run, work) : null;
-      if (kind !== 'report') controlAllowed(run, item);
+      if (kind !== 'report') {
+        controlAllowed(run, item);
+        checkIntake(db, run, permissionSequence(item));
+      }
       if (initialGit && (!item.gitJob || item.plan || run.messages.some(m => m.work === work && m.generation === item.generation && m.from === 'root'))) fail('提交工作已送交中書');
       if (kind === 'report' && target.position !== 'head') fail('只讀回報只能送既有頭領，不能啟動執行工作');
       if (item) generationFor(item, expectedGeneration);
@@ -1965,7 +2397,13 @@ export class Workflow {
       }
       const route = source.position === 'head' && target.position === 'executor' && target.supervisor === source.id ||
         target.position === 'head' && ({ taizi: ['zhongshu', 'hanlin'], zhongshu: ['menxia', 'shangshu', 'taizi'], menxia: ['zhongshu', 'shangshu'], shangshu: ['zhongshu', 'menxia', ...departments] }[source.role] || departmentRoutes(source.role)).includes(target.role);
-      if (!route && !revive && !swap && !slot && !lost) fail('不允許此跨省部或越級交接');
+      if (replacement) {
+        const op = run.operations[replacement];
+        if (actor.id !== 'root' || target.position !== 'head' || op?.work !== work ||
+            !pendingReplacement(run, op, to)) fail('接替成果已處理或不再適用');
+        body = '接替成員已交付 ' + work + ' 成果 ' + op.id + '。請核對 work show 與驗收條件，接續原交接，不要重派或重做。';
+      }
+      if (!route && !revive && !swap && !slot && !lost && !replacement) fail('不允許此跨省部或越級交接');
       if (item && !revive && (!source.scopes.includes('*') && !source.scopes.includes(work) || !target.scopes.includes('*') && !target.scopes.includes(work))) fail('交接不屬於來源及目標的共同工作範圍');
       // A 待詔 works on 翰林學士's own errands, which carry no item, plan or approval.
       const errand = target.role === 'hanlin' && !item;
@@ -1981,6 +2419,7 @@ export class Workflow {
       const shape = operationShape(claims);
       claim(db, { runId, position: target.position, phase: previous.phase, reads: claims.reads, extraReads: claims.extraReads || [], writes: claims.writes, resources: claims.resources, ...shape }, target.id, evidence);
       const record = { id: randomUUID(), requestId: randomUUID(), kind, from: source.id, to, ...(requested && requested.id !== to ? { retargetedFrom: requested.id } : {}), work: work || null, generation: item?.generation || 0, revision: item?.revision || 0, body: text(body, 'body'), forwardOf: forwardId || null, state: 'submitted', sequence: ++db.sequence };
+      if (replacement) record.replacementResult = replacement;
       // Commit the attempt with the existing forward admission, before native I/O.
       if (relay) run.messages.find(x => x.id === forwardId).relayAttempt = { forwardedMessageId: record.id, at: new Date().toISOString() };
       run.messages.push(record);
@@ -1998,7 +2437,9 @@ export class Workflow {
     }, { active: kind !== 'report', capacity: true, preflight: prepared =>
       preflightNative(sendArgs(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId, sendType(prepared), interrupt)) });
     let receipt;
-    try { receipt = nativeWithReceipt({ kind: 'message', session: this.session, runId, operationId: prepared.record.id,
+    try {
+      if (kind !== 'report') this.admitDispatch(runId, prepared.record);
+      receipt = nativeWithReceipt({ kind: 'message', session: this.session, runId, operationId: prepared.record.id,
       requestId: prepared.record.requestId, previousResult: prepared.previousResult },
       () => this.runtime.send(runId, prepared.target.dispatchId, prepared.record.body, prepared.record.requestId, sendType(prepared), interrupt)); }
     catch (error) {
@@ -2039,6 +2480,12 @@ export class Workflow {
     return { ...finalized.message, ...openQuestion, confirmed: finalized.confirmed, state: finalized.confirmed ? 'delivered' : 'unknown',
       ...(unverified ? { startUnverified: { state: receipt.state ?? null, stage: receipt.stage ?? null }, next: `訊息已交給 Orca，但收件代理的新 Dispatch 啟動未確認（${receipt.state ?? '未知'}）；relay 會檢查它，卡住或失敗時通知原對話。不要重送` } : {}),
       ...(relayNotice ? { relayNotice } : {}) };
+  }
+  notifyReplacement(runId, row) {
+    const op = this.run(runId).operations[row.replacementResult];
+    if (!op) return false;
+    const sent = this.message(runId, row.memberId, op.work, op.id, null, op.generation, replacementNotice);
+    return sent.state === 'delivered';
   }
   forward(runId, messageId, relay = false) {
     const original = this.run(runId).messages.find(x => x.id === messageId);
@@ -2367,7 +2814,7 @@ export class Workflow {
   }
   // Read-only unless unstick: finds in-flight Dispatches whose prompt is held unsent in the composer (draft), whose
   // terminal shows the agent's "Update available" prompt, or whose screen shows a selection or approval prompt.
-  // With unstick, one bare CR is sent only for a live draft that matches this Dispatch's own prompt (Orca preamble,
+  // With unstick, one bare CR is sent only for a live draft that matches this Dispatch's own prompt (full worker spec,
   // Orca wake-up notice, or the operation spec), with no prompt on screen, at most once per Dispatch and draft (Run-scoped mark).
   // `idle`: a live agent Orca reports idle with no terminal output for idleMinutes and no in-flight work it launched
   // (for example it waits on a command whose process already ended). Reported only; nothing is sent.
@@ -2401,22 +2848,40 @@ export class Workflow {
         return { ...target, findings: [] };
       }
       const waitingOnOwn = Object.values(snapshot.operations).some(op => op.actorId === target.memberId && ['submitted', 'accepted', 'unknown'].includes(op.state));
+      // A replacement launched by the owner reports to Orca's caller, not necessarily its Edict supervisor.
+      const delivery = target.position === 'head' && !waitingOnOwn && evidence.activity === 'idle' &&
+        Object.values(snapshot.operations).find(op => op.operationKind === 'replacement' &&
+          evidence.lastOutputAt < Date.parse(op.result?.at) && now - Date.parse(op.result.at) >= 60000 &&
+          pendingReplacement(snapshot, op, target.memberId));
       const idleSince = !findings.length && !waitingOnOwn && evidence.liveness === 'live' && evidence.activity === 'idle'
-        && Number.isFinite(evidence.lastOutputAt) && now - evidence.lastOutputAt >= idleMinutes * 60000 ? new Date(evidence.lastOutputAt).toISOString() : null;
-      if (idleSince) findings.push('idle');
-      const specs = Object.values(snapshot.operations).filter(op => op.memberId === target.memberId && typeof op.spec === 'string').map(op => op.spec);
-      const draftMatches = !!held && dispatchDraft(held, specs);
-      const row = { ...target, ...evidence, draft: evidence.draft ? evidence.draft.slice(0, 200) : null, draftMatches, findings, idleSince, unstick: null };
+        && Number.isFinite(evidence.lastOutputAt) && (delivery || now - evidence.lastOutputAt >= idleMinutes * 60000) ? new Date(evidence.lastOutputAt).toISOString() : null;
+      if (idleSince) {
+        findings.push('idle');
+        if (delivery) {
+          target.replacementResult = delivery.id;
+          target.work = delivery.work;
+        }
+      }
+      const specs = held && target.operationIds.map(id => snapshot.operations[id]).filter(op => op.operationKind !== 'continuation' && typeof op.spec === 'string')
+        .flatMap(op => [op.spec, workerSpec(op.role, op.spec, snapshot.project, { position:op.position, session:this.session, runId, memberId:op.memberId, work:op.work || undefined, phase:op.phase, stateHome:home() })]);
+      const draftMatches = !!held && dispatchDraft(held, specs, runId, evidence.handle);
+      const row = { ...target, ...evidence, draft: draftMatches ? held.slice(0, 200) : null, draftId: held ? hash(held) : null, draftMatches, findings, idleSince, unstick: null };
       if (unstick && held) {
         const refuse = reason => { row.unstick = { sent: false, reason }; };
         if (evidence.liveness !== 'live') refuse(`liveness=${evidence.liveness}；未送出`);
         else if (!draftMatches) refuse('輸入框內容不符合本 Dispatch 的派工提示，可能是人工輸入；只回報，未送出');
         else if (evidence.updatePrompt || evidence.menu || evidence.agentWait) refuse('畫面有更新、選單或待人工回應的提示；先由人工處理，未送出');
+        else if (target.work && !this.canResumeDispatch(runId, target.work)) refuse('工作暫停或有後續交辦待核對，未送出');
         else if (!this.claimMark(runId, `cr:${target.dispatchId}:${hash(evidence.draft)}`)) refuse('已對此 Dispatch 的同一派工提示送過一次 CR；不再送出');
         else {
           try { row.unstick = nativeWithReceipt({ kind: 'draft', session: this.session, runId, memberId: target.memberId, dispatchId: target.dispatchId },
             () => this.runtime.submitDraft(runId, target.dispatchId, evidence.draft)); }
-          catch (error) { row.unstick = { sent: false, error: error.message }; }
+          catch (error) {
+            if (error.code === 'EDICT_DRAFT_NOT_SENT') this.mutate(runId, run => {
+              delete run.relayMarks[`cr:${target.dispatchId}:${hash(evidence.draft)}`];
+            }, {active:false});
+            row.unstick = { sent:false, error:error.message };
+          }
         }
       }
       return row;
@@ -2457,7 +2922,9 @@ export class Workflow {
   // blocks names the items the answer holds up; the 太監 leaves those alone and keeps chasing the rest.
   // Keep user text out of Run views, exports and agent handoffs. Only the owner can read it.
   receive(runId, prompt) {
-    if (typeof prompt !== 'string' || !prompt.trim() || /^\s*You have \d+ orchestration messages?\b/.test(prompt)) return null;
+    if (typeof prompt !== 'string') return null;
+    prompt = prompt.replace(/^[ \t]*You have \d+ (?:new )?orchestration messages?[.!]?(?: Run \x60?orca orchestration check(?: --run [\w-]+)?(?: --terminal [\w-]+)?\x60?\.?)?[ \t]*(?:\r?\n|$)/gm, '');
+    if (!prompt.trim()) return null;
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有太子可以收取使用者訊息');
       return { ...recordIntake(db, runId, prompt), resting: run.resting || null };
@@ -2468,45 +2935,164 @@ export class Workflow {
     if (memberFor(run, this.runtime.identity(runId)).id !== 'root') fail('只有太子可以查看使用者訊息');
     const entries = db.intake?.[runId] || [];
     const rows = id ? entries.filter(x => x.id === id) : entries.slice((page - 1) * 10, page * 10);
-    if (id && !rows.length) fail('找不到待核對訊息');
-    return { total: entries.length, page, rows };
+    if (id && !rows.length) {
+      const archive = db.resolvedIntake?.[runId];
+      if (!archive || !Object.hasOwn(archive,id)) fail('找不到待核對訊息');
+      return { total:entries.length, page, rows:[], resolved:archive[id] };
+    }
+    return { total: entries.length, page, rows: rows.map(row => ({ ...row, check:priorPermissions(db,run,row) })) };
   }
-  routeRequest(runId, id, links, reason, finish) {
+  routeRequest(runId, id, links, reason, finish, coverage = [], keep = [], supersede = []) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有太子可以核對使用者訊息');
       const entries = db.intake?.[runId] || [];
       const entry = entries.find(x => x.id === id);
       if (!entry) fail('找不到待核對訊息');
-      if (!finish && !links.length) fail('請指定 --links 工作或問題編號');
+      if (!finish && !links.length && !coverage?.length) fail('請指定 --links 工作或問題編號，或提供 coverage');
       if (finish && !reason?.trim()) fail('請用 --reason 說明整則訊息的處理結果');
-      const questions = [run.userQuestion, ...(run.laterQuestions || []), ...(run.answeredQuestions || [])];
+      const questions = [run.userQuestion, ...(run.laterQuestions || []), ...(run.answeredQuestions || []), ...(run.reviewArchive || [])];
+      if (!Array.isArray(coverage)) fail('coverage 需為逐項核對清單');
+      for (const {part, link, result} of coverage) {
+        const row = entry.parts?.[part - 1];
+        if (!Number.isInteger(part) || !row || row.outcome) fail('核對項次無效或已處理');
+        if (link) {
+          links = [...links, text(link, 'link')];
+          row.outcome = { link };
+        } else row.outcome = { result:text(result, 'result') };
+      }
       for (const ref of links) {
         if (!Object.hasOwn(run.items, ref) && !questions.some(q => q && 'Q' + q.number === ref)) fail('找不到工作或問題 ' + ref);
       }
       entry.links = [...new Set([...entry.links, ...links])];
       if (finish) {
-        run.history.push({ action: 'request-resolved', id, links: entry.links, reason: reason.trim(), actor: actor.id,
+        if (entry.parts?.length > 1 && entry.parts.some(p => !p.outcome))
+          fail('仍有未核對項目。請用 remind requests 查看原文，部分結果用 remind link 搭配 spec.coverage');
+        const check = priorPermissions(db,run,entry);
+        if (![keep,supersede].every(Array.isArray) || [...keep,...supersede].some(ref => !check.includes(ref)) ||
+            supersede.some(ref => keep.includes(ref) || !entries.some(x => x.id === ref)))
+          fail('核對範圍無效。keep 只列仍有效的編號，supersede 只列被取代的原始 R 編號');
+        const missing = check.filter(ref => !keep.includes(ref) && !supersede.includes(ref));
+        if (missing.length) fail('先核對先前交辦 ' + missing.join('、') + '。未變更用 spec.keep，撤回 R 用 supersede、Q 用 remind withdraw、工作用 control');
+        for (const ref of supersede) entries.find(x => x.id === ref).beforeReview = false;
+        const archive = !entry.viaHanlin && entry.links.length > 0;
+        if (archive) {
+          const records = (db.resolvedIntake ??= {})[runId] ??= {};
+          records[id] = {id, at:entry.at, text:entry.text, links:entry.links};
+        }
+        run.history.push({ action: 'request-resolved', id, links: entry.links, reason: reason.trim(), actor: actor.id, keep, supersede,
+          ...(archive && {sourceId:id}),
           sequence: ++db.sequence, at: new Date().toISOString() });
         entries.splice(entries.indexOf(entry), 1);
       }
       return { id, links: entry.links, resolved: finish, pending: entries.length };
     });
   }
+  inspectMedia(runId, file, describe=false) {
+    const run = this.run(runId);
+    requireActive(this.session);
+    if (memberFor(run,this.runtime.identity(runId)).id!=='root') fail('只有太子可以查驗');
+    const root = fs.realpathSync(run.project), real = fs.realpathSync(path.resolve(root,text(file,'file')));
+    const relative = path.relative(root,real);
+    if (relative.startsWith('..') || path.isAbsolute(relative) || !/\.(png|jpe?g|webp|gif|mp4|webm)$/i.test(real)) fail('限專案內圖片或影片');
+    let image = mediaBytes(real), ext = path.extname(real).toLowerCase();
+    const digest = createHash('sha256').update(image).digest('hex');
+    const video = ['.gif','.mp4','.webm'].includes(ext);
+    const prior = run.mediaChecks?.[hash(real)];
+    const segment = video && prior?.digest===digest && prior.segment
+      ? prior.segment + Number(prior.opened && prior.more) : 1;
+    let more=false;
+    if (video || image.length>2*1024*1024) {
+      // Emit one contact sheet and look ahead one sheet. Never return the whole movie to the model.
+      const temp=fs.mkdtempSync(path.join(home(),'frames-'));
+      try {
+        const offset=(segment-1)*4;
+        const filter=video?'fps=4:round=up,trim=start_frame='+(offset*4)+',scale=320:-2,tile=4x4':'scale=1280:-2';
+        const result=spawnSync('ffmpeg',['-nostdin','-v','error','-protocol_whitelist','pipe','-f',({'.mp4':'mov','.webm':'matroska','.gif':'gif'})[ext]||'image2pipe','-i','pipe:0','-vf',filter,'-vsync','0','-frames:v',video?'2':'1','-f','image2','-vcodec','mjpeg','%d.jpg'],{cwd:temp,input:image,windowsHide:true,timeout:30000});
+        if (result.status!==0 || !fs.existsSync(path.join(temp,'1.jpg'))) fail('無法產生預覽。請確認 FFmpeg 可用，影片請用串流格式或 WebM');
+        image=fs.readFileSync(path.join(temp,'1.jpg'));
+        more=video && fs.existsSync(path.join(temp,'2.jpg'));
+        ext='.jpg';
+      } finally {
+        for (const name of ['1.jpg','2.jpg']) fs.rmSync(path.join(temp,name),{force:true});
+        fs.rmdirSync(temp);
+      }
+    }
+    const sig = image.subarray(0,12).toString('hex');
+    if (!/^(89504e470d0a1a0a|ffd8ff|52494646........57454250)/.test(sig)) fail('圖片格式無效');
+    const dir = path.join(home(),'media-preview');
+    fs.mkdirSync(dir,{recursive:true,mode:0o700});
+    if (fs.lstatSync(dir).isSymbolicLink()) fail('預覽目錄不可為連結');
+    const preview = path.join(dir,randomUUID()+ext);
+    fs.writeFileSync(preview,image,{flag:'wx',mode:0o600});
+    return this.mutate(runId,(current,actor)=>{
+      if (actor.id!=='root') fail('只有太子可以查驗');
+      (current.mediaChecks??={})[hash(real)]={digest,preview,segment,more,checksum:createHash('sha256').update(image).digest('hex')};
+      const notice=video?'第 '+segment+' 段，從 '+((segment-1)*4)+' 秒開始，每秒抽 4 幀。'+(more?'看完再對同檔執行 inspect，尚有後續。':'已到片尾。'):'圖片預覽';
+      return describe ? {preview,notice} : preview;
+    });
+  }
+  mediaPreview(runId, preview, opened=false, returnData=false) {
+    return this.mutate(runId,(run,actor)=>{
+      const entry=Object.values(run.mediaChecks||{}).find(r=>r.preview===preview);
+      if (actor.id!=='root' || !entry || fs.lstatSync(path.dirname(preview)).isSymbolicLink() || fs.lstatSync(preview).isSymbolicLink()) fail('無效的查驗預覽');
+      const image=mediaBytes(preview);
+      if (entry.checksum!==createHash('sha256').update(image).digest('hex')) fail('查驗預覽已變更');
+      if (opened) entry.opened=true;
+      return returnData ? image.toString('base64') : true;
+    });
+  }
   remindAsk(runId, question, file, blocks = [], spec) {
+    const guidance = spec?.kind === 'authorization' ? { next: '建立寫入授權題時，直接引導本人在審查頁核對範圍並按「授權執行」。文字只能討論，不要先要求回覆同意或再索取相同授權。' } : {};
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有目前協調此 Run 的對話可以登記待答問題');
       if (file && !fs.existsSync(file)) fail(`找不到方案檔：${file}`);
       for (const id of blocks) if (!run.items[id]) fail(`找不到工作項目 ${id}`);
+      const pending = pendingQuestions(run);
+      const key = hash([question,file || null,sorted(blocks),spec]);
+      const index = pending.findIndex(q => q.askKey === key);
+      if (index >= 0) {
+        const offset = run.answeredQuestions?.length || 0;
+        return {...guidance,userQuestion:pending[index],position:offset+index+1,total:offset+pending.length,reused:true};
+      }
+      const prior = pendingRework(run).find(q => 'Q'+q.number === spec?.replaces);
+      if (spec?.replaces !== undefined && (!prior || spec.kind !== 'proposal')) fail('請指定待重做的舊方案題號，並提供新版 proposal');
+      if (prior) blocks = [...new Set([...blocks,...prior.blocks || []])];
       const result = enqueueQuestion(run, db, actor.id, text(question, 'text'), file, blocks);
+      if (prior) { prior.replacedBy = 'Q'+result.userQuestion.number; result.userQuestion.replaces = spec.replaces; }
+      result.userQuestion.askKey = key;
       if (spec?.kind === 'authorization') result.userQuestion.execution = executionScope(spec.execution);
       setupReview(result.userQuestion, spec);
-      return result;
+      verifyMedia(run, db, result.userQuestion, spec);
+      return { ...guidance, ...result };
     });
   }
   reviewFeedback(runId, epoch, request) {
     return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root' || coordinatorEpoch(run) !== epoch || run.movedTo || run.cancelled || run.enabled === false) fail('此協調者已失效');
+      const receipt = hash([request.number,request.revision,request.requestWithdrawal,request.reason,request.changes]);
+      if (request.messageId !== undefined && (typeof request.messageId !== 'string' || !request.messageId || request.messageId.length > 128)) fail('訊息編號無效');
+      const prior = request.messageId && run.feedback?.find(e => e.messageId === request.messageId);
+      if (prior) {
+        if (prior.receipt !== receipt) fail('同一訊息編號不可變更內容');
+        return prior.id;
+      }
       const rest = pendingQuestions(run), index = rest.findIndex(q => (q.number || 1) === request.number);
+      const note = Array.isArray(request.changes) ? request.changes.map(c => typeof c?.text === 'string' ? c.text.trim() : '').filter(Boolean).join('\n') : '';
+      const capture = (event, body) => {
+        event.receipt = receipt;
+        if (request.messageId) event.messageId = request.messageId;
+        if (body) event.intake = recordIntake(db, runId, body, {answerTo:'Q' + request.number, feedbackId:event.id}).id;
+      };
+      if (note && (request.messageId || request.changes.some(c => c.action === '回覆')) && Number.isInteger(request.number) && typeof request.revision === 'string' &&
+          (index < 0 || request.revision !== reviewVersion(rest[index]) || rest[index].withdrawalRequest)) {
+        const known = rest[index] || [...run.answeredQuestions || [], ...run.reviewArchive || []].find(q => q.number === request.number);
+        if (known && note.length <= 16000) {
+          const event = {id:randomUUID(), number:request.number, at:new Date().toISOString(), stale:true, lines:['舊版文字，未採用選項',note]};
+          capture(event,note);
+          (run.feedback ??= []).push(event);
+          return event.id;
+        }
+      }
       if (index < 0) fail('問題已結束，請重新載入');
       const q = rest[index];
       if (q.withdrawalRequest) fail('已要求撤回，等待太子處理');
@@ -2519,25 +3105,39 @@ export class Workflow {
         q.revision = randomUUID();
         const event = { id:randomUUID(), number:request.number, at, requestWithdrawal:true,
           lines:['要求撤回整題' + (reason.trim() ? '：' + reason.trim() : '')] };
+        capture(event,reason.trim());
         (run.feedback ??= []).push(event);
         return event.id;
       }
       const { entry, answer } = applyFeedback(run, rest[index], request);
+      capture(entry,note);
       if (answer) finishQuestion(run, db, actor, rest, index, 'A' + entry.number + ': ' + answer, answer);
       return entry.id;
     });
   }
   reviewReply(runId, id, body, spec) {
-    return this.mutate(runId, (run, actor) => {
+    return this.mutate(runId, (run, actor, db) => {
       if (actor.id !== 'root') fail('只有原協調者可回覆審查');
       const q = pendingQuestions(run).find(x => 'Q' + (x.number || 1) === id);
       if (!q) fail('找不到待答問題');
+      if (spec?.rework === true) {
+        if (q.kind !== 'proposal' || q.gitJob || q.execution || q.parts?.some(p=>p.decision) || Object.keys(spec).some(k=>k!=='rework')) fail('整題退回重做只適用於尚未決定的完整方案');
+        const reason = text(body, '重做原因');
+        q.rework = true;
+        return withdrawPending(run,db,actor,id,reason);
+      }
+      if (q.kind === 'proposal' && q.parts?.some(p=>p.waiting) && spec?.keepQuestion !== true && spec?.stillValid !== true && !['brief','files','content'].some(k=>spec?.[k] !== undefined))
+        fail('請先核對原方案。整題退回且新版尚未完成用 spec.rework=true；仍有效可討論用 spec.stillValid=true；新版已完成請附新版內容');
       if (spec?.keepQuestion === true) {
         if (!q.withdrawalRequest) fail('此題沒有撤回要求');
         q.keepReason = text(body, '保留題目的原因');
         delete q.withdrawalRequest;
         q.revision = randomUUID();
-      } else replyReview(q, body, spec);
+      } else {
+        replyReview(q, body, spec);
+        if (spec?.kind || spec?.title || spec?.brief || spec?.files || spec?.content!==undefined) verifyMedia(run, db, q, spec);
+        if (spec?.title || spec?.brief || spec?.files || spec?.content !== undefined) delete q.askKey;
+      }
       return q;
     });
   }
@@ -2545,10 +3145,10 @@ export class Workflow {
     const run = this.run(runId);
     const event = run.feedback?.find(e => !e.sentAt && (!id || e.id === id));
     if (!event || run.archived || run.cancelled || run.movedTo || run.enabled === false || coordinatorEpoch(run) !== epoch || !this.runtime.identity(runId).owner) return false;
-    const body = 'Q' + event.number + ' 網頁回覆（' + (event.requestWithdrawal ? '要求撤回，尚未撤題' : event.complete ? '本題已回答' : '尚有未決項目') + '）\n' +
+    const body = (event.intake ? '先核對 remind requests ' + event.intake + '，優先處理停止指示。' : '') + 'Q' + event.number + ' 網頁回覆（' + (event.requestWithdrawal ? '要求撤回，尚未撤題' : event.complete ? '本題已回答' : '尚有未決項目') + '）\n' +
       event.lines.join('\n').slice(0, 900) + (event.requestWithdrawal
         ? '\n核對 remind list 後用 remind withdraw 指定題號與原因。若須保留，用 remind reply 搭配 spec.keepQuestion=true 說明。不可代答。'
-        : '\n請以 remind list 核對完整回覆。討論不代表授權。仍需決定時用 remind reply，改題帶 title 和完整 brief，補附件帶 files。若已有明確決定使整題失效，先用 remind withdraw 撤題並核對結果，不能只留言說不用回答。');
+        : '\n請以 remind list 核對完整回覆。討論不代表授權。整份方案退回重做時立即用 remind reply 搭配 spec.rework=true，原案仍有效用 spec.stillValid=true。仍需決定時用 remind reply，改題帶 title 和完整 brief，補附件帶 files。若已有明確決定使整題失效，先用 remind withdraw 撤題並核對結果，不能只留言說不用回答。');
     if (!this.runtime.remind(runId, body, event.id, 'Edict 審查回覆')?.messageId) return false;
     this.mutate(runId, (current, actor) => {
       if (actor.id !== 'root' || coordinatorEpoch(current) !== epoch) fail('協調者已變更');
@@ -2574,10 +3174,13 @@ export class Workflow {
       }
       const q = rest[index];
       if (q.withdrawalRequest) fail('已要求撤回，等待太子處理');
-      if (q.execution) fail('請在審查頁確認執行範圍後授權');
-      if (['discussion','clarification'].includes(q.kind)) fail('本題僅供討論，請在審查頁回覆');
-      if (q.parts?.some(row => row.waiting || row.decision)) fail('本題有待回覆、修訂或已決定的項目，請在審查頁逐項處理');
-      return finishQuestion(run, db, actor, rest, index, userQuote, answer);
+      if (q.parts?.length > 1) fail('請在審查頁逐項回覆或確認決定');
+      const change = chatChange(q, answer);
+      const result = applyFeedback(run, q, {revision:reviewVersion(q), changes:[change]});
+      result.entry.sentAt = result.entry.at;
+      const pendingRequest = captureRemainder(db, runId, userQuote, answer, q.number, !result.answer);
+      if (!result.answer) return {number:q.number, discussion:true, deferred:change.action === '暫緩', left:rest.length, pendingRequest};
+      return { ...finishQuestion(run, db, actor, rest, index, userQuote, result.answer), pendingRequest };
     });
   }
   remindWithdraw(runId, id, reason) {
@@ -2586,21 +3189,18 @@ export class Workflow {
       if (typeof reason !== 'string' || !reason.trim()) fail('請用 --reason 說明撤題原因');
       const pending = pendingQuestions(run);
       const index = pending.findIndex(q => 'Q' + (q.number || 1) === id);
-      if (index < 0) fail('找不到待答題號，請核對 remind list');
-      run.lastQuestionNumber ??= questionSerial(run);
-      const [q] = pending.splice(index, 1);
-      const number = q.number || 1, at = new Date().toISOString();
-      if (q.gitJob) {
-        const link = itemFor(run, q.gitJob.source).gitLinks?.find(x => x.question === number);
-        if (!link || link.work || link.local) fail('Git 提交狀態與待答題目不符');
-        link.withdrawn = true;
+      if (index < 0) {
+        const retired = pendingRework(run).find(q => 'Q'+q.number === id);
+        if (retired) fail('此題已退回重做，仍待新版');
+        const grant = [...run.answeredQuestions || [], ...run.reviewArchive || []]
+          .find(q => 'Q' + q.number === id && unusedGrant(q));
+        if (!grant) fail('找不到待答題號，請核對 remind list');
+        grant.withdrawnAt = new Date().toISOString();
+        grant.reason = reason.trim();
+        run.history.push({action:'grant-withdrawn', number:grant.number, reason:grant.reason, actor:actor.id, at:grant.withdrawnAt, sequence:++db.sequence});
+        return {withdrawn:id, reason:grant.reason, left:pending.length};
       }
-      (run.reviewArchive ??= []).push({ ...q, withdrawnAt: at, reason: reason.trim() });
-      run.userQuestion = pending[0] || null;
-      run.laterQuestions = pending.slice(1);
-      run.history.push({ action: 'question-withdrawn', number, reason: reason.trim(), actor: actor.id, at, sequence: ++db.sequence });
-      stageEvent('question-withdrawn', { questionId: String(number), blocks: q.blocks });
-      return { withdrawn: id, reason: reason.trim(), left: pending.length };
+      return withdrawPending(run,db,actor,id,reason);
     });
   }
   // Reopen the latest answer in this set, keeping its original question number.
@@ -2610,6 +3210,7 @@ export class Workflow {
       const answered = run.answeredQuestions || [];
       if (!answered.length) fail('這一組問題沒有可撤回的回答');
       const { answer, userQuote, answeredAt, ...question } = answered.at(-1);
+      if (question.withdrawnAt) fail('授權已撤回');
       if (question.usedBy) fail('已用於 ' + question.usedBy + '，請先核對該工作');
       question.revision = randomUUID();
       for (const row of question.parts || []) delete row.decision;
@@ -2642,7 +3243,16 @@ export class Workflow {
     const waiting = waitingOnUser(run);
     const items = this.view(run).items.map(x => ({ id: x.id, title: x.title, status: x.status, blockedReason: x.blockedReason }));
     const pending = handoffPending(run), running = pending.inFlight.filter(x => x.position === 'executor');
+    const source = run.carriedFrom && db.runs[run.carriedFrom], held = source ? Object.values(source.items).filter(x => x.carryPending === runId).map(x => x.id) : [];
     const attention = [
+      ...pendingRework(run).map(q => ({key:'rework:'+q.number, text:'Q'+q.number+' 已退回，請追蹤重做進度，新版備妥用 remind ask 的 spec.replaces 指定原題號'})),
+      ...unusedGrants(run).map(q => ({ key:'grant:' + q.authorization, text:q.authorization + ' 已授權，請核對 remind list 的 unusedGrants 並建立工作' })),
+      ...held.flatMap(id => itemBlockers(source,id).filter(x => x.includes('unknown')).map(x => ({
+        key: 'carry:' + source.id + ':' + id + ':' + x, text: '舊 Run ' + source.id + ' ' + id + ' ' + x + '，請原發起者核對後 recover，勿重派'
+      }))),
+      ...pendingQuestions(run).filter(q => q.withdrawalRequest || q.parts?.some(p => p.waiting)).map(q => ({
+        key: 'reply:' + q.number + ':' + reviewVersion(q), text: 'Q' + q.number + ' 等待太子' + (q.withdrawalRequest ? '處理撤回要求' : '核對使用者回覆及修訂')
+      })),
       ...items.filter(x => x.status === 'Review' && !waiting.has(x.id)).map(x => {
         const key = `review:${x.id}`, again = previous?.keys.includes(key);
         // Name who acts next; an item already listed last time also gets the way to drop it if it is no longer needed.
@@ -2661,7 +3271,6 @@ export class Workflow {
     const progress = hash({ ...run, taijian: undefined, relayMarks: undefined });
     if (previous?.progress === progress && (running.length || attention.length)) findings.push('自上次提醒以來狀態沒有任何變化；確認是否仍在檢查進度');
     if (!running.length && !attention.length && items.some(x => !['Done', 'Cancelled'].includes(x.status))) findings.push('沒有執行中的工作也沒有待處理事項，但仍有未完成項目；確認是否該推進下一步');
-    const source = run.carriedFrom && db.runs[run.carriedFrom], held = source ? Object.values(source.items).filter(x => x.carryPending === runId).map(x => x.id) : [];
     if (held.length) findings.push(`舊 Run ${source.id} 仍有項目等待在途工作結束後搬入：${held.join('、')}`);
     const reminders = run.reminders || [];
     const body = [`太監提醒（${at}）`, `主軸：${objective || '（未記錄目標）'}`,
@@ -2673,6 +3282,16 @@ export class Workflow {
     return { at, objective, items, attention, findings, reminders, keys: attention.map(x => x.key), inFlight: pending.inFlight.length, sequence: db.sequence, progress, previous, body };
   }
   // Run-scoped once-only marks for relay side effects, so --once loops and restarts do not repeat a CR or an alert.
+  canResumeDispatch(runId, work) {
+    const db = readDb(), run = getRun(db, this.session, runId);
+    try {
+      const item = itemFor(run,work);
+      controlAllowed(run,item);
+      checkIntake(db,run,permissionSequence(item));
+      checkDependencies(run,item);
+      return true;
+    } catch { return false; }
+  }
   claimMark(runId, key) {
     // Avoid a transaction for a mark already claimed.
     if (this.run(runId).relayMarks?.[key]) return false;
@@ -2761,7 +3380,7 @@ export class Workflow {
       member.presentation?.state === 'applied' && member.presentation.dispatchId === member.dispatchId && member.presentation.label === memberSummary(snapshot, member).label
         ? member.presentation : this.present(runId, member.id));
     return { ...this.show(runId), stops, ...(restored.length ? { restored } : {}), presentations, relay: relayStatus(runId),
-      ...(snapshot.resting ? { resting: { ...snapshot.resting, note: '使用者休息中：使用者傳任何訊息時先執行 remind back，並告知已解除休息模式' } } : {}) };
+      ...(snapshot.resting ? { resting: { ...snapshot.resting, note: '使用者休息中。內部喚醒或空信箱若不需要使用者處理且尚無成果，處理後直接結束該輪，不輸出進度、已查收或等待訊息。休息期間照常處理內部喚醒、協作及修正。例行進度、收到派工、內部審核與重複狀態都不向使用者發訊息。只在有可交付成果、確實缺少使用者決定或發生無法自行處理的阻礙時通知一次。收到使用者本人訊息時先執行 remind back，並告知已解除休息模式' } } : {}) };
   }
   // Moves the bulky payloads of closed-item records to EDICT_HOME/archive/<RunID>.jsonl (full records, appended and
   // flushed before the state changes) and keeps in the state file what later steps read: IDs, states, results, the
@@ -3136,10 +3755,10 @@ export class Workflow {
       });
     });
   }
-  view(run, { checkFiles = true } = {}) {
-    const items = Object.values(run.items).map(item => { const blockers = acceptanceBlockers(run, item, checkFiles); return { ...item,
+  view(run, { checkFiles = true, work } = {}) {
+    const items = (work === undefined ? Object.values(run.items) : [itemFor(run, work)]).map(item => { const blockers = acceptanceBlockers(run, item, checkFiles); return { ...item, ...amendedTitle(run, item),
       ...(item.gitRetry && { gitStatus: '待重新查證 Git 版本', gitPending: true }),
-      ...(item.gitLinks && { gitStatus: item.gitLinks.map(link => {
+      ...(item.gitLinks && { gitPending:item.gitLinks.some(link => link.work && !run.items[link.work]?.commit), gitStatus: item.gitLinks.map(link => {
         if (link.withdrawn) return 'Q' + link.question + ' 已撤題，未授權提交';
         if (!link.work) return link.local ? '僅留本機' : '待決定 Q' + link.question;
         const job = run.items[link.work];
@@ -3150,18 +3769,71 @@ export class Workflow {
       status: item.done ? 'Done' : item.cancelled ? 'Cancelled' : item.paused || run.paused || run.cancelled || blockers.length ? 'Blocked' : item.plan && !approval(run, item) ? 'Review' : implementing(run, item).length ? 'WIP' : item.result ? 'Review' : outstanding(run, item).length ? 'WIP' : 'Todo',
       ...(blockers.length ? { blockers, blockedReason: blockerText(item, blockers) } : {}),
       controlResult: item.cancelled || run.cancelled ? outstanding(run, item).some(x => x.position === 'executor') || run.messages.some(x => x.work === item.id && ['submitted', 'unknown', 'forwarding'].includes(x.state)) ? '取消已受理，仍有在途或未確認工作' : '取消已完成' : null }; });
-    return { ...run, items, hierarchy: hierarchy(run) };
+    return { ...run, items, hierarchy: hierarchy(run, work === undefined ? undefined : [work]) };
   }
   // work narrows the output to one item the caller may already see; it never widens a member's scopes.
   // Without full the output is compact (see compactView); full prints the stored records.
-  show(runId, work, { full = false } = {}) {
+  show(runId, work, { full = false, page } = {}) {
     const run = this.run(runId), actor = memberFor(run, this.runtime.identity(runId));
-    const view = full ? this.view(run) : compactView(this.view(run), { files: work !== undefined });
     const all = actor.scopes.includes('*');
     if (work !== undefined) {
       itemFor(run, work);
       if (!all && !actor.scopes.includes(work)) fail('此工作項目不在呼叫者的範圍內');
-    } else if (all) return view;
+    }
+    const pageSize = 50;
+    if (page !== undefined) {
+      if (!work || full || !Number.isSafeInteger(page) || page < 1) fail('檔案分頁需要 --work 與正整數 --page，不能搭配 --full');
+      const result = itemFor(run,work).result;
+      const files = result?.files || [];
+      const start = (page - 1) * pageSize;
+      if (page > 1 && start >= files.length) fail('超出交付檔案頁數');
+      return {work, digest:result?.digest, fileDigestFormat:'SHA-256(JSON.stringify(Buffer))', page, pages:Math.ceil(files.length/pageSize), total:files.length,
+        files:files.slice(start,start+pageSize)};
+    }
+    const raw = this.view(run, { work });
+    if (work !== undefined && !full) {
+      const {version,id,project,enabled,paused,cancelled,items,hierarchy} = raw;
+      const relevant = x => x.work === work;
+      const current = x => (x.generation == null || x.generation === items[0].generation) && (x.revision == null || x.revision === items[0].revision);
+      const ops = Object.entries(run.operations).filter(([,op]) => relevant(op));
+      const operations = Object.fromEntries(ops.filter(([,op]) => current(op) || !ARCHIVED_OPERATION_STATES.includes(op.state) || op.stopRequested));
+      const messages = run.messages.filter(relevant);
+      const visible = messages.filter(m => current(m) || !['delivered','dismissed'].includes(m.state));
+      const amendment = run.history.findLast(x => x.action === 'objective-amend');
+      const selected = compactView({version,id,project,objective:run.objective,objectiveUpdatedAt:amendment?.at,
+        enabled,paused,cancelled,items,hierarchy,operations,
+        messages:visible, decisions:run.decisions.filter(relevant),
+        omitted:{ operations:ops.length-Object.keys(operations).length, messages:messages.length-visible.length },
+        ...workContext(run,items[0],actor.id === 'root'), pendingRework:pendingRework(run).filter(q=>q.blocks?.includes(work)).map(q=>q.number), questions:pendingQuestions(run).filter(q=>q.blocks?.includes(work)).map(q=>q.number),
+        detail:'--full 可查看完整記錄與長訊息；太子可用 remind requests --id 指定 sourceId 核對原話'}, { files:true });
+      // Keep one consistent file manifest. Page reads include the delivery digest for change detection.
+      const currentItem = items[0];
+      selected.items[0] = {
+        id:work, status:currentItem.status,
+        ...(currentItem.status === 'Review' && {reviewStep:reviewStep(run,currentItem)}),
+        ...(currentItem.acceptanceUpdated && {acceptanceUpdated:currentItem.acceptanceUpdated}),
+        acceptance:currentItem.acceptance, ...currentItem
+      };
+      const result = currentItem.result;
+      if (result?.files?.length > pageSize) {
+        const { files, ...summary } = result;
+        selected.items[0] = {...items[0],result:{...summary,fileCount:files.length,
+          filePages:Math.ceil(files.length/pageSize), lookup:'work show --work '+work+' --page 1'}};
+      }
+      for (const op of Object.values(selected.operations)) {
+        if (op.result?.files?.length > pageSize) {
+          const {files,...summary} = op.result;
+          op.result = {...summary,fileCount:files.length,lookup:'--full'};
+        }
+        if (ARCHIVED_OPERATION_STATES.includes(op.state) && op.spec?.length > 1024) { op.specLength = op.spec.length; delete op.spec; }
+      }
+      for (const msg of selected.messages) {
+        if (['delivered','dismissed'].includes(msg.state) && msg.body?.length > 1024) { msg.bodyLength = msg.body.length; delete msg.body; }
+      }
+      return selected;
+    }
+    const view = full ? raw : compactView(raw, { files:false });
+    if (work === undefined && all) return view;
     const scopes = work !== undefined ? [work] : actor.scopes;
     const scoped = { ...view, hierarchy: hierarchy(run, scopes), items: view.items.filter(x => scopes.includes(x.id)), operations: Object.fromEntries(Object.entries(view.operations).filter(([, x]) => scopes.includes(x.work))) };
     if (work === undefined) return scoped;
@@ -3228,5 +3900,5 @@ export function workflowStatus(session) {
     archived: x.archived || null, handoff: x.handoff ? { id: x.handoff.id, state: x.handoff.state, createdAt: x.handoff.createdAt, acceptedAt: x.handoff.acceptedAt || null } : null,
     teams: Object.values(x.members).filter(m => m.position === 'head').map(m => ({ role: m.role, memberId: m.id, dispatchId: m.dispatchId })),
     hierarchy: hierarchy(x),
-    items: Object.values(x.items).map(i => ({ id: i.id, title: i.title, done: i.done, paused: i.paused, cancelled: i.cancelled, generation: i.generation })) }));
+    items: Object.values(x.items).map(i => ({ id: i.id, title: amendedTitle(x, i)?.title || i.title, done: i.done, paused: i.paused, cancelled: i.cancelled, generation: i.generation })) }));
 }
