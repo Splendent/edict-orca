@@ -116,6 +116,13 @@ export async function startReviewServer(workflow, runId, epoch) {
         !workflow.runtime.identity(runId).owner) throw new Error('此連結已失效，請查看最新看板');
     return run;
   }
+  // Unrelated workflow writes should not make every open review load a full Run.
+  const waiting=new Set();
+  const changeFile=path.join(home(),'relay',encodeURIComponent(runId)+'.review-change');
+  const marker=()=>{
+    try { return JSON.parse(fs.readFileSync(changeFile,'utf8')); }
+    catch { return '0'; }
+  };
   const server = http.createServer(async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
@@ -148,7 +155,20 @@ export async function startReviewServer(workflow, runId, epoch) {
         return fs.createReadStream(image).on('error',()=>res.destroy()).pipe(res);
       }
       if (req.headers.authorization !== 'Bearer ' + token) return json(403,{error:'請使用看板提供的完整連結'});
+      if(req.method==='GET' && /^\/changes\?since=[a-f0-9-]+$/.test(req.url)){
+        if(req.url!=='/changes?since='+marker())return json(200,{changed:true});
+        const done=changed=>{
+          waiting.delete(done);
+          clearTimeout(timer);
+          if(!res.destroyed)json(200,{changed});
+        };
+        const timer=setTimeout(()=>done(false),20000);
+        waiting.add(done);
+        res.on('close',()=>{ clearTimeout(timer); waiting.delete(done); });
+        return;
+      }
       if (req.method === 'GET' && req.url === '/state') {
+        const since=marker();
         const run = current();
         const pendingRows=pendingQuestions(run);
         const active=new Set(pendingRows.map(version));
@@ -156,7 +176,7 @@ export async function startReviewServer(workflow, runId, epoch) {
         for(const key of refsByVersion.keys()) if(!active.has(key)) refsByVersion.delete(key);
         const questions = pendingRows.map(q=>view(q,run,previews,refsByVersion));
         const pending = new Set(questions.map(q=>q.number));
-        return json(200,{runId, questions,
+        return json(200,{runId, since, questions,
           feedback:(run.feedback || []).filter(e=>pending.has(e.number)).map(({number,at,sentAt})=>({number,at,sentAt}))});
       }
       const file = /^\/file\/(\d+)\/([\w.:-]+)\/(-?\d+)\/(\d+)(?:\/([^/]+))?$/.exec(req.url);
@@ -211,12 +231,35 @@ export async function startReviewServer(workflow, runId, epoch) {
       if (!res.headersSent) json(409,{error:err.code ? '服務或附件暫時無法讀取，請重新整理' : err.message});
     }
   });
-  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+  // Drafts stay in browser storage. Reuse the origin, but never reuse the bearer.
+  const portFile=address(runId)+'.port';
+  let preferred=0;
+  try { preferred=Number(fs.readFileSync(portFile,'utf8')); } catch {}
+  const listen=port=>new Promise((resolve,reject)=>{
+    function failed(error){server.off('listening',ready);reject(error)}
+    function ready(){server.off('error',failed);resolve()}
+    server.once('error',failed).once('listening',ready).listen(port,'127.0.0.1');
+  });
+  try { await listen(Number.isInteger(preferred) && preferred>=1024 && preferred<=65535 ? preferred : 0); }
+  catch(error){
+    if(!preferred || !['EADDRINUSE','EACCES'].includes(error.code))throw error;
+    await listen(0);
+  }
   host = '127.0.0.1:' + server.address().port;
   origin = 'http://' + host;
-  try { atomicJSON(address(runId), { session:workflow.session, pid:process.pid, token, origin }); }
+  try {
+    atomicJSON(portFile,server.address().port);
+    atomicJSON(address(runId), { session:workflow.session, pid:process.pid, token, origin }); }
   catch (err) { server.close(); throw err; }
+  let watcher;
+  const wake=()=>{for(const done of waiting)done(true)};
+  try {
+    watcher=fs.watch(path.dirname(changeFile),(_,name)=>{if(!name || name===path.basename(changeFile))wake()});
+    watcher.on('error',()=>{watcher.close();wake()});
+  } catch { /* The client also checks periodically. */ }
   return () => {
+    watcher?.close();
+    wake();
     server.close();
     server.closeAllConnections();
     try {

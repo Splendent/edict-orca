@@ -1,3 +1,7 @@
+// Both hosts receive Orca wake lines as prompts. Keep mixed human text intact.
+export const withoutWake = text => text.replace(/^[ \t]*You have \d+ (?:new )?orchestration messages?[.!]?(?: Run \x60?orca orchestration check(?: --run [\w-]+)?(?: --terminal [\w-]+)?\x60?\.?)?[ \t]*(?:\r?\n|$)/gm, '')
+export const wakeContext = '[Edict 內部通知] 直接用 inbox 一次收齊並處理，不要先報進度。空信箱、就位、轉交、等待及例行審核直接結束，不回覆使用者。只有新成果、確實卡住或須本人決定才合併回報一次。使用者的原話與停止要求優先。'
+
 // Keep large tool results in the calling process. Reading a page never repeats a command.
 const limit = 4096
 const snapshots = new Map()

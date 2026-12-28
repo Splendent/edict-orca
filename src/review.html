@@ -348,7 +348,7 @@ $('#item').onchange=()=>{
 const pending = ['回覆','提問','要求修改','要求補充','退回重做','暫緩']
 const needsText = ['回覆','回答','提問','要求修改','要求補充','退回重做']
 function outdated() {
-  return latest && latest.questions.find(x=>x.number===q?.number)?.revision!==q?.revision
+  return disconnected || (latest && latest.questions.find(x=>x.number===q?.number)?.revision!==q?.revision)
 }
 function updateSubmit() {
   if(outdated()){
@@ -358,7 +358,8 @@ function updateSubmit() {
     const updated=latest.questions.find(x=>x.number===q.number)
     const bar=add(box,'div')
     bar.className='buttons'
-    add(bar,'strong','Q'+q.number+(updated && !updated.withdrawalRequest?' 已更新，請核對新版':' 已移出待答')+' · 已停止輸入')
+    const reason=disconnected?' 連線中斷，請重試或使用看板最新連結':updated && !updated.withdrawalRequest?' 已更新，請核對新版':' 已移出待答'
+    add(bar,'strong','Q'+q.number+reason+' · 已停止輸入')
     button(bar,updated?'重新整理':'返回待答',refresh)
     displayDraft(box,bar,Object.values(changes))
     for(const el of document.querySelectorAll('#composer button,main .options button,main .quote')) el.disabled=true
@@ -535,9 +536,15 @@ function notices(snapshot) {
   }
   document.title=(unread.length?'('+unread.length+') 新回覆 · ':'')+'Edict · 審查與回覆'
 }
-let latest,checking=false,composing=false
+let latest,checking=false,composing=false,disconnected=false
+function offline(){
+  if(!q || disconnected || composing || outdated())return
+  disconnected=true
+  if($('dialog[open]')) $('dialog').close()
+  updateSubmit()
+}
 document.addEventListener('compositionstart',()=>composing=true)
-document.addEventListener('compositionend',()=>composing=false)
+document.addEventListener('compositionend',()=>{composing=false;if(outdated())checkReplies()})
 async function checkReplies() {
   if(document.hidden || checking || !state || $('#submit').disabled) return
   checking=true
@@ -546,12 +553,22 @@ async function checkReplies() {
     const snapshot=await api('/state')
     if(previous!==state || $('#submit').disabled) return
     latest=snapshot
+    if(disconnected){
+      disconnected=false
+      if(snapshot.questions.some(x=>x.number===q?.number && x.revision===q.revision)){
+        state=snapshot
+        show(snapshot.questions.find(x=>x.number===q.number),currentOffset)
+        return
+      }
+      $('#stale').hidden=true
+      $('#stale').replaceChildren()
+    }
     notices(snapshot)
     const updated=snapshot.questions.find(x=>x.number===q?.number)
     if(!q && snapshot.questions.length){state=snapshot; show(snapshot.questions[0])}
     else if(q && (!updated || updated.revision!==q.revision)) {
       if(composing)return
-      if(Object.keys(changes).length || $('dialog[open]')) {
+      if(Object.keys(changes).length || $('dialog[open]') || document.activeElement?.tagName==='TEXTAREA') {
         if($('dialog[open]')) $('dialog').close()
         updateSubmit()
       } else {
@@ -559,7 +576,7 @@ async function checkReplies() {
         show(updated||snapshot.questions[0])
       }
     }
-  } catch { if(previous===state) say('無法檢查新回覆，請重新整理。') }
+  } catch { if(previous===state) offline() }
   finally { checking=false }
 }
 const positions=new Map()
@@ -847,10 +864,12 @@ function show(question,offset) {
 async function refresh() {
   try {
     latest=state=await api('/state')
+    disconnected=false
+    watch()
     const n=Number(location.pathname.slice(2))
     show(state.questions.find(x=>x.number===n)||state.questions.find(x=>x.number>n)||state.questions[0])
     return true
-  } catch(e) { say('讀取失敗，請使用看板最新連結。'+e.message) }
+  } catch(e) { offline(); say('讀取失敗，請使用看板最新連結。'+e.message) }
 }
 function prepare(deciding) {
   if(outdated())return
@@ -945,7 +964,25 @@ $('nav').onkeydown=e=>{
   selectQuestion(next.number)
 }
 
-setInterval(checkReplies,10000)
+async function listenForChanges(){
+  while(!document.hidden && latest?.since){
+    const snapshot=latest
+    try {
+      const event=await api('/changes?since='+snapshot.since)
+      if(snapshot!==latest)continue
+      if(event.changed)await checkReplies()
+      if(event.changed && snapshot===latest)break
+    } catch { await checkReplies(); break }
+  }
+}
+let watching=false
+function watch(){
+  if(watching || !latest?.since || document.hidden)return
+  watching=true
+  listenForChanges().finally(()=>{watching=false})
+}
+setInterval(()=>{if(!watching)watch();checkReplies()},10000)
+document.addEventListener('visibilitychange',watch)
 document.addEventListener('visibilitychange',checkReplies)
 refresh()
 </script></html>

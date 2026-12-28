@@ -1,4 +1,4 @@
-import { toolResult } from './output.js'
+import { toolResult, withoutWake, wakeContext } from './output.js'
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -94,7 +94,6 @@ function questionLines(now: Brief) {
 }
 
 // Orca wakes the coordinator by typing this line into its terminal; it is not the user speaking.
-const withoutWake = (text: string) => text.replace(/^[ \t]*You have \d+ (?:new )?orchestration messages?[.!]?(?: Run \x60?orca orchestration check(?: --run [\w-]+)?(?: --terminal [\w-]+)?\x60?\.?)?[ \t]*(?:\r?\n|$)/gm, '')
 export const isOrcaWake = (text: string) => !!text.trim() && !withoutWake(text).trim()
 
 // Any human message ends rest. Only explicit answer attempts go to the Run for validation.
@@ -146,7 +145,11 @@ export const register: Register = (on, options) => {
   edictHome = typeof options.edictHome === 'string' ? options.edictHome : ''
 
   on('prompt.submit', async ($, e, next) => {
-    if (e.command || e.isMeta || isOrcaWake(e.text)) return next(e)
+    if (e.command || e.isMeta) return next(e)
+    if (isOrcaWake(e.text)) {
+      const owner = await read($, shown)
+      return owner ? next({ ...e, context: [...(e.context ?? []), wakeContext] }) : next(e)
+    }
     let said = { toasts: [] as string[], notes: [] as string[] }
     try { said = await userSpoke($, withoutWake(e.text)) } catch (err) { $.ui.toast(`edict：${(err as Error).message}`) }
     if (!said.notes.length) return next(e)

@@ -518,8 +518,8 @@ test('intake works through Codex stdin and Claude CLI with a simulated Orca owne
   };
   const send = prompt => invoke(['scripts/codex-coordinator.mjs', 'receive'],
     JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'workflow', prompt }));
-  assert.equal(send('You have 1 orchestration message. Run orca orchestration check'), null);
-  assert.match(send('first').hookSpecificOutput.additionalContext, /已收件 R/);
+  assert.match(send('You have 1 orchestration message. Run orca orchestration check').hookSpecificOutput.additionalContext,/不回覆使用者/);
+  assert.match(send('You have 2 new orchestration messages.\nfirst').hookSpecificOutput.additionalContext, /已收件 R/);
   const cli = ['skills/edict/scripts/edict.mjs', 'remind'];
   const run = ['--session', 'codex:workflow', '--run', 'run-test'];
   const received = invoke([...cli, 'receive', ...run], '', { EDICT_INCOMING_TEXT: 'second' });
@@ -3901,6 +3901,8 @@ test('later instructions block unconsumed grants and dispatch, unrelated ones ca
   assert.throws(()=>w.routeRequest(id,next.id,[],'已回報',true),/先核對/);
   w.routeRequest(id,next.id,[],'已回報',true,[],['Q1','W-001']);
   const work=add();
+  assert.equal(work.basis.grant.id,'Q1');
+  assert.deepEqual(work.basis.grant.execution.writes,execution.writes);
   w.receive(id,'先不要改檔案');
   f.as(f.shangshu);
   assert.throws(()=>f.head('bingbu',work.id),/核對後續/);
@@ -4043,7 +4045,9 @@ test('alignment: explicit file scopes and conditional commands stay distinct',t=
   const quote='修正 src/a.js 和 src/b.js 的錯誤';
   w.receive(id,quote);
   assert.throws(()=>add(quote,['src/a.js','src/c.js']),/交辦/);
-  assert.equal(add(quote,['src/a.js','src/b.js']).id,'W-002');
+  const direct=add(quote,['src/a.js','src/b.js']);
+  assert.equal(direct.id,'W-002');
+  assert.equal(direct.basis.sources[0].text,quote);
 });
 
 test('alignment: a later stop also holds Hanlin delegation',t=>{
@@ -4364,6 +4368,7 @@ test('research basis keeps source words separate and invalidates corrected plans
   f.as(f.menxia);
   const review={generation:1,kind:'plan-approval',digest:plan.digest,verdict:'approved',evidence:[f.proof]};
   assert.throws(()=>w.review(id,item.id,review),/basisReview/);
+  assert.throws(()=>w.review(id,item.id,{...review,basisReview:'已核對 R9999'}),/引用/);
   w.review(id,item.id,{...review,verdict:'rejected',reason:'沒有要求同尺寸'});
   f.root();
   const corrected=w.amend(id,item.id,{generation:1,reason:'移除預設結論',requirement:'比較呈現方式',basis:{sources:[r.id],assumptions:[]}});
@@ -4371,7 +4376,7 @@ test('research basis keeps source words separate and invalidates corrected plans
   assert.equal(corrected.amendment.changes.requirement.from,'同尺寸');
   assert.equal(corrected.item.requirement,'比較呈現方式');
   f.as(f.menxia);
-  assert.throws(()=>w.review(id,item.id,{...review,basisReview:'核對原文'}),/方案版本/);
+  assert.throws(()=>w.review(id,item.id,{...review,basisReview:r.id+' 核對原文'}),/方案版本/);
 });
 
 test('media review requires opening a matching preview and comparing original sources',t=>{
@@ -4399,9 +4404,58 @@ test('media review requires opening a matching preview and comparing original so
   assert.throws(()=>w.reviewReply(id,'Q'+q.number,'修訂',{files:[file],basis}),/inspect/);
   if (spawnSync('ffmpeg',['-version'],{windowsHide:true}).status===0) {
     const video=path.join(f.project,'review.mp4');
-    execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc=size=128x64:rate=8','-t','2','-movflags','+faststart',video],{windowsHide:true});
+    execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc=size=128x64:rate=8','-t','10','-movflags','+faststart',video],{windowsHide:true});
     const sheet=w.inspectMedia(id,video);
     assert.equal(fs.readFileSync(sheet).subarray(0,3).toString('hex'),'ffd8ff');
+    const submitVideo=()=>askReview(w,id,'影片驗收？',video,[],{kind:'artifact',basis});
+    w.mediaPreview(id,sheet,true);
+    assert.throws(submitVideo,/inspect/);
+    const second=w.inspectMedia(id,video,true);
+    assert.match(second.notice,/從 4 秒/);
+    w.mediaPreview(id,second.preview,true);
+    assert.throws(submitVideo,/inspect/);
+    const last=w.inspectMedia(id,video,true);
+    assert.match(last.notice,/從 8 秒.*片尾/);
+    w.mediaPreview(id,last.preview,true);
+    assert.ok(submitVideo().userQuestion);
   }
   assert.throws(()=>askReview(w,id,'新驗收？',file,[],{kind:'artifact',basis}),/inspect/);
+});
+
+test('review wakes a typing client on withdrawal and keeps its draft origin across restarts',async t=>{
+  const f=fixture(t),id='run-test'; f.root();
+  askReview(f.w,id,'確認？');
+  const epoch=coordinatorEpoch(f.w.run(id));
+  let close=await startReviewServer(f.w,id,epoch);
+  t.after(()=>close());
+  const url=new URL(reviewUrl(id,f.w.session));
+  const headers={authorization:'Bearer '+url.hash.slice(1),connection:'close'};
+  const state=await (await fetch(url.origin+'/state',{headers})).json();
+  assert.ok(state.since);
+  const poll=fetch(url.origin+'/changes?since='+state.since,{headers,signal:AbortSignal.timeout(3500)});
+  await new Promise(resolve=>setTimeout(resolve,100));
+  f.w.remindWithdraw(id,'Q1','重做');
+  assert.equal((await (await poll).json()).changed,true);
+  close();
+  close=await startReviewServer(f.w,id,epoch);
+  const next=new URL(reviewUrl(id,f.w.session));
+  assert.equal(next.origin,url.origin);
+  assert.notEqual(next.hash,url.hash);
+  assert.equal((await fetch(next.origin+'/state',{headers})).status,403);
+  headers.authorization='Bearer '+next.hash.slice(1);
+  const fresh=await (await fetch(next.origin+'/state',{headers})).json();
+  assert.deepEqual(fresh.questions,[]);
+});
+
+test('omitting a source and supplying empty sources both require an independent original',t=>{
+  const f=fixture(t),w=f.w,id='run-test';f.root();
+  const item=w.add(id,{title:'釐清範圍',requirement:'先查證',reason:'研究',acceptance:['交付出處'],writes:['results'],basis:{sources:[],assumptions:[]}},{requireRoute:true});
+  assert.equal(item.basis.unverified,true);
+  f.as(f.zhongshu);
+  const plan=w.plan(id,item.id,{generation:1,description:'查證',writes:['results']});
+  f.as(f.menxia);
+  const review={generation:1,kind:'plan-approval',digest:plan.digest,verdict:'approved',evidence:[f.proof],basisReview:'僅限查證'};
+  assert.throws(()=>w.review(id,item.id,review),/originalSource/);
+  const source='交接記錄第 2 行「先查證」';
+  assert.equal(w.review(id,item.id,{...review,originalSource:source}).originalSource,source);
 });

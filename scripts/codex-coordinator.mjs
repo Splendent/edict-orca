@@ -1,4 +1,4 @@
-import { toolResult } from '../skills/edict/hooks/output.js';
+import { toolResult, withoutWake, wakeContext } from '../skills/edict/hooks/output.js';
 import fs from 'node:fs';
 import { createInterface } from 'node:readline';
 import { access, coordinateResponse } from '../src/coordinator.mjs';
@@ -40,10 +40,10 @@ function rpc({ id, method, params }) {
       const request = params.arguments;
       const text = toolResult(coordinateResponse(request.session, request), request);
       if (request.action === 'inspect') {
-        const {preview}=JSON.parse(text);
+        const {preview,notice}=JSON.parse(text);
         const data=new Workflow(request.session).mediaPreview(access(request.session).run,preview,true,true);
         const mimeType=/png$/i.test(preview)?'image/png':/webp$/i.test(preview)?'image/webp':'image/jpeg';
-        response.result={content:[{type:'text',text:/\.(mp4|gif|webm)$/i.test(request.options.file)?'影片只抽樣前 4 秒，每秒 4 幀。':'圖片預覽'},{type:'image',mimeType,data}]};
+        response.result={content:[{type:'text',text:notice.replace('請用 Read 查看此預覽。','')},{type:'image',mimeType,data}]};
       } else response.result = { content: [{ type: 'text', text }] };
     } catch (error) {
       response.result = { isError: true, content: [{ type: 'text', text: error.message.slice(0,4096) }] };
@@ -56,14 +56,15 @@ if (process.argv[2] === 'receive') {
   try {
     const event = JSON.parse(fs.readFileSync(0, 'utf8'));
     if (event.hook_event_name === 'UserPromptSubmit' && event.session_id && event.prompt?.trim()
-      && !/^\s*(?:You have \d+ orchestration messages?\b|<hook_prompt\b|\/\w)/.test(event.prompt)) {
+      && !/^\s*(?:<hook_prompt\b|\/\w)/.test(event.prompt)) {
+      const prompt=withoutWake(event.prompt);
       const session = codexSession(event.session_id);
       const { role, run } = access(session);
-      if (role === 'unknown') throw new Error('無法確認太子身分');
+      if (role === 'unknown' && prompt.trim()) throw new Error('無法確認太子身分');
       if (role === 'owner' && run) {
-        const receipt = new Workflow(session).receive(run, event.prompt);
+        const receipt = prompt.trim() && new Workflow(session).receive(run, prompt);
         console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit',
-          additionalContext: `[edict] 已收件 ${receipt.id}，共 ${receipt.pending} 則待核對。部分處理用 remind link，整則都有去向才用 remind resolve。以 remind requests 查漏。` } }));
+          additionalContext: !receipt ? wakeContext : `[edict] 已收件 ${receipt.id}，共 ${receipt.pending} 則待核對。部分處理用 remind link，整則都有去向才用 remind resolve。以 remind requests 查漏。` } }));
       }
     }
   } catch (error) {

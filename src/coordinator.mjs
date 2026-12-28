@@ -43,14 +43,19 @@ export function coordinateResponse(session, request, runtime = new NativeRuntime
 function invoke(session, request, runtime, execute, run) {
   const { action, target, options = {}, spec } = request;
   if (action === 'inspect' && run) {
-    const preview = new Workflow(session,runtime).inspectMedia(run,options.file);
-    return JSON.stringify({preview,notice:'請用 Read 查看此預覽。'+(/\.(mp4|gif|webm)$/i.test(options.file)?'影片只抽樣前 4 秒，每秒 4 幀。':'')});
+    const result = new Workflow(session,runtime).inspectMedia(run,options.file,true);
+    return JSON.stringify({...result,notice:'請用 Read 查看此預覽。'+result.notice});
   }
   if (action === 'guide') {
     if (!['SKILL', 'active', 'workflow', 'scheduling'].includes(target)) throw new Error('請指定 Edict 指引名稱');
     return fs.readFileSync(path.join(ROOT, 'skills/edict', target === 'SKILL' ? 'SKILL.md' : 'references/' + target + '.md'), 'utf8');
   }
-  if (action === 'inbox' && run) return JSON.stringify(runtime.call(['orchestration', 'check', '--run', run, ...(options.all === true ? ['--all'] : [])]));
+  if (action === 'inbox' && run) {
+    const batch=runtime.call(['orchestration', 'check', '--run', run, ...(options.all === true ? ['--all'] : [])]);
+    if(!options.all && Array.isArray(batch.messages) && !batch.messages.length)
+      return JSON.stringify({...batch,quiet:true,next:'無新信件，不必回報查收或等待。'});
+    return JSON.stringify(batch);
+  }
   if (action === 'reply' && run && /^msg_[\w-]+$/.test(target) && typeof spec?.body === 'string') {
     return JSON.stringify(runtime.call(['orchestration', 'reply', '--id', target, '--run', run, '--body-file', '-'], spec.body));
   }

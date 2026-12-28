@@ -120,7 +120,7 @@ function verifyMedia(run, db, q, spec) {
   if (!media.length) { delete q.mediaReview; return; }
   const receipts = media.map(a=>{
     const receipt = run.mediaChecks?.[hash(a.file)];
-    if (!receipt?.opened || receipt.digest !== mediaDigest(a.file))
+    if (!receipt?.opened || receipt.more || (a.type.startsWith('video/') && !receipt.segment) || receipt.digest !== mediaDigest(a.file))
       fail('請先用 inspect 搭配 options.file 逐一查看本版媒體，再附 spec.basis.sources、assumptions 與 comparison：'+a.name);
     return receipt.digest;
   });
@@ -143,7 +143,7 @@ function workBasis(entries, basis, previous = []) {
     return {id, text:source.text};
   });
   if (!sources.length && entries?.some(x => !x.viaHanlin && x.text !== '<REDACTED>' && !x.text.endsWith('…（已截短）'))) fail('請指定相關原始交辦 R 編號，不可拿團隊假設代替原話');
-  return {sources, assumptions:list(basis.assumptions, 'basis.assumptions')};
+  return {sources, assumptions:list(basis.assumptions, 'basis.assumptions'), ...(!sources.length ? {unverified:true} : {})};
 }
 
 function workContext(run, item, owner) {
@@ -1571,6 +1571,8 @@ export class Workflow {
     return run;
   }
   mutate(runId, fn, { active = true, capacity = false, preflight } = {}) {
+    const reviewKey=run=>JSON.stringify(pendingQuestions(run).map(q=>[q.number,reviewVersion(q),!!q.withdrawalRequest]));
+    let changed=false;
     const identity = this.runtime.identity(runId);
     const evidence = capacity ? prepareCapacityEvidence(readDb(), runId, this.runtime) : new Map();
     // Validate the proposed native argv against a disposable snapshot before taking the lock.
@@ -1580,12 +1582,21 @@ export class Workflow {
       if (active) requireActive(this.session);
       preflight(fn(run, memberFor(run, identity), db, evidence), run);
     }
-    return transaction(db => {
+    const result=transaction(db => {
       const run = getRun(db, this.session, runId), actor = memberFor(run, identity);
       if (run.archived) fail('此 Run 已在交棒時封存，不再接受變更；請在接手對話使用目前的 Run');
       if (active) requireActive(this.session);
-      return fn(run, actor, db, evidence);
+      const before=reviewKey(run);
+      const value=fn(run,actor,db,evidence);
+      changed=before!==reviewKey(run);
+      return value;
     });
+    // Notify after committing. Delivery is advisory, never fail a committed command.
+    if(changed) {
+      try { atomicJSON(path.join(home(),'relay',encodeURIComponent(runId)+'.review-change'),randomUUID()); }
+      catch { /* Browser polling remains available. */ }
+    }
+    return result;
   }
   // The current coordinator hands its root duties to another conversation. The packet carries a one-time token; the
   // receiving conversation proves the native takeover with run-use before Edict records the new root.
@@ -1821,10 +1832,22 @@ export class Workflow {
         item.instructionSequence = grant.grantSequence ?? 0;
         grant.usedBy = id;
         item.authorization = data.authorization;
+        item.basis = {sources:[], assumptions:[], grant:{id:data.authorization, answer:grant.answer, execution:structuredClone(grant.execution)}};
       }
-      if (data.basis !== undefined || (requireRoute && !item.authorization && !route?.intake && !route?.directPart &&
-          entries?.some(x => !x.viaHanlin))) {
-        item.basis = workBasis(entries, data.basis);
+      // Keep authoritative direct instructions and grants even when callers supply extra context.
+      if (route?.intake || route?.directPart) {
+        item.basis=workBasis(entries,{sources:[source.id],assumptions:[]});
+      }
+      if (data.basis !== undefined || (requireRoute && !item.basis && entries?.some(x=>!x.viaHanlin))) {
+        const extra=workBasis(entries,data.basis);
+        for(const original of item.basis?.sources || []) {
+          if(!extra.sources.some(x=>x.id===original.id)) extra.sources.unshift(original);
+        }
+        item.basis={...item.basis,...extra};
+        if(item.basis.grant || item.basis.sources.length) delete item.basis.unverified;
+      }
+      if (requireRoute && !item.basis) {
+        item.basis={sources:[],assumptions:[],unverified:true};
       }
       item.instructionSequence ??= source ? Number(source.id.slice(1)) : db.sequence;
       if (item.writes.length) {
@@ -1946,7 +1969,15 @@ export class Workflow {
       if (!['approved', 'rejected'].includes(data.verdict)) fail('verdict 必須為 approved 或 rejected');
       if (kind === 'plan-approval') {
         roleIs(actor, 'menxia'); isHead(actor);
-        if (item.basis && data.verdict === 'approved') text(data.basisReview, 'basisReview（逐項核對交辦原文與假設，假設冒充需求時退回，原文衝突須列出雙方出處與反例再釐清）');
+        if (item.basis && data.verdict === 'approved') {
+          const review=text(data.basisReview,'basisReview（對照原話、假設和反例，衝突未釐清先退回）');
+          const refs=item.basis.sources.map(x=>x.id);
+          if(item.basis.grant) refs.push(item.basis.grant.id);
+          const checked=new Set(review.match(/[RQ]\d+/g));
+          const missing=refs.filter(id=>!checked.has(id));
+          if(missing.length) fail('basisReview 請逐項記錄核對結果並引用 '+missing.join('、'));
+          if(item.basis.unverified) text(data.originalSource,'缺少原始交辦，請用 originalSource 提供可回查的來源與原話，不得用團隊推測代替');
+        }
         if (!item.plan || data.digest !== item.plan.digest) fail('方案版本或審查獨立性不成立');
       } else if (kind === 'artifact-acceptance') {
         roleIs(actor, 'xingbu');
@@ -1978,7 +2009,10 @@ export class Workflow {
         }
       } else fail('未知審查種類');
       const record = { id: randomUUID(), kind, work, generation: item.generation, digest: data.digest, verdict: data.verdict, actor: actor.id, evidence: proof, reason: data.reason || '', at: new Date().toISOString() };
-      if (item.basis && kind === 'plan-approval' && data.verdict === 'approved') record.basisReview = data.basisReview;
+      if (item.basis && kind === 'plan-approval' && data.verdict === 'approved') {
+        record.basisReview = data.basisReview;
+        if(item.basis.unverified) record.originalSource=data.originalSource;
+      }
       if (git) record.git = git;
       stageEvent(kind + '-' + data.verdict, { work, role: actor.role });
       run.decisions.push(record); return record;
@@ -2953,7 +2987,7 @@ export class Workflow {
       return { id, links: entry.links, resolved: finish, pending: entries.length };
     });
   }
-  inspectMedia(runId, file) {
+  inspectMedia(runId, file, describe=false) {
     const run = this.run(runId);
     requireActive(this.session);
     if (memberFor(run,this.runtime.identity(runId)).id!=='root') fail('只有太子可以查驗');
@@ -2962,11 +2996,26 @@ export class Workflow {
     if (relative.startsWith('..') || path.isAbsolute(relative) || !/\.(png|jpe?g|webp|gif|mp4|webm)$/i.test(real)) fail('限專案內圖片或影片');
     let image = mediaBytes(real), ext = path.extname(real).toLowerCase();
     const digest = createHash('sha256').update(image).digest('hex');
-    if (['.gif','.mp4','.webm'].includes(ext) || image.length>2*1024*1024) {
-      const video = ['.gif','.mp4','.webm'].includes(ext);
-      const result = spawnSync('ffmpeg',['-nostdin','-v','error','-protocol_whitelist','pipe','-f',({'.mp4':'mov','.webm':'matroska','.gif':'gif'})[ext]||'image2pipe','-i','pipe:0','-vf',video?'fps=4:round=up,scale=320:-2,tile=4x4':'scale=1280:-2','-frames:v','1','-f','image2pipe','-vcodec','mjpeg','pipe:1'],{input:image,windowsHide:true,timeout:15000,maxBuffer:2097152});
-      if (result.status || !result.stdout?.length) fail('無法產生預覽。請確認 FFmpeg 可用，影片請用串流格式或 WebM');
-      image=result.stdout; ext='.jpg';
+    const video = ['.gif','.mp4','.webm'].includes(ext);
+    const prior = run.mediaChecks?.[hash(real)];
+    const segment = video && prior?.digest===digest && prior.segment
+      ? prior.segment + Number(prior.opened && prior.more) : 1;
+    let more=false;
+    if (video || image.length>2*1024*1024) {
+      // Emit one contact sheet and look ahead one sheet. Never return the whole movie to the model.
+      const temp=fs.mkdtempSync(path.join(home(),'frames-'));
+      try {
+        const offset=(segment-1)*4;
+        const filter=video?'fps=4:round=up,trim=start_frame='+(offset*4)+',scale=320:-2,tile=4x4':'scale=1280:-2';
+        const result=spawnSync('ffmpeg',['-nostdin','-v','error','-protocol_whitelist','pipe','-f',({'.mp4':'mov','.webm':'matroska','.gif':'gif'})[ext]||'image2pipe','-i','pipe:0','-vf',filter,'-vsync','0','-frames:v',video?'2':'1','-f','image2','-vcodec','mjpeg','%d.jpg'],{cwd:temp,input:image,windowsHide:true,timeout:30000});
+        if (result.status!==0 || !fs.existsSync(path.join(temp,'1.jpg'))) fail('無法產生預覽。請確認 FFmpeg 可用，影片請用串流格式或 WebM');
+        image=fs.readFileSync(path.join(temp,'1.jpg'));
+        more=video && fs.existsSync(path.join(temp,'2.jpg'));
+        ext='.jpg';
+      } finally {
+        for (const name of ['1.jpg','2.jpg']) fs.rmSync(path.join(temp,name),{force:true});
+        fs.rmdirSync(temp);
+      }
     }
     const sig = image.subarray(0,12).toString('hex');
     if (!/^(89504e470d0a1a0a|ffd8ff|52494646........57454250)/.test(sig)) fail('圖片格式無效');
@@ -2977,8 +3026,9 @@ export class Workflow {
     fs.writeFileSync(preview,image,{flag:'wx',mode:0o600});
     return this.mutate(runId,(current,actor)=>{
       if (actor.id!=='root') fail('只有太子可以查驗');
-      (current.mediaChecks??={})[hash(real)]={digest,preview,checksum:createHash('sha256').update(image).digest('hex')};
-      return preview;
+      (current.mediaChecks??={})[hash(real)]={digest,preview,segment,more,checksum:createHash('sha256').update(image).digest('hex')};
+      const notice=video?'第 '+segment+' 段，從 '+((segment-1)*4)+' 秒開始，每秒抽 4 幀。'+(more?'看完再對同檔執行 inspect，尚有後續。':'已到片尾。'):'圖片預覽';
+      return describe ? {preview,notice} : preview;
     });
   }
   mediaPreview(runId, preview, opened=false, returnData=false) {

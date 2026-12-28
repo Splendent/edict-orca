@@ -71,6 +71,10 @@ test('only a verified owner may coordinate, without changing session, run or spe
   const owner = { identity: () => ({ owner: true }), call: args => args };
   const send = request => coordinate(session, request, owner);
   assert.deepEqual(JSON.parse(send({ action: 'inbox' })), ['orchestration', 'check', '--run', 'run_test']);
+  const inbox=messages=>JSON.parse(coordinate(session,{action:'inbox'},{...owner,call:()=>({messages})}));
+  assert.equal(inbox([]).quiet,true);
+  const pending=[{body:'已接手'},{body:'先停止'}];
+  assert.deepEqual(inbox(pending),{messages:pending});
   assert.match(send({ action: 'guide', target: 'active' }), /協調流程/);
   assert.throws(() => send({action:'remind web'}), /非太子/);
   assert.throws(() => send({action:'board',options:{brief:true}}), /僅供使用者/);
