@@ -55,6 +55,13 @@ function inside(root,file) {
   const rel=path.relative(root,file);
   return rel && !path.isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+path.sep);
 }
+function previewRoot(run,file) {
+  if (!run.project) return null;
+  try {
+    const root=fs.realpathSync(run.project);
+    return inside(root,file) ? root : null;
+  } catch { return null; }
+}
 function referenced(run,q) {
   if (!run.project || q.gitJob) return [];
   const root=path.join(run.project,'results');
@@ -82,7 +89,8 @@ function view(q,run,previews,refsByVersion) {
       let key;
       for(const [id,entry] of previews) if(entry.revision===revision && entry.a.file===a.file) { key=id; break; }
       key ??= randomBytes(20).toString('hex');
-      const relative=run.project && inside(run.project,a.file) ? path.relative(run.project,a.file) : a.name;
+      const root=previewRoot(run,a.file);
+      const relative=root ? path.relative(root,a.file) : a.name;
       file.preview='/preview/'+key+'/'+relative.split(path.sep).map(encodeURIComponent).join('/');
       previews.set(key,{a,revision:version(q),url:file.preview});
     }
@@ -144,9 +152,9 @@ export async function startReviewServer(workflow, runId, epoch) {
         if(req.url.split('?')[0]===url)
           return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(fs.readFileSync(a.file));
         const name=decodeURIComponent(preview[2]);
-        if(!run.project || !inside(run.project,a.file) || /[\\:\0]/.test(name) || !reviewType(name)?.startsWith('image/'))
+        const root=previewRoot(run,a.file);
+        if(!root || /[\\:\0]/.test(name) || !reviewType(name)?.startsWith('image/'))
           return json(403,{error:'只提供預覽圖片'});
-        const root=fs.realpathSync(run.project);
         const image=path.resolve(root,name);
         if(!(inside(path.join(root,'public','assets'),image) ||
              (inside(path.join(root,'results'),a.file) && inside(path.dirname(a.file),image))) ||
