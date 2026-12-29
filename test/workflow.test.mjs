@@ -299,9 +299,14 @@ test('free replies stay open until an explicit decision and cannot clear revisio
   assert.equal(current(),null);
 });
 
-test('review links result paths in prose and history, with isolated HTML assets', async t => {
+for (const alias of [false,true]) test('review links result paths in prose and history, with isolated HTML assets'+(alias?' via project alias':''), async t => {
   const f=fixture(t), id='run-test';
   f.root();
+  if (alias) {
+    const physical=f.project+'-physical';
+    fs.renameSync(f.project,physical);
+    fs.symlinkSync(physical,f.project,process.platform==='win32'?'junction':'dir');
+  }
   const dir=path.join(f.project,'results','漢 test'), assets=path.join(f.project,'public','assets');
   fs.mkdirSync(dir,{recursive:true}); fs.mkdirSync(assets,{recursive:true});
   const report=path.join(dir,'plan.md'), page=path.join(dir,'index.html'), other=path.join(f.project,'private.md');
