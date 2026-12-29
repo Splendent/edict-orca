@@ -99,6 +99,12 @@ test('identity uses the native peek mailbox and full Dispatch instead of a claim
   assert.deepEqual(calls[2].args, ['orchestration', 'worker-show', '--dispatch', 'ctx-example']);
 });
 
+test('identity carries only the verified native follow-up and task', () => {
+  const { native } = runtime({ run: null }, { runId, dispatchId: 'ctx-example', followUpOf: 'ignored' },
+    { dispatch: dispatch({ followUpOf: 'ctx-parent' }) });
+  assert.deepEqual(native.identity(runId), { owner: false, dispatchId: 'ctx-example', taskId: 'task-example', followUpOf: 'ctx-parent' });
+});
+
 test('identity refuses an unrelated mailbox or a revoked Dispatch', () => {
   assert.throws(() => runtime({ run: null }, { runId: 'other', dispatchId: 'ctx-example' }).native.identity(runId), /未確認目前呼叫者/);
   assert.throws(() => runtime({ run: null }, { runId, dispatchId: 'ctx-example' }, { dispatch: dispatch({ capabilityRevokedAt: '2026-11-05' }) }).native.identity(runId), /Dispatch 已失效/);

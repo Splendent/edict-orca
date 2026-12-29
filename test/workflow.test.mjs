@@ -1827,6 +1827,62 @@ test('presentation failure preserves accepted work and sync retries only present
   assert.equal(renamed, attempts);
 });
 
+test('verified head continuation keeps the same member, scope and approval without resending', t => {
+  const f = fixture(t), old = f.shangshu.dispatchId;
+  f.as(f.zhongshu);
+  const before = f.w.run('run-test');
+  let sends = 0;
+  f.runtime.dispatch = id => ({ id, taskId: 'next-task', runId: 'run-test', followUpOf: old });
+  f.runtime.send = () => ({ messageId: 'm' + ++sends, message: { run_id: 'run-test', to_handle: 'dispatch:next' } });
+  const sent = f.w.message('run-test', f.shangshu.id, 'W-001', 'Continue the approved work', undefined, 1);
+  const run = f.w.run('run-test'), member = run.members[f.shangshu.id];
+  assert.equal(member.dispatchId, 'next');
+  assert.deepEqual(member.scopes, before.members[member.id].scopes);
+  assert.deepEqual(run.decisions, before.decisions);
+  assert.equal(run.operations[sent.id].state, 'accepted');
+  assert.equal(run.operations[sent.id].taskId, 'next-task');
+  f.as(f.shangshu);
+  assert.throws(() => f.w.show('run-test', 'W-001'), /有效團隊成員/);
+  f.as(member);
+  f.w.show('run-test', 'W-001');
+  assert.equal(sends, 1);
+});
+
+test('an authenticated head can resume when Orca opens the follow-up after delivery', t => {
+  const f = fixture(t), old = f.shangshu.dispatchId;
+  f.as(f.zhongshu);
+  f.runtime.send = () => ({ messageId: 'late', message: { run_id: 'run-test', to_handle: 'dispatch:' + old } });
+  const sent = f.w.message('run-test', f.shangshu.id, 'W-001', 'Continue the approved work', undefined, 1);
+  f.runtime.actor = { owner: false, dispatchId: 'late', taskId: 'late-task', followUpOf: old };
+  f.w.show('run-test', 'W-001');
+  f.w.settle('run-test');
+  const r = f.w.run('run-test');
+  assert.equal(r.members[f.shangshu.id].dispatchId, 'late');
+  assert.equal(r.operations[sent.id].dispatchId, 'late');
+  assert.equal(r.operations[sent.id].state, 'accepted');
+  f.runtime.actor = { owner: false, dispatchId: 'stale', taskId: 'task', followUpOf: old };
+  assert.throws(() => f.w.show('run-test', 'W-001'), /有效團隊成員/);
+});
+
+test('a head cannot take a foreign, revoked or unrelated delivery, and can retry a missed lookup', t => {
+  const f = fixture(t), old = f.shangshu.dispatchId;
+  f.as(f.zhongshu);
+  for (const [id, override] of [['other', { followUpOf: 'unrelated' }], ['remote', { runId: 'foreign' }],
+      ['revoked', { capabilityRevokedAt: 'revoked' }], ['missing', null]]) {
+    f.runtime.dispatch = target => {
+      if (!override) throw Error('worker-show unavailable');
+      return { id: target, runId: 'run-test', taskId: 'task', followUpOf: old, ...override };
+    };
+    f.runtime.send = () => ({ messageId: 'm-' + id, message: { run_id: 'run-test', to_handle: 'dispatch:' + id } });
+    const sent = f.w.message('run-test', f.shangshu.id, 'W-001', 'Report ' + id, undefined, 1);
+    assert.match(sent.next, /勿重送/);
+    assert.equal(f.w.run('run-test').members[f.shangshu.id].dispatchId, old);
+  }
+  f.runtime.actor = { owner: false, dispatchId: 'missing', followUpOf: old, taskId: 'retry' };
+  f.w.settle('run-test');
+  assert.equal(f.w.run('run-test').members[f.shangshu.id].dispatchId, 'missing');
+});
+
 test('head handoff keeps the assignment visible on its existing Dispatch', t => {
   const f = fixture(t); f.as(f.zhongshu);
   f.w.message('run-test', f.shangshu.id, 'W-001', 'Dispatch the approved work', undefined, 1);
@@ -1875,6 +1931,8 @@ test('native-bound head hierarchy completes plan, independent acceptance and Men
   f.as(f.shangshu);
   assert.throws(() => f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'approved', evidence: [f.proof] }), /職權/);
   const step = () => f.w.taijian('run-test').attention.find(x => x.key === 'review:W-001').text;
+  f.root(); assert.match(step(), /尚書確認本版整合/);
+  f.as(f.shangshu); f.w.message('run-test', f.menxia.id, 'W-001', 'Integrated', undefined, 1, 'handoff', false, false, false, undefined, result.digest);
   f.root(); assert.match(step(), /等待門下結案確認$/);
   const check=path.join(f.dir,'test.log');
   fs.writeFileSync(check,'PASS');
@@ -1887,6 +1945,7 @@ test('native-bound head hierarchy completes plan, independent acceptance and Men
     f.root(); assert.match(step(),/刑部驗收/);
   }
   fs.writeFileSync(check,'PASS');
+  f.as(f.shangshu); f.w.message('run-test', f.menxia.id, 'W-001', 'Integrated', undefined, 1, 'handoff', false, false, false, undefined, result.digest);
   // A rejected closure names 尚書 as the next actor instead of leaving the item waiting on 門下.
   f.as(f.menxia); f.w.review('run-test', 'W-001', { generation: 1, kind: 'closure-confirmation', digest: result.digest, verdict: 'rejected', evidence: [f.proof], reason: 'missing integration note' });
   f.root(); assert.match(step(), /等待尚書依門下退回意見修正/);
@@ -2676,6 +2735,7 @@ test('an integrator rewriting an earlier output yields one current digest that c
   assert.equal(bundle.files.length, 1);
   f.runtime.rows.find(x => x.dispatchId === b.member.dispatchId).state = 'succeeded'; f.root(); f.w.sync('run-test');
   f.as(f.xingbu); f.w.review('run-test', 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: bundle.digest, verdict: 'approved', evidence: [f.proof] });
+  f.as(f.shangshu); f.w.message('run-test', f.menxia.id, 'W-001', 'Integrated', undefined, 1, 'handoff', false, false, false, undefined, bundle.digest);
   // Content changed after acceptance still blocks closure.
   fs.writeFileSync(file, 'edited after acceptance');
   f.as(f.menxia);
@@ -3945,6 +4005,42 @@ test('reordered choices reject stale ordinal, identical item keeps decision', t=
   assert.equal(w.run(id).userQuestion.parts[1].decision,undefined);
 });
 
+test('root handoff held for new intake, explicit resume sends once',t=>{
+ const f=fixture(t),w=f.w,id='run-test';f.root();
+ const body='核對原始參考'.repeat(85);
+ const send=(text,resume)=>w.message(id,f.zhongshu.id,'W-001',text,undefined,1,'handoff',false,false,false,resume);
+ const incoming=w.receive(id,'為什麼你可以完全無視這些內容?');
+ const before=f.runtime.calls.length;
+ const draft=send(body);
+ assert.equal(draft.sent,false);assert.equal(draft.request,incoming.id);
+ assert.equal(f.runtime.calls.length,before);
+ const result=w.routeRequest(id,incoming.id,['W-001'],'已確認',true,[],['W-001']);
+ assert.equal(result.drafts[0].spec.resume,draft.draft);
+ assert.equal(send(undefined,draft.draft).state,'delivered');
+ assert.throws(()=>send(undefined,draft.draft),/草稿已失效/);
+ assert.equal(f.runtime.calls.filter(x=>x.body===body).length,1);
+});
+test('pausing a single work leaves unrelated dispatch open',t=>{
+ const f=fixture(t),w=f.w,id='run-test';f.root();f.add('W-002');
+ const r=w.receive(id,'暫停 W-002');
+ assert.deepEqual(w.requests(id,r.id).rows[0].check,['W-002']);
+ assert.equal(w.message(id,f.zhongshu.id,'W-001','繼續查證',undefined,1).state,'delivered');
+ const held=w.message(id,f.zhongshu.id,'W-002','第二工作',undefined,1);
+ assert.equal(held.sent,false);
+ assert.throws(()=>w.routeRequest(id,r.id,[],'已處理',true,[],['W-002']),/control pause/);
+ w.control(id,'pause','W-002');
+ w.routeRequest(id,r.id,['W-002'],'已停',true);
+ assert.ok(!w.run(id).handoffDrafts['W-002']);
+});
+test('root handoff cannot reuse a draft after a global pause',t=>{
+ const f=fixture(t),w=f.w,id='run-test';f.root();
+ w.receive(id,'全部暫停');
+ const held=w.message(id,f.zhongshu.id,'W-001','舊指示',undefined,1);
+ assert.equal(held.sent,false);
+ w.control(id,'pause');
+ assert.throws(()=>w.message(id,f.zhongshu.id,'W-001',undefined,undefined,1,'handoff',false,false,false,held.draft),/草稿已失效/);
+ assert.ok(!f.runtime.calls.some(x=>x.body==='舊指示'));
+});
 test('later instructions block unconsumed grants and dispatch, unrelated ones can be resolved', t=>{
   const f=fixture(t),id='run-test',w=f.w;f.root();
   const execution={title:'改字',requirement:'更新文字',writes:['src/message.js'],acceptance:['顯示完整']};
@@ -4437,6 +4533,18 @@ test('research basis keeps source words separate and invalidates corrected plans
   assert.throws(()=>w.review(id,item.id,{...review,basisReview:r.id+' 核對原文'}),/方案版本/);
 });
 
+test('stall report separates internal review from actual review page questions',t=>{
+  const f=fixture(t),w=f.w,id='run-test'; f.root();
+  f.add('W-002'); f.as(f.zhongshu); f.plan('W-002'); f.root();
+  const board=()=>briefOf(workflowBoard(w.session,id)[0]);
+  assert.match(board().root,/審查頁無待答題/);
+  assert.match(w.stallReport(id).steps.find(x=>x.work==='W-002').next,/門下/);
+  askReview(w,id,'確認畫面？',null,['W-002'],{kind:'proposal'});
+  assert.equal(w.stallReport(id).reviewPage,1);
+  assert.match(board().open.find(x=>x.id==='W-002').reviewStep,/Q1 審查頁/);
+  assert.doesNotMatch(board().root,/無待答題/);
+});
+
 test('media review requires opening a matching preview and comparing original sources',t=>{
   const f=fixture(t),w=f.w,id='run-test'; f.root();
   const file=path.join(f.project,'screen.png');
@@ -4456,28 +4564,43 @@ test('media review requires opening a matching preview and comparing original so
   assert.throws(()=>w.mediaPreview(id,preview,true),/預覽已變更/);
   assert.throws(()=>submit(),/basis/);
   assert.throws(()=>submit({...basis,comparison:''}),/comparison/);
+  const original=askReview(w,id,'沿用？',null,[],{kind:'proposal'}).userQuestion;
+  const ref='Q'+original.number;
+  const fromAnswer={...basis,sources:[ref]};
+  assert.throws(()=>submit(fromAnswer),/找不到已回答/);
+  w.reviewFeedback(id,coordinatorEpoch(w.run(id)),{number:original.number,revision:original.revision,changes:[{index:0,action:'不採用',text:'不擠壓'}]});
+  const reviewed=askReview(w,id,'核對來源？',file,[],{kind:'artifact',basis:fromAnswer}).userQuestion;
+  assert.match(reviewed.mediaReview.sources[0].text,/不擠壓/);
   const q=submit(basis).userQuestion;
   assert.equal(q.mediaReview.sources[0].text,'不要擠壓');
   fs.appendFileSync(file,'changed');
   assert.throws(()=>w.reviewReply(id,'Q'+q.number,'修訂',{files:[file],basis}),/inspect/);
-  if (spawnSync('ffmpeg',['-version'],{windowsHide:true}).status===0) {
-    const video=path.join(f.project,'review.mp4');
-    execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc=size=128x64:rate=8','-t','10','-movflags','+faststart',video],{windowsHide:true});
-    const sheet=w.inspectMedia(id,video);
-    assert.equal(fs.readFileSync(sheet).subarray(0,3).toString('hex'),'ffd8ff');
-    const submitVideo=()=>askReview(w,id,'影片驗收？',video,[],{kind:'artifact',basis});
-    w.mediaPreview(id,sheet,true);
-    assert.throws(submitVideo,/inspect/);
-    const second=w.inspectMedia(id,video,true);
-    assert.match(second.notice,/從 4 秒/);
-    w.mediaPreview(id,second.preview,true);
-    assert.throws(submitVideo,/inspect/);
-    const last=w.inspectMedia(id,video,true);
-    assert.match(last.notice,/從 8 秒.*片尾/);
-    w.mediaPreview(id,last.preview,true);
-    assert.ok(submitVideo().userQuestion);
-  }
   assert.throws(()=>askReview(w,id,'新驗收？',file,[],{kind:'artifact',basis}),/inspect/);
+});
+
+test('video requires every segment and clears the failed submission only at delivery',t=>{
+  const local=path.join(os.homedir(),'.local','share','edict','bin',process.platform==='win32'?'ffmpeg.exe':'ffmpeg');
+  const encoder=fs.existsSync(local)?local:'ffmpeg';
+  if(spawnSync(encoder,['-version'],{windowsHide:true}).error?.code==='ENOENT') return t.skip('FFmpeg unavailable');
+  const f=fixture(t),w=f.w,id='run-test'; f.root();
+  const basis={sources:[w.receive(id,'看影片').id],assumptions:[],comparison:'依據影片'};
+  const video=path.join(f.project,'review.mp4');
+  execFileSync(encoder,['-v','error','-f','lavfi','-i','testsrc=size=128x64:rate=8','-t','10','-movflags','+faststart',video],{windowsHide:true});
+  const sheet=w.inspectMedia(id,video);
+  assert.equal(fs.readFileSync(sheet).subarray(0,3).toString('hex'),'ffd8ff');
+  const submitVideo=()=>askReview(w,id,'影片驗收？',video,[],{kind:'artifact',basis});
+  w.mediaPreview(id,sheet,true);
+  assert.throws(submitVideo,/inspect/);
+  assert.equal(w.stallReport(id).failedReviews.length,1);
+  const second=w.inspectMedia(id,video,true);
+  assert.match(second.notice,/從 4 秒/);
+  w.mediaPreview(id,second.preview,true);
+  assert.throws(submitVideo,/inspect/);
+  const last=w.inspectMedia(id,video,true);
+  assert.match(last.notice,/從 8 秒.*片尾/);
+  w.mediaPreview(id,last.preview,true);
+  assert.ok(submitVideo().userQuestion);
+  assert.equal(w.stallReport(id).failedReviews.length,0);
 });
 
 test('review wakes a typing client on withdrawal and keeps its draft origin across restarts',async t=>{

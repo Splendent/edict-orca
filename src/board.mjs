@@ -46,9 +46,11 @@ export function rootActivity(run) {
   if (run.cancelled) return '已取消整個 Run';
   if (run.enabled === false) return '已停用（off），不推進新工作';
   const waiting = [
+    ...(run.failedReviewCount ? [run.failedReviewCount+' 個附件待太子補送'] : []),
     ...(run.items.some(item => item.gitPending) ? ['等待 Git 重新查證'] : []),
     ...(run.pending.ownerRequired.length ? [`${run.pending.ownerRequired.length} 則訊息待轉送`] : []),
     ...(run.pending.unknown.length ? [`${run.pending.unknown.length} 個操作結果未知待 recover`] : []),
+    ...(!run.userQuestion && run.items.some(item=>item.reviewStep) ? ['審查頁無待答題'] : []),
     ...(run.items.some(item => item.status === 'Review') ? [`${run.items.filter(item => item.status === 'Review').length} 項待核可或驗收`] : []),
   ];
   const open = unfinished(run.items).length;
@@ -144,7 +146,7 @@ export function briefOf(run, now = Date.now(), page = 1) {
     ...(view.waiting && { questionSummary: view.label }),
     questionLines: view.lines, questionPage: view.page, questionPages: view.pages,
     requestCount: run.requestCount || 0,
-    open: unfinished(run.items).map(({ id, title, status }) => ({ id, title, status })) };
+    open: unfinished(run.items).map(({ id, title, status, reviewStep }) => ({ id, title, status, ...(reviewStep && {reviewStep}) })) };
 }
 
 // Cancelled items are closed and listed only with --all; a line says how many were left out.

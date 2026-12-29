@@ -67,6 +67,30 @@ test('after export the exporting conversation may only look and sync until the t
   assert.doesNotThrow(() => handoffFrozen(f.w, f.run, 'control', 'pause'));
 });
 
+test('a failed video stays with the coordinator across retries, other reviews and handoff', t => {
+  const f=fixture(t), w=f.w, run=f.run, dir=path.join(f.dir,'project');
+  const movie=path.join(dir,'demo.webm'), still=path.join(dir,'frame.png');
+  fs.writeFileSync(movie,'missing preview');
+  fs.writeFileSync(still,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+  const basis={sources:[w.receive(run,'看影片').id],assumptions:[],comparison:'確認動態'};
+  const spec={kind:'artifact',brief:{background:'動態檢查',proposal:'播放影片'},basis};
+  const submit=()=>w.remindAsk(run,'看影片？',movie,['W-001'],spec);
+  assert.throws(submit,/inspect/);
+  assert.throws(submit,/inspect/);
+  assert.equal(w.stallReport(run).reviewPage,0);
+  assert.equal(w.stallReport(run).failedReviews.length,1);
+  w.mediaPreview(run,w.inspectMedia(run,still),true);
+  w.remindAsk(run,'看截圖？',still,['W-001'],spec);
+  w.remindAsk(run,'另一件事？',null,[],{kind:'discussion',brief:spec.brief});
+  assert.equal(w.stallReport(run).reviewPage,2);
+  const packet=w.handoffExport(run,'接手',{freshRun:true});
+  f.runtime.caller='new';
+  const next=w.handoffAccept(packet).runId;
+  const fresh=new Workflow(SESSION,f.runtime);
+  assert.match(fresh.stallReport(next).failedReviews[0].text,/demo.webm/);
+  assert.match(fresh.taijian(next).body,/demo.webm/);
+});
+
 test('a fresh-Run handoff: the taker takes the old Run, opens a new one and moves the open work into it', t => {
   const f = fixture(t);
   const packet = f.w.handoffExport(f.run, 'start clean', { freshRun: true });

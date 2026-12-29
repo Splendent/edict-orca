@@ -127,6 +127,13 @@ ${message(error)}`, `relay 的 ${phase} 步驟出錯：${message(error)}。relay
       } catch (error) { roundError('relay', error); }
       if (controller.signal.aborted) break;
       try {
+        for (const row of workflow.preReview(runId)) {
+          emit({ type: 'pre-review', ...row });
+          if (row.state !== 'delivered') alert('pre-review', row.work + ':' + row.state,
+            row.work + ' 門下提前核對尚未確認。刑部驗收繼續，尚書整合後照常交門下。' + (row.error || row.state));
+        }
+      } catch (error) { roundError('pre-review', error); }
+      try {
         const previous = pendingNotices;
         pendingNotices = new Map();
         const deferNotice = (dispatchId, { handle, draft, lastOutputAt }) => {
