@@ -358,7 +358,7 @@ edict sync --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID"
 edict review record --session "$EDICT_SESSION_ID" --run "$EDICT_RUN_ID" --work W-001 --spec-file /tmp/edict-artifact-review.json
 ```
 
-部門頭領核對交付後，以 team send 直接請刑部頭領驗收（刑部頭領須已由尚書建立）；刑部退回時直接交回該部門頭領，部門修正後再交刑部。這個往返不經尚書。刑部通過後以 team send 回報尚書一次。頭領之間的路由：部門頭領可送尚書與刑部；刑部頭領可送尚書與其他部門頭領；部門頭領之間不直接往來。
+部門頭領核對交付後，以 team send 直接請刑部頭領驗收（刑部頭領須已由尚書建立）；刑部退回時直接交回該部門頭領，部門修正後再交刑部。這個往返不經尚書。刑部通過後以 team send 回報尚書一次。門下可以提前核對原話及成果，須等尚書確認整合再結案。尚書核對本版驗收結果與全部交付後，以 team send 交門下，spec.integratedDigest 填入這次通過驗收的 result.digest。成果有變動時重新驗收。頭領之間的路由：部門頭領可送尚書與刑部；刑部頭領可送尚書與其他部門頭領；部門頭領之間不直接往來。
 
 完成所有必要驗收及整合，所有必要 executor 已收斂後，尚書經 team send 向門下申請結案。門下頭領用 `/tmp/edict-closure.json`：
 

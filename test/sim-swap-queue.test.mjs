@@ -37,7 +37,7 @@ function world(t) {
   as(menxia); w.review(runId, 'W-001', { generation: 1, kind: 'plan-approval', digest: plan.digest, verdict: 'approved', evidence: [proof] });
   as(shangshu); const bingbu = w.launch(runId, 'bingbu', 'head', 'W-001', { spec: 'Implement', generation: 1 }).member.id;
   for (const id of [zhongshu, menxia, shangshu]) done(id);
-  return { orca, w, runId, member, root, as, done, relayRound, zhongshu, menxia, shangshu, bingbu };
+  return { orca, w, runId, member, root, as, done, relayRound, zhongshu, menxia, shangshu, bingbu, project, proof };
 }
 const files = n => ({ spec: `Write src/f${n}`, generation: 1, reads: [`src/f${n}`], writes: [`src/f${n}`] });
 
@@ -68,6 +68,7 @@ test('sim: swapping ended heads replaces each at once with the saved settings an
   const run = s.w.run(s.runId);
   const newShangshu = result.members[0].replacement, newBingbu = result.members[1].replacement;
   assert.equal(run.members[s.shangshu].retired, true);
+  assert.match(Object.values(run.operations).find(op => op.memberId === newShangshu).spec, /W-001.*已核准/);
   // The department head now answers to the new shangshu, not the retired one.
   assert.equal(run.members[newBingbu].supervisor, newShangshu);
   // The new shangshu manages the department head now: it can delegate onward without errors.
@@ -444,6 +445,96 @@ test('sim: 尚書 runs a small department job without a department head, through
   const proof = path.join(s.w.run(s.runId).project, 'src', 'proof'); fs.writeFileSync(proof, 'ok');
   s.as(check.member.id); s.w.review(s.runId, 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: delivered.digest, verdict: 'approved', evidence: [proof] });
   s.done(check.member.id);
+  s.as(s.menxia);
+  assert.throws(() => s.w.review(s.runId, 'W-001', { generation: 1, kind: 'closure-confirmation', digest: delivered.digest, verdict: 'approved', evidence: [proof] }), /尚書/);
+  s.as(s.shangshu);
+  s.w.message(s.runId, s.menxia, 'W-001', 'Integrated', undefined, 1, 'handoff', false, false, false, undefined, delivered.digest);
+  await s.relayRound();
   s.as(s.menxia); s.w.review(s.runId, 'W-001', { generation: 1, kind: 'closure-confirmation', digest: delivered.digest, verdict: 'approved', evidence: [proof] });
   assert.equal(s.w.run(s.runId).items['W-001'].done, true);
+});
+
+test('sim: compare during verification, close only on delivered integration of the accepted bytes', async t => {
+  const s = world(t), { w, runId, as, done, root, proof } = s;
+  as(s.bingbu);
+  const writer = w.launch(runId, 'bingbu', 'executor', 'W-001', files(1));
+  const file = path.join(s.project, 'src', 'f1');
+  fs.writeFileSync(file, 'original');
+  as(writer.member.id);
+  const { result } = w.result(runId, writer.operation.id, { files: [file] });
+  done(writer.member.id);
+  as(s.shangshu);
+  const verifier = w.launch(runId, 'xingbu', 'executor', 'W-001', { generation: 1, phase: 'verification', spec: 'Verify output', reads: ['src/f1'] });
+  const notices = () => (w.run(runId).messages.filter(m => m.to === s.menxia && m.body?.includes(result.digest)));
+  await s.relayRound();
+  assert.equal(notices().length, 1);
+  assert.equal(notices()[0].state, 'delivered');
+  assert.equal(w.run(runId).operations[verifier.operation.id].state, 'accepted');
+  await s.relayRound();
+  assert.equal(notices().length, 1);
+  const review = kind => w.review(runId, 'W-001', { kind, generation: 1, digest: result.digest, verdict: 'approved', evidence: [proof] });
+  as(s.menxia);
+  assert.throws(() => review('closure-confirmation'), /獨立驗收/);
+  as(verifier.member.id);
+  review('artifact-acceptance');
+  done(verifier.member.id);
+  as(s.menxia);
+  assert.throws(() => review('closure-confirmation'), /尚書/);
+  done(s.menxia);
+  as(s.shangshu);
+  const integrate = digest => w.message(runId, s.menxia, 'W-001', 'Integrated', undefined, 1, 'handoff', false, false, false, undefined, digest);
+  assert.throws(() => integrate('earlier-version'), /整合/);
+  fs.writeFileSync(file, 'changed');
+  assert.throws(() => integrate(result.digest), /整合/);
+  fs.writeFileSync(file, 'original');
+  assert.equal(integrate(result.digest).state, 'owner-required');
+  as(s.menxia);
+  assert.throws(() => review('closure-confirmation'), /尚書/);
+  await s.relayRound();
+  as(s.menxia);
+  review('closure-confirmation');
+  root();
+  assert.equal(w.run(runId).items['W-001'].done, true);
+});
+
+test('sim: a lost shangshu is replaced in one relay round without repeating approved work', async t => {
+  const s = world(t), { w, runId, as, orca, member, shangshu } = s;
+  as(s.bingbu);
+  const busy = w.launch(runId, 'bingbu', 'executor', 'W-001', files(1));
+  as(s.menxia);
+  w.message(runId, shangshu, 'W-001', 'Continue approved work', undefined, 1);
+  await s.relayRound();
+  const old = member(shangshu).dispatchId;
+  const approval = w.run(runId).decisions[0];
+  Object.assign(orca.dispatches.get(old), { state: 'failed', lost: true });
+  await s.relayRound();
+  const successor = member(shangshu).replacedBy;
+  assert.ok(successor);
+  assert.equal(member(s.bingbu).supervisor, successor);
+  const run = w.run(runId);
+  assert.deepEqual(run.decisions[0], approval);
+  assert.equal(run.operations[busy.operation.id].state, 'accepted');
+  const replacement = Object.values(run.operations).find(op => op.replacesMember === shangshu);
+  assert.match(replacement.spec, /W-001.*已核准.*已派實作中已交付 0\/1.*在途 1/);
+  await s.relayRound();
+  assert.equal(Object.values(w.run(runId).operations).filter(op => op.replacesMember === shangshu).length, 1);
+  as(successor);
+  assert.throws(() => w.launch(runId, 'bingbu', 'executor', 'W-001', files(1)), /衝突/);
+  assert.ok(w.launch(runId, 'bingbu', 'executor', 'W-001', files(2)).member);
+});
+
+test('sim: a second shangshu replacement cannot start while the first receipt is pending', t => {
+  const s = world(t);
+  const start = s.orca.start.bind(s.orca);
+  const replace = () => s.w.replace(s.runId, s.shangshu, { spec: 'Take over the approved plan' });
+  let calls = 0;
+  s.orca.start = (...args) => {
+    assert.equal(++calls, 1);
+    assert.throws(replace, /已有接替操作/);
+    return start(...args);
+  };
+  const next = replace();
+  assert.equal(calls, 1);
+  assert.equal(s.member(s.shangshu).replacedBy, next.member.id);
+  assert.equal(s.member(s.bingbu).supervisor, next.member.id);
 });

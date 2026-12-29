@@ -465,8 +465,7 @@ async function executeCommand(options, command, sub, role) {
     throw new Error('用法：remind add --text <內容> | remove --id <ID> | rest | back | ask --text <單行問題> --spec-file <JSON檔> [--file <方案檔>] [--blocks <W-ID,...>] | answer --user-quote <原話> | withdraw --id Q1 --reason <原因> | reopen | log [--limit N] | list | show');
   }
   if (command === 'stalls') {
-    const rows = workflow.stalls(options.run, { unstick: !!options.unstick });
-    print({ checked: rows.length, findings: rows.filter(row => row.findings.length || row.unstick), errors: rows.filter(row => row.error) });
+    print(workflow.stallReport(options.run, { unstick: !!options.unstick }));
     return 0;
   }
   function input() {
@@ -499,7 +498,7 @@ async function executeCommand(options, command, sub, role) {
     throw new Error('work 支援 check、add、amend、plan、result、show');
   }
   if (command === 'team') {
-    if (sub === 'send') { const data=input(); print(workflow.message(options.run, role, options.work, data.body, undefined, data.generation, data.kind || 'handoff')); return 0; }
+    if (sub === 'send') { const data=input(); print(workflow.message(options.run, role, options.work, data.body, undefined, data.generation, data.kind || 'handoff', false, false, false, data.resume, data.integratedDigest)); return 0; }
     if (sub === 'forward') { print(workflow.forward(options.run, role)); return 0; }
     if (sub === 'dismiss') {
       if (!role || !options.note) throw new Error('用法：team dismiss <交接ID> --run <RunID> --note <原因>');

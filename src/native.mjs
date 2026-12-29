@@ -87,7 +87,8 @@ export class NativeRuntime {
     if (!dispatch || dispatch.id !== data.dispatchId || dispatch.runId !== runId || dispatch.capabilityRevokedAt || !['pending', 'dispatched'].includes(dispatch.status)) {
       throw new Error('原生 Dispatch 已失效或無法核對身分');
     }
-    return { owner: false, dispatchId: dispatch.id };
+    return { owner: false, dispatchId: dispatch.id,
+      ...(validId(dispatch.followUpOf) && validId(dispatch.taskId) ? { followUpOf: dispatch.followUpOf, taskId: dispatch.taskId } : {}) };
   }
   // run-use rebinds the Run to the calling conversation; Orca then fences the previous coordinator (consumer_fenced)
   // and keeps only this Run bound to the caller.

@@ -41,9 +41,9 @@ async function closeOneItem(s, { relay = true, onPeerRefused } = {}) {
   const shangshu = w.launch(runId, 'shangshu', 'head', undefined, { spec: 'Dispatch' }).member.id;
   for (const id of [zhongshu, menxia, shangshu]) done(id);
   // A peer head writes to another head that the coordinator started and that has ended: Orca refuses it.
-  const peer = async (from, to, body) => {
+  const peer = async (from, to, body, integratedDigest) => {
     as(from);
-    const sent = w.message(runId, to, 'W-001', body, undefined, 1);
+    const sent = w.message(runId, to, 'W-001', body, undefined, 1, 'handoff', false, false, false, undefined, integratedDigest);
     if (sent.state === 'owner-required') {
       onPeerRefused?.(sent);
       if (!relay) return sent;
@@ -74,7 +74,7 @@ async function closeOneItem(s, { relay = true, onPeerRefused } = {}) {
   await peer(shangshu, xingbu, 'Verify the delivery'); done(shangshu);
   as(xingbu); w.review(runId, 'W-001', { generation: 1, kind: 'artifact-acceptance', digest: delivered.digest, verdict: 'approved', evidence: [proof] });
   await peer(xingbu, shangshu, 'Accepted'); done(xingbu);
-  await peer(shangshu, menxia, 'Ready to close'); done(shangshu);
+  await peer(shangshu, menxia, 'Ready to close', delivered.digest); done(shangshu);
   as(menxia); w.review(runId, 'W-001', { generation: 1, kind: 'closure-confirmation', digest: delivered.digest, verdict: 'approved', evidence: [proof] });
   root();
   return { item: w.run(runId).items['W-001'] };

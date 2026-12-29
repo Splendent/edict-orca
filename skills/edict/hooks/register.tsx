@@ -282,7 +282,7 @@ export const register: Register = (on, options) => {
           </Box>
         )}
         {open === 'open' && now.open.map(item => (
-          <Text wrap="truncate-end"><Text dimColor>{item.status}</Text> {item.title}</Text>
+          <Text wrap="truncate-end"><Text dimColor>{item.reviewStep || item.status}</Text> {item.id} {item.title}</Text>
         ))}
       </Box>
     )
